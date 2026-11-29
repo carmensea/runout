@@ -525,7 +525,8 @@ export interface ReviewDecisionResult {
 /** GET /api/listening-sources (docs/spotify-plan.md §7). Never contains credentials. */
 export interface ListeningSources {
   /** Last.fm: the historical archive. */
-  lastfm: { role: 'archive'; connected: boolean; username: string | null };
+  /** `pendingReview`: Last.fm plays that may be plays another source recorded, held for a person. */
+  lastfm: { role: 'archive'; connected: boolean; username: string | null; pendingReview?: number };
   spotify: SpotifySource;
   listenbrainz: ListenbrainzSource;
 }
@@ -597,7 +598,7 @@ export interface SpotifyPoll {
 /** A play a source reported that might be one already stored (docs/spotify-plan.md §5). */
 export interface ListeningReviewItem {
   id: number;
-  provider: 'spotify';
+  provider: 'spotify' | 'lastfm';
   reportedAt: string;
   durationMs: number | null;
   reason: 'several_same_plays' | 'similar_play' | string;

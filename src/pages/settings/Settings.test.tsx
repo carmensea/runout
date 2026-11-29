@@ -547,11 +547,31 @@ describe('Settings: listening sources', () => {
     };
     const sources = fakeSourcesApi(makeSources({ state: 'connected', ingestionEnabled: true, account: { id: 'x', displayName: 'x' }, pendingReview: 1 }), [item]);
     renderApp({ ...connectedApi(), sources }, '/settings');
-    const panel = await screen.findByRole('region', { name: 'Spotify plays to check' });
+    const panel = await screen.findByRole('region', { name: 'Plays to check' });
     expect(await within(panel).findByText('Test Band – Test Song')).toBeInTheDocument();
     expect(within(panel).getAllByRole('button', { name: 'Same play' })).toHaveLength(2);
     await user.click(within(panel).getAllByRole('button', { name: 'Same play' })[0]!);
     await waitFor(() => expect(sources.calls).toEqual(['decide:5:11']));
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Spotify plays to check' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Plays to check' })).not.toBeInTheDocument());
+  });
+
+  it('lists a Last.fm play held because Spotify may have recorded it, and keeps it separate on request', async () => {
+    const user = userEvent.setup();
+    const item = {
+      id: 7, provider: 'lastfm' as const, reportedAt: '2026-11-02T12:00:00.000Z', durationMs: null, reason: 'similar_play',
+      play: { artist: 'Test Band', track: 'Test Song - 2011 Remaster', album: null },
+      candidates: [
+        { scrobbleId: 21, source: 'spotify' as const, playedAt: '2026-11-02T12:03:20Z', identity: 'similar' as const, present: true, artist: 'Test Band', track: 'Test Song', album: null },
+      ],
+    };
+    const sources = fakeSourcesApi({ ...makeSources(), lastfm: { role: 'archive', connected: true, username: 'test-user', pendingReview: 1 } }, [item]);
+    renderApp({ ...connectedApi(), sources }, '/settings');
+    const panel = await screen.findByRole('region', { name: 'Plays to check' });
+    expect(await within(panel).findByText('Test Band – Test Song - 2011 Remaster')).toBeInTheDocument();
+    expect(within(panel).getByText(/^Last\.fm: started/)).toBeInTheDocument();
+    expect(within(panel).getByText(/^Spotify: Test Band – Test Song, played/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'A separate play' }));
+    await waitFor(() => expect(sources.calls).toEqual(['decide:7:separate']));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Plays to check' })).not.toBeInTheDocument());
   });
 });

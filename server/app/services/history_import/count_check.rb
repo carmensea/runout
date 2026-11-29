@@ -13,12 +13,15 @@ module HistoryImport
          SET present_count = c.present,
              count_mismatch_at = CASE WHEN c.present = w.committed_count THEN NULL ELSE COALESCE(w.count_mismatch_at, :now) END,
              updated_at = :now
-        FROM (SELECT w2.id, COUNT(s.id) FILTER (WHERE s.removed_at IS NULL) AS present
+        FROM (SELECT w2.id,
+                     (SELECT COUNT(*) FROM scrobbles s
+                       WHERE s.user_id = w2.user_id AND s.source = 'lastfm' AND s.removed_at IS NULL
+                         AND s.played_at >= w2.window_from AND s.played_at < w2.window_to)
+                   + (SELECT COUNT(*) FROM listening_observations o -- Last.fm plays held as observations (LastfmLinks)
+                       WHERE o.user_id = w2.user_id AND o.provider = 'lastfm' AND o.link_state IN ('linked', 'pending_review')
+                         AND o.reported_at >= w2.window_from AND o.reported_at < w2.window_to) AS present
                 FROM import_windows w2
-                LEFT JOIN scrobbles s ON s.user_id = w2.user_id AND s.source = 'lastfm'
-                                     AND s.played_at >= w2.window_from AND s.played_at < w2.window_to
-               WHERE w2.user_id = :user AND w2.state = 'committed'
-               GROUP BY w2.id) c
+               WHERE w2.user_id = :user AND w2.state = 'committed') c
        WHERE w.id = c.id AND w.state = 'committed'
          AND (w.present_count IS DISTINCT FROM c.present OR (c.present = w.committed_count) = (w.count_mismatch_at IS NOT NULL))
     SQL

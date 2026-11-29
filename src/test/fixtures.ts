@@ -165,7 +165,8 @@ export function fakeSourcesApi(initial: ListeningSources = makeSources(), review
     decide: async (id, decision) => {
       calls.push(`decide:${id}:${decision === 'separate' ? 'separate' : decision.link}`);
       queue = queue.filter((item) => item.id !== id);
-      set({ pendingReview: queue.length });
+      current = { ...current, lastfm: { ...current.lastfm, pendingReview: queue.filter((item) => item.provider === 'lastfm').length } };
+      set({ pendingReview: queue.filter((item) => item.provider === 'spotify').length });
       return queue;
     },
     connectListenbrainz: async (token) => {

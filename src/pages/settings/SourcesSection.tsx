@@ -80,7 +80,7 @@ export function SourcesSection() {
       <LastfmPanel lastfm={sources.data.lastfm} />
       <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
-      {(spotify.pendingReview ?? 0) > 0 && <ReviewPanel onChanged={sources.refresh} />}
+      {(spotify.pendingReview ?? 0) + (sources.data.lastfm.pendingReview ?? 0) > 0 && <ReviewPanel onChanged={sources.refresh} />}
     </>
   );
 }
@@ -271,10 +271,10 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
 
   return (
     <section className={styles.panel} aria-labelledby="source-review">
-      <span id="source-review" className={styles.panelTitle}>Spotify plays to check</span>
+      <span id="source-review" className={styles.panelTitle}>Plays to check</span>
       <span>
-        These plays might already be in your archive from Last.fm. They aren’t counted until you decide. Spotify’s time is believed to
-        be when the track ended; Last.fm’s is when it started.
+        These plays might already be in your archive from another source. They aren’t counted until you decide. Spotify’s time is
+        believed to be when the track ended; Last.fm’s is when it started.
       </span>
       {reviews.status === 'loading' && <p className={stateStyles.statusText} role="status">Loading</p>}
       {reviews.status === 'error' && <p className={styles.error} role="alert">These plays couldn’t be loaded.</p>}
@@ -283,11 +283,13 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
           {reviews.data.map((item) => (
             <li key={item.id} className={styles.item}>
               <span className={styles.rowTitle}>{item.play.artist} – {item.play.track}</span>
-              <span className={styles.rowBody}>Spotify: played {fmt.dateTime(item.reportedAt, timeZone)}</span>
+              <span className={styles.rowBody}>
+                {item.provider === 'lastfm' ? 'Last.fm: started' : 'Spotify: played'} {fmt.dateTime(item.reportedAt, timeZone)}
+              </span>
               {item.candidates.map((c) => (
                 <div key={c.scrobbleId} className={styles.actions}>
                   <span className={styles.rowBody}>
-                    {c.source === 'lastfm' ? 'Last.fm' : 'Spotify'}: {c.artist} – {c.track}, started {fmt.dateTime(c.playedAt, timeZone)}
+                    {c.source === 'lastfm' ? 'Last.fm' : 'Spotify'}: {c.artist} – {c.track}, {c.source === 'lastfm' ? 'started' : 'played'} {fmt.dateTime(c.playedAt, timeZone)}
                   </span>
                   <button type="button" className={stateStyles.secondary} disabled={pending !== null || !c.present}
                     onClick={() => decide(item, { link: c.scrobbleId })}>

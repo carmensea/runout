@@ -104,15 +104,18 @@ module HistoryImport
         ImportWindow.connection.execute(ImportWindow.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(hashtext(?))", "history:#{window.user_id}" ]))
         rows = staged_rows(window)
         range = window.check_range
-        if window.committed_at
-          variant_ids = store_variants(rows)
-          summary = Reconciler.new(window: window, fetch: @fetch, rows: rows, variant_ids: variant_ids, now: now, range: range).call
-          added = summary[:added]
-        else
+        unless window.committed_at
           raise Inconsistent, "a window never committed must be checked whole" unless range == (window.window_from...window.window_to)
 
           check_range_is_empty(window)
-          variant_ids = store_variants(rows)
+        end
+        variant_ids = store_variants(rows)
+        # A month other sources also recorded goes through the reconciler even the first time, so plays
+        # they already hold are linked, not inserted (LastfmLinks).
+        if window.committed_at || LastfmLinks.others?(window.user_id, range)
+          summary = Reconciler.new(window: window, fetch: @fetch, rows: rows, variant_ids: variant_ids, now: now, range: range).call
+          added = summary[:added]
+        else
           added = store_scrobbles(window, rows, variant_ids)
           stored = Scrobble.from_lastfm.where(user_id: window.user_id).played_between(window.window_from, window.window_to).count
           raise "stored #{stored} plays, expected #{rows.size}" unless added == rows.size && stored == rows.size
@@ -122,7 +125,7 @@ module HistoryImport
 
         verified = window.whole_window_checked?
         window.window_to = range.end if range.end > window.window_to
-        present = Scrobble.from_lastfm.present.where(user_id: window.user_id).played_between(window.window_from, window.window_to).count
+        present = LastfmLinks.present_count(window.user_id, window.window_from, window.window_to)
         window.assign_attributes(state: "committed", committed_at: window.committed_at || now, committed_count: present,
                                  last_checked_at: now, last_check_fetch_id: @fetch.id, last_check_summary: summary,
                                  check_from: nil, check_to: nil, claim_token: nil, lease_expires_at: nil, last_error_message: nil, retry_at: nil,
