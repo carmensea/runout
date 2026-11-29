@@ -49,7 +49,7 @@ docker run -d --name runout-smoke-pg --network "$NET" -e POSTGRES_PASSWORD=smoke
   -v "runout-smoke-pgdata-$$:/var/lib/postgresql" "postgres:$PG_VERSION" > /dev/null
 until docker exec runout-smoke-pg pg_isready -U postgres -d railway -q; do sleep 1; done
 docker run -d --name runout-smoke-stub --network "$NET" --network-alias accounts.spotify.com --network-alias api.spotify.com \
-  --network-alias ws.audioscrobbler.com -v "$STATE:/state" -v "$HERE/stub.rb:/stub.rb:ro" ruby:3.4.7-slim ruby /stub.rb > /dev/null
+  --network-alias ws.audioscrobbler.com -v "$STATE:/state" -v "$HERE/stub.rb:/stub.rb:ro" ruby:3.4.13-slim ruby /stub.rb > /dev/null
 
 key() { openssl rand -hex 32; }
 docker run -d --name runout-smoke-app --network "$NET" --network-alias app -v "$STATE/stub.crt:/stub.crt:ro" \
@@ -64,4 +64,4 @@ docker run -d --name runout-smoke-app --network "$NET" --network-alias app -v "$
 
 docker run --name runout-smoke-driver --network "$NET" -e INGESTION="$INGESTION" -e MIGRATIONS=/migrate \
   -v "$STATE:/state" -v "$HERE/driver.rb:/driver.rb:ro" -v "$ROOT/server/db/migrate:/migrate:ro" \
-  -v /var/run/docker.sock:/var/run/docker.sock -v "$DOCKER_CLI:/usr/local/bin/docker:ro" ruby:3.4.7-slim ruby /driver.rb
+  -v /var/run/docker.sock:/var/run/docker.sock -v "$DOCKER_CLI:/usr/local/bin/docker:ro" ruby:3.4.13-slim ruby /driver.rb
