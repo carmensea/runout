@@ -32,7 +32,8 @@ module Listening
     end
 
     def decide(observation, by, at: nil, **details)
-      ListeningStorage.writing_for(observation.provider) do
+      # A held Last.fm report is decided under `lastfm_sync`: on with history storage or with LASTFM_SYNC_ENABLED.
+      ListeningStorage.writing_for(observation.provider == "lastfm" ? "lastfm_sync" : observation.provider) do
         ApplicationRecord.transaction do
           ApplicationRecord.connection.execute(ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(hashtext(?))", format(Recorder::LOCK, observation.user_id) ]))
           o = ListeningObservation.lock.find(observation.id)
