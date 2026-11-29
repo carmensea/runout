@@ -1,33 +1,15 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import stateStyles from '../../components/states/States.module.css';
-import { ApiError } from '../../data/api';
 import { useAppData } from '../../data/AppDataContext';
 import type { ImportStatus, MissingPeriod, ProblemPeriod, SyncHealth } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
 import { ACTIVITY, BUSY, periodLabel, reasonText } from './copy';
 import styles from './Settings.module.css';
+import { useAction } from './useAction';
 
 /** Polling: every 15 s while something is being imported or checked, otherwise every minute. */
 const BUSY_INTERVAL = 15_000;
 const IDLE_INTERVAL = 60_000;
-
-const ACTION_ERRORS: Record<string, string> = {
-  storage_disabled: 'History storage is switched off on this server, so nothing can be imported or changed.',
-  busy: 'Something else is already running for your history. Try again when it has finished.',
-  not_eligible: 'Sync can’t run yet: the import hasn’t completed.',
-  not_active: 'There is nothing to pause or resume right now.',
-  not_stopped: 'That period isn’t stopped any more.',
-};
-
-function actionError(e: unknown, fmt: (iso: string) => string): string {
-  if (e instanceof ApiError && e.code === 'too_soon') {
-    const at = (e.body as { retryAfter?: string } | null)?.retryAfter;
-    return at ? `Checked moments ago. You can check again at ${fmt(at)}.` : 'Checked moments ago. Try again in a few minutes.';
-  }
-  const known = e instanceof ApiError && e.code ? ACTION_ERRORS[e.code] : undefined;
-  if (known) return known;
-  return 'That didn’t work. Check your connection and try again.';
-}
 
 /**
  * Settings → Listening history: what is stored (every account), then, for an account with a Last.fm
@@ -114,29 +96,6 @@ function NowLine({ imp, health }: { imp: ImportStatus; health: SyncHealth }) {
       {text}
     </p>
   );
-}
-
-function useAction(onChanged: () => void) {
-  const { fmt, timeZone } = useAppData();
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const inFlight = useRef(false); // set at once, so even a double-click sends one request
-  async function run(name: string, action: () => Promise<void>) {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setPending(name);
-    setError(null);
-    try {
-      await action();
-      onChanged();
-    } catch (e) {
-      setError(actionError(e, (iso) => fmt.time(iso, timeZone)));
-    } finally {
-      inFlight.current = false;
-      setPending(null);
-    }
-  }
-  return { pending, error, run };
 }
 
 function ImportPanel({ imp, onChanged }: { imp: ImportStatus; onChanged(): void }) {
@@ -275,11 +234,6 @@ function SyncPanel({ health, onChanged }: { health: SyncHealth; onChanged(): voi
       </dl>
       {!health.enabled && <span className={styles.note}>History storage is switched off on this server, so nothing is checked and nothing can be changed here.</span>}
       {health.enabled && <div className={styles.actions}>
-        {!health.syncPaused && !accountProblem && (
-          <button type="button" className={stateStyles.primary} disabled={!!pending} onClick={() => run('refresh', api.history.refreshSync)}>
-            {pending === 'refresh' ? 'Checking' : 'Check now'}
-          </button>
-        )}
         {health.syncPaused || accountProblem ? (
           <button type="button" className={stateStyles.primary} disabled={!!pending} onClick={() => run('resume', api.history.resumeSync)}>
             {pending === 'resume' ? 'Resuming' : 'Resume automatic sync'}

@@ -184,7 +184,7 @@ describe('Settings: deletion notice', () => {
 });
 
 describe('Settings: sync', () => {
-  it('pauses automatic sync, and says when a manual check is too soon', async () => {
+  it('pauses automatic sync; the manual sync lives under Sources now', async () => {
     const user = userEvent.setup();
     let paused = false;
     const history = fakeHistoryApi({
@@ -193,14 +193,10 @@ describe('Settings: sync', () => {
         history.calls.push('pauseSync');
         paused = true;
       },
-      refreshSync: async () => {
-        throw new ApiError(429, 'too soon', 'too_soon', { retryAfter: '2026-10-29T09:35:00Z' });
-      },
     });
     renderApp(api(history), '/settings#history');
     expect(await screen.findByText('12 in the last 24 hours')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Check now' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Checked moments ago. You can check again at 09:35.');
+    expect(screen.queryByRole('button', { name: 'Check now' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Pause automatic sync' }));
     expect(await screen.findByRole('button', { name: 'Resume automatic sync' })).toBeInTheDocument();
@@ -482,6 +478,31 @@ describe('Settings: listening sources', () => {
     expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
     expect(within(section).getByText('test-user')).toBeInTheDocument();
     expect(within(section).getByRole('link', { name: 'Connect Spotify' })).toHaveAttribute('href', '/api/auth/spotify');
+  });
+
+  it('offers Sync my Last.fm scrobbles now only when the server switches it on, and says when it is too soon', async () => {
+    const user = userEvent.setup();
+    let calls = 0;
+    const history = fakeHistoryApi({
+      refreshSync: async () => {
+        calls += 1;
+        if (calls > 1) throw new ApiError(429, 'too soon', 'too_soon', { retryAfter: '2026-10-29T09:35:00Z' });
+      },
+    });
+    const sources = fakeSourcesApi({ ...makeSources(), lastfm: { role: 'archive', connected: true, username: 'test-user', syncNow: true } });
+    renderApp({ ...connectedApi(), history, sources }, '/settings#sources');
+    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    await user.click(await within(section).findByRole('button', { name: 'Sync my Last.fm scrobbles now' }));
+    expect(await within(section).findByRole('status')).toHaveTextContent('Sync started.');
+    await user.click(within(section).getByRole('button', { name: 'Sync my Last.fm scrobbles now' }));
+    expect(await within(section).findByRole('alert')).toHaveTextContent('Checked moments ago. You can check again at 09:35.');
+  });
+
+  it('shows no Last.fm sync button while the flag is off', async () => {
+    renderApp(connectedApi(), '/settings#sources');
+    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
+    expect(within(section).queryByRole('button', { name: 'Sync my Last.fm scrobbles now' })).not.toBeInTheDocument();
   });
 
   it('shows the connected account, says scrobbling is off, and disconnects only after confirming', async () => {

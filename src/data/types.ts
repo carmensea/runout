@@ -525,8 +525,11 @@ export interface ReviewDecisionResult {
 /** GET /api/listening-sources (docs/spotify-plan.md §7). Never contains credentials. */
 export interface ListeningSources {
   /** Last.fm: the historical archive. */
-  /** `pendingReview`: Last.fm plays that may be plays another source recorded, held for a person. */
-  lastfm: { role: 'archive'; connected: boolean; username: string | null; pendingReview?: number };
+  /**
+   * `pendingReview`: Last.fm plays that may be plays another source recorded, held for a person.
+   * `syncNow`: the owner's manual sync is switched on (LASTFM_SYNC_ENABLED) and Last.fm is connected.
+   */
+  lastfm: { role: 'archive'; connected: boolean; username: string | null; pendingReview?: number; syncNow?: boolean };
   spotify: SpotifySource;
   listenbrainz: ListenbrainzSource;
 }

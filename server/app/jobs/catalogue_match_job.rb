@@ -14,6 +14,12 @@ class CatalogueMatchJob < ApplicationJob
   before_enqueue { HistoryImport.ensure_enabled! }
   rescue_from(HistoryImport::DisabledError) { |error| Rails.logger.warn("CatalogueMatchJob stopped: #{error.message}") }
 
+  # Enqueued by a manual Last.fm sync while storage is off: matches what that run committed.
+  around_perform do |_job, block|
+    manual_sync = !HistoryImport.enabled? && ListeningStorage.enabled?("lastfm_sync")
+    manual_sync ? ListeningStorage.writing_for("lastfm_sync", &block) : block.call
+  end
+
   def perform
     matched = Catalogue::Matcher.new.match_pending!(limit: BATCH)
     self.class.perform_later if matched == BATCH

@@ -443,6 +443,45 @@ class HistoryImport::SyncTest < ActiveSupport::TestCase
     assert_equal [ Time.utc(2026, 11, 1), 2 ], [ november.window_from, november.committed_count ]
   end
 
+  test "LASTFM_SYNC_ENABLED with storage off: only a manual sync stores plays, through rate limits and a stall; nothing else runs" do
+    import!(at: Time.utc(2026, 10, 14, 12))
+    @fake.add(play(Time.utc(2026, 10, 14, 12, 10), "New"))
+    travel_to Time.utc(2026, 10, 14, 13)
+    Rails.configuration.x.history_import_enabled = "false"
+    Rails.configuration.x.lastfm_sync_enabled = "true"
+
+    assert_raises(HistoryImport::DisabledError) { sync.tick! }
+    assert_raises(HistoryImport::DisabledError, "only inside writing_for") { sync.start!(@user, kind: "sync") }
+    catch_up = ListeningStorage.writing_for("lastfm_sync") { sync.start!(@user, kind: "catch_up") }
+    drain
+    assert_equal "planning", catch_up.reload.state, "a catch-up's steps don't run as a manual sync"
+    catch_up.update!(state: "cancelled", finished_at: Time.current)
+
+    @fake.rate_limit_after = @fake.requests + 1 # the run reschedules itself and still writes as a manual sync
+    ListeningStorage.writing_for("lastfm_sync") { sync.start!(@user, kind: "sync") }
+    drain
+    @fake.rate_limit_after = nil
+    drain_with_retries
+    assert_equal "completed", last_run("sync").reload.state, last_run("sync").last_error
+    assert_equal 1, stored("New").count
+    assert NameVariant.where("match_version IS NULL OR match_version < ?", Catalogue::Matcher::VERSION).none?, "the new play is matched to the catalogue"
+
+    @fake.add(play(Time.utc(2026, 10, 14, 13, 40), "Later"))
+    travel 10.minutes
+    ListeningStorage.writing_for("lastfm_sync") { sync.start!(@user, kind: "sync") }
+    clear_enqueued_jobs # the chain is lost (a crash between steps): the watchdog restarts it
+    travel HistoryImport::Recovery::STALL_AFTER + 1.minute
+    assert_equal 1, HistoryImport::Recovery.new.run![:restarted]
+    drain
+    assert_equal "completed", last_run("sync").reload.state, last_run("sync").last_error
+    assert_equal 1, stored("Later").count
+    assert_raises(HistoryImport::DisabledError, "outside a manual sync, history stays read-only") do
+      Scrobble.create!(user: @user, played_at: Time.current, name_variant: NameVariant.first)
+    end
+  ensure
+    Rails.configuration.x.lastfm_sync_enabled = "false"
+  end
+
   test "accounts are synchronised separately; deleting one mid-sync leaves the other intact" do
     import!(at: Time.utc(2026, 10, 14, 12))
     alice = @user

@@ -8,6 +8,7 @@ import { usePolling } from '../../hooks/usePolling';
 import { describeListenbrainzError } from '../../lib/listenbrainzErrors';
 import { ListenbrainzConnectForm, ListenbrainzHelp } from './ListenbrainzConnect';
 import styles from './Settings.module.css';
+import { useAction } from './useAction';
 
 /** Every 30 s while a poll is running or due soon, otherwise every minute. */
 const BUSY_INTERVAL = 30_000;
@@ -77,7 +78,7 @@ export function SourcesSection() {
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
       {error && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
-      <LastfmPanel lastfm={sources.data.lastfm} />
+      <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
       <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
       {(spotify.pendingReview ?? 0) + (sources.data.lastfm.pendingReview ?? 0) > 0 && <ReviewPanel onChanged={sources.refresh} />}
@@ -85,7 +86,10 @@ export function SourcesSection() {
   );
 }
 
-function LastfmPanel({ lastfm }: { lastfm: ListeningSources['lastfm'] }) {
+function LastfmPanel({ lastfm, onChanged }: { lastfm: ListeningSources['lastfm']; onChanged(): void }) {
+  const { api } = useAppData();
+  const { pending, error, run } = useAction(onChanged);
+  const [started, setStarted] = useState(false);
   return (
     <section className={styles.panel} aria-labelledby="source-lastfm">
       <span id="source-lastfm" className={styles.panelTitle}>Last.fm</span>
@@ -96,6 +100,16 @@ function LastfmPanel({ lastfm }: { lastfm: ListeningSources['lastfm'] }) {
         <dd>{lastfm.connected && lastfm.username ? lastfm.username : 'Not connected'}</dd>
       </dl>
       <span className={styles.note}>Plays imported from Last.fm stay as they are. Its import and sync are under Listening history.</span>
+      {lastfm.syncNow && (
+        <div className={styles.actions}>
+          <button type="button" className={stateStyles.primary} disabled={!!pending}
+            onClick={() => run('sync', async () => { await api.history.refreshSync(); setStarted(true); })}>
+            {pending === 'sync' ? 'Starting' : 'Sync my Last.fm scrobbles now'}
+          </button>
+        </div>
+      )}
+      {started && !error && <p className={styles.note} role="status">Sync started. New scrobbles appear within a few minutes.</p>}
+      {error && <p role="alert" className={styles.error}>{error}</p>}
     </section>
   );
 }

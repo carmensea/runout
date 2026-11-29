@@ -12,7 +12,8 @@ module Listening
       lb = user.listening_sources.where(provider: "listenbrainz").order(Arel.sql("state = 'disconnected'"), updated_at: :desc).first
       {
         lastfm: { role: "archive", connected: user.lastfm_identity.present?, username: user.lastfm_identity&.username,
-                  pendingReview: ListeningObservation.pending_review.where(user_id: user.id, provider: "lastfm").count },
+                  pendingReview: ListeningObservation.pending_review.where(user_id: user.id, provider: "lastfm").count,
+                  syncNow: user.lastfm_identity.present? && ListeningStorage.enabled?("lastfm_sync") },
         spotify: spotify(source),
         listenbrainz: listenbrainz(lb)
       }
