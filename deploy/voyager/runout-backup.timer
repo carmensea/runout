@@ -1,0 +1,12 @@
+# /etc/systemd/system/runout-backup.timer: daily at 10:00 UTC, the time Railway's job ran, so the
+# backups repository's watchdog (newest backup under 26 hours) keeps working unchanged.
+[Unit]
+Description=Daily Runout backup
+
+[Timer]
+OnCalendar=*-*-* 10:00:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

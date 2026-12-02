@@ -1,0 +1,78 @@
+# Runout on Voyager (docs/voyager-migration.md). Run by boss, never by the agent, from an instance
+# directory holding instance.env, runout.env and secrets/:
+#
+#   docker compose -f /srv/services/runout/compose.yaml --env-file <dir>/instance.env up -d
+#
+# One file, several instances (production, staging, rehearsal), each with its own project name,
+# directory, database, port and alias; instance.env.*.example show them.
+#
+# - PostgreSQL 18 on the instance's own internal network: no published port, no internet.
+# - Navidrome reaches the app over `runout-net` (internal, created once by boss) as
+#   http://<RUNOUT_ALIAS>:3000.
+# - The web UI is published on 127.0.0.1 only; Tailscale Serve puts HTTPS in front (§2.4).
+# - `egress` gives the app the internet (Spotify, Last.fm sign-in) and carries the published port.
+name: ${RUNOUT_PROJECT:?set RUNOUT_PROJECT in instance.env}
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: runout
+      POSTGRES_DB: runout
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [ db_password ]
+    volumes:
+      # postgres:18 keeps its cluster under /var/lib/postgresql/18/docker.
+      - ${RUNOUT_DIR:?}/postgres:/var/lib/postgresql
+    networks: [ db ]
+    shm_size: 256mb
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "runout", "-d", "runout" ]
+      interval: 10s
+      retries: 10
+
+  app:
+    image: runout:${RUNOUT_TAG:?set RUNOUT_TAG in instance.env}
+    restart: unless-stopped
+    env_file:
+      - path: ${RUNOUT_DIR:?}/runout.env
+      # Spotify's client credentials and switch: production only, created at cutover step C7
+      # (docs/voyager-migration.md §5). Without this file no Spotify token can be refreshed.
+      - path: ${RUNOUT_DIR:?}/spotify.env
+        required: false
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${RUNOUT_PORT:?}:3000"
+    networks:
+      db: {}
+      runout-net:
+        aliases: [ "${RUNOUT_ALIAS:?}" ]
+      egress: {}
+    healthcheck:
+      test: [ "CMD", "ruby", "-rnet/http", "-e", "exit Net::HTTP.get_response(URI('http://127.0.0.1:3000/up')).is_a?(Net::HTTPSuccess)" ]
+      interval: 30s
+      retries: 5
+      start_period: 60s
+
+  # The encrypted daily backup (deploy/backup, docs/railway-deployment.md §7). Not started by `up`;
+  # run by run-backup.sh, which hands it the certificate and deploy key from secrets/.
+  backup:
+    image: runout-backup:${RUNOUT_TAG:?}
+    profiles: [ backup ]
+    env_file: ${RUNOUT_DIR:?}/backup.env
+    environment: [ BACKUP_PUBLIC_CERT, BACKUP_DEPLOY_KEY ]
+    networks: [ db, egress ]
+
+secrets:
+  db_password:
+    file: ${RUNOUT_DIR:?}/secrets/db_password
+
+networks:
+  db:
+    internal: true
+  runout-net:
+    external: true
+  egress: {}

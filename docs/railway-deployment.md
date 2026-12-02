@@ -5,6 +5,9 @@ Railway polls Spotify every 5 minutes and holds the full Last.fm archive merged 
 (§6). Local polling is stopped. The local archive on this Mac is unchanged, as a fallback.
 Known limit: Spotify's feed omits some plays (§4).
 
+**Planned move:** docs/voyager-migration.md moves production from Railway to Voyager (plan only; nothing
+has run). Until its cutover, everything here stays as it is, and Railway remains the fallback after it.
+
 ## 1. What runs
 
 One Railway project of its own, with two services:

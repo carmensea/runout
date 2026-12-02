@@ -1,0 +1,10 @@
+# /etc/systemd/system/runout-backup.service (docs/voyager-migration.md §6)
+[Unit]
+Description=Runout encrypted database backup
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=boss
+ExecStart=/srv/services/runout/run-backup.sh

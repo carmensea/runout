@@ -9,4 +9,21 @@ namespace :deploy do
     Rake::Task["db:environment:set"].invoke
     Rake::Task["taxonomy:seed"].invoke if fresh
   end
+
+  desc "Read-only: can this server decrypt every stored credential? Counts only, never a value (docs/voyager-migration.md §4)"
+  task verify_credentials: :environment do
+    results = { "identities" => Identity, "listening_sources" => ListeningSource }.transform_values do |model|
+      tally = { "stored" => 0, "decrypted" => 0, "failed" => 0 }
+      model.where.not(credentials: nil).find_each do |record|
+        tally["stored"] += 1
+        record.credentials
+        tally["decrypted"] += 1
+      rescue ActiveRecord::Encryption::Errors::Base
+        tally["failed"] += 1
+      end
+      tally
+    end
+    puts results.to_json
+    abort "Some credentials do not decrypt with this server's ACTIVE_RECORD_ENCRYPTION_* keys." if results.values.sum { |t| t["failed"] }.positive?
+  end
 end
