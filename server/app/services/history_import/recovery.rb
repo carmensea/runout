@@ -18,7 +18,12 @@ module HistoryImport
     # The scheduled watchdog (ImportWatchdogJob).
     def run!
       result = { leases: recover_expired_leases!, staging: StagingCleaner.new(clock: @clock).call.to_h }
-      result[:restarted] = HistoryImport.enabled? ? restart_stalled_runs! : 0 # never schedules while storage is off
+      # Never schedules while storage is off, except a manual Last.fm sync run (LASTFM_SYNC_ENABLED).
+      result[:restarted] =
+        if HistoryImport.enabled? then restart_stalled_runs!
+        elsif ListeningStorage.enabled?("lastfm_sync") then ListeningStorage.writing_for("lastfm_sync") { restart_stalled_runs!(kind: "sync") }
+        else 0
+        end
       result[:matching] = HistoryImport.enabled? ? schedule_matching! : false
       result
     end
@@ -51,8 +56,10 @@ module HistoryImport
 
     def self.stalled?(run, now = Time.current) = stalled_scope(now).exists?(id: run.id)
 
-    def restart_stalled_runs!
-      self.class.stalled_scope(now).find_each.count do |run|
+    def restart_stalled_runs!(kind: nil)
+      scope = self.class.stalled_scope(now)
+      scope = scope.where(kind: kind) if kind
+      scope.find_each.count do |run|
         if run.stall_kicks >= MAX_STALL_KICKS
           ImportRun.where(id: run.id, job_token: run.job_token)
                    .update_all(state: "failed", job_token: nil, finished_at: now, updated_at: now,

@@ -16,6 +16,11 @@ module HistoryImport
   # - Leftovers on both sides: a dispute for review, with the evidence. Nothing in that second
   #   changes, not even removal bookkeeping, and no play is paired with another automatically.
   #
+  # Plays another source recorded (docs/spotify-plan.md §5, HistoryImport::LastfmLinks): a fetched
+  # play left over after pairing is first paired with the Last.fm observations of that second; only
+  # what is still left is decided against other sources' plays, and only plays found to be new are
+  # inserted. Observations are never proposed for removal or disputed.
+  #
   # Also: open removal proposals whose play is seen again are closed (`restored`); an approved
   # removal whose play is seen again reopens for review (`reappeared`).
   #
@@ -49,12 +54,16 @@ module HistoryImport
       @inserts = []
       @disputed = Set.new
       @missing = []
+      @observed = Hash.new { |h, t| h[t] = Hash.new(0) } # fetched plays held as observations, per second
+      @links = LastfmLinks.new(user_id: window.user_id, now: now)
     end
 
     # Returns counts of what happened, for the window's last_check_summary.
     def call
       stored = stored_plays
       @other_slots = other_slots
+      @attested = LastfmLinks.attested(@window.user_id, @range)
+      @others = LastfmLinks.others?(@window.user_id, @range)
       @removals = ScrobbleRemoval.where(scrobble_id: stored.map(&:id)).order(:id).group_by(&:scrobble_id)
       @disputes = ReconciliationDispute.where(user_id: @window.user_id, played_at: @range, state: %w[open dismissed])
                                        .order(:id).group_by { |d| d.played_at.to_i }
@@ -124,7 +133,7 @@ module HistoryImport
           next
         end
 
-        fetched = staged.fetch(t, []).map { |row| play(row) }.tally
+        fetched = staged.fetch(t, []).map { |row| play(row) }.tally.merge(@observed[t]) { |_, n, held| n - held }
         (fetched.keys | now.keys).each do |h|
           fail!("a second's plays don't match the snapshot") unless now.fetch(h, 0) == [ was.fetch(h, 0), fetched.fetch(h, 0) ].max
         end
@@ -160,6 +169,8 @@ module HistoryImport
       matched = []
       unmatched_staged = []
       staged.each { |row| (s = pools[play(row)].shift) ? matched << s : unmatched_staged << row }
+      held = @attested.fetch(t, []).group_by { |o| play(o.name_variant) }
+      unmatched_staged = unmatched_staged.reject { |row| held[play(row)]&.shift && (@observed[t][play(row)] += 1) }
       unmatched_present = pools.values.flatten.select { |s| s.removed_at.nil? }
       open = @disputes.fetch(t, []).find { |d| d.state == "open" }
 
@@ -174,7 +185,15 @@ module HistoryImport
       matched.each { |s| s.removed_at ? reappeared!(s) : seen!(s) }
       taken = [ stored.map(&:seq).max, @other_slots[t] ].compact.max
       next_seq = taken ? taken + 1 : 0
-      unmatched_staged.each_with_index do |row, i|
+      new_plays = unmatched_staged.select do |row|
+        outcome = @others ? @links.decide!(row, @variant_ids.fetch(row.variant_hash)) : :create
+        next true if outcome == :create
+
+        @observed[t][play(row)] += 1
+        @summary[outcome] += 1
+        false
+      end
+      new_plays.each_with_index do |row, i|
         @inserts << { user_id: @window.user_id, played_at: row.played_at, seq: next_seq + i,
                       name_variant_id: @variant_ids.fetch(row.variant_hash), first_seen_fetch_id: @fetch.id }
       end

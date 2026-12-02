@@ -57,11 +57,13 @@ class HistoryControlsApiTest < ActionDispatch::IntegrationTest
   test "with storage off, nothing that changes history runs, and status says so" do
     imported!
     Rails.configuration.x.history_import_enabled = "false" # HistoryHelpers switches it back afterwards
-    [ "/api/import", "/api/import/pause", "/api/sync/refresh", "/api/sync/pause", "/api/reviews/removal/1/approve" ].each do |path|
+    [ "/api/import", "/api/import/pause", "/api/sync/pause", "/api/reviews/removal/1/approve" ].each do |path|
       post_json path, confirm: true, version: "v"
       assert_response :conflict, path
       assert_equal "storage_disabled", body["error"], path
     end
+    post_json "/api/sync/refresh"
+    assert_equal "sync_disabled", body["error"], "sync now has its own switch, LASTFM_SYNC_ENABLED"
     get "/api/import"
     assert_equal [ false, false ], body.values_at("enabled", "canStart")
     assert_no_enqueued_jobs
@@ -144,6 +146,25 @@ class HistoryControlsApiTest < ActionDispatch::IntegrationTest
     travel 6.minutes
     post_json "/api/sync/refresh"
     assert_response :accepted
+  end
+
+  test "sync now behind LASTFM_SYNC_ENABLED: works with storage off, and Sources offers it" do
+    imported!
+    Rails.configuration.x.history_import_enabled = "false"
+    get "/api/listening-sources"
+    assert_equal false, body.dig("lastfm", "syncNow")
+
+    Rails.configuration.x.lastfm_sync_enabled = "true"
+    get "/api/listening-sources"
+    assert_equal true, body.dig("lastfm", "syncNow")
+    post_json "/api/sync/refresh"
+    assert_response :accepted
+    assert_equal "sync", ImportRun.find(body["runId"]).kind
+    assert_enqueued_jobs 1, only: ImportRunJob
+    post_json "/api/sync/pause"
+    assert_equal "storage_disabled", body["error"], "the flag opens sync now, nothing else"
+  ensure
+    Rails.configuration.x.lastfm_sync_enabled = "false"
   end
 
   test "pause and resume sync, idempotently" do

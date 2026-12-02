@@ -371,6 +371,117 @@ class HistoryImport::SyncTest < ActiveSupport::TestCase
     assert_equal 1, stored("New").count
   end
 
+  # Spotify plays recorded directly, as the poller does: `ends` is Spotify's played_at (end of playback).
+  def record_spotify!(*plays)
+    flag = Rails.configuration.x.spotify_ingestion_enabled
+    Rails.configuration.x.spotify_ingestion_enabled = "true"
+    source = ListeningSource.find_or_create_by!(user: @user, provider: "spotify") do |s|
+      s.assign_attributes(external_account_id: "spotify-listener", display_name: "Listener", connected_at: Time.current)
+    end
+    plays.each do |track, ends|
+      Listening::Recorder.new(source).record!(
+        Listening::Event.new(provider: "spotify", source_event_id: (ends.to_f * 1000).round.to_s, reported_at: ends, reported_at_raw: ends.iso8601(3),
+                             timestamp_kind: "spotify_played_at", duration_ms: 200_000, artist_name: "Artist", track_name: track, album_name: "",
+                             provider_track_id: "spotify:#{track}", provider_album_id: nil, provider_artist_ids: [], isrc: nil, context: nil)
+      )
+    end
+  ensure
+    Rails.configuration.x.spotify_ingestion_enabled = flag
+  end
+
+  def lastfm_observations(state) = ListeningObservation.where(user: @user, provider: "lastfm", link_state: state)
+  def plays_of(track) = Scrobble.present.joins(:name_variant).where(user: @user, name_variants: { track_name: track }).pluck(:source)
+
+  test "reverse rule: a Last.fm play Spotify already recorded is linked, not inserted, and stays linked through later checks" do
+    import!(at: Time.utc(2026, 10, 14, 12))
+    start = Time.utc(2026, 10, 14, 12, 6, 40)
+    record_spotify!([ "Shared", start + 200 ], [ "Tune", Time.utc(2026, 10, 14, 12, 23, 20) ], [ "Spotify only", Time.utc(2026, 10, 14, 12, 43, 20) ])
+    @fake.add(play(start, "Shared"))                                         # Spotify scrobbled it to Last.fm too
+    @fake.add(play(Time.utc(2026, 10, 14, 12, 20), "Tune - 2011 Remaster")) # similar, not the same: a person decides
+    @fake.add(play(Time.utc(2026, 10, 14, 12, 30), "Last.fm only"))
+
+    assert_equal "sync", tick_and_drain(at: Time.utc(2026, 10, 14, 13, 1))
+    assert_equal "completed", last_run("sync").state, windows.map { |w| [ w.state, w.review_reason, w.last_error_message ] }.last(2).inspect
+    assert_equal [ "spotify" ], plays_of("Shared"), "counted once"
+    assert_equal [ Scrobble.find_by!(source: "spotify", played_at: start + 200) ].map(&:id), lastfm_observations("linked").pluck(:scrobble_id)
+    assert_equal [ "Tune - 2011 Remaster" ], lastfm_observations("pending_review").map { |o| o.name_variant.track_name }
+    assert_equal [], plays_of("Tune - 2011 Remaster"), "nothing counted until a person decides"
+    assert_equal [ "lastfm" ], plays_of("Last.fm only")
+    assert_equal [ "spotify" ], plays_of("Spotify only"), "Last.fm never touches a Spotify play"
+    assert ScrobbleRemoval.none?
+    october = windows.last
+    assert_equal [ @fake.plays.count { |p| p.played_at >= october.window_from } ] * 2, [ october.committed_count, october.present_count ],
+                 "the month's count still equals Last.fm's"
+
+    observations = ListeningObservation.where(provider: "lastfm").count
+    scrobbles = Scrobble.count
+    assert_equal "sync", tick_and_drain(at: Time.utc(2026, 10, 14, 13, 32)) # the lookback fetches all three again
+    assert_equal "completed", last_run("sync").state, last_run("sync").last_error
+    assert_equal [ observations, scrobbles ], [ ListeningObservation.where(provider: "lastfm").count, Scrobble.count ], "nothing added twice"
+    assert_equal 0, HistoryImport::CountCheck.run!(@user.id)[:mismatched]
+
+    pending = lastfm_observations("pending_review").sole
+    Listening::Review.separate!(pending, by: @user)
+    assert_equal [ "lastfm" ], plays_of("Tune - 2011 Remaster"), "kept separate by a person: now a Last.fm play"
+    assert_equal "sync", tick_and_drain(at: Time.utc(2026, 10, 14, 14, 3))
+    assert_equal [ "lastfm" ], plays_of("Tune - 2011 Remaster"), "and not inserted again"
+    assert_equal 0, HistoryImport::CountCheck.run!(@user.id)[:mismatched]
+  end
+
+  test "reverse rule: a new month's first commit links plays Spotify recorded" do
+    import!(at: Time.utc(2026, 10, 31, 23, 30))
+    start = Time.utc(2026, 11, 1, 0, 10)
+    record_spotify!([ "Shared", start + 200 ])
+    @fake.add(play(start, "Shared"))
+    @fake.add(play(Time.utc(2026, 11, 1, 0, 20), "Last.fm only"))
+    assert_equal "sync", tick_and_drain(at: Time.utc(2026, 11, 1, 1, 0))
+    assert_equal "completed", last_run("sync").state, last_run("sync").last_error
+    assert_equal [ "spotify" ], plays_of("Shared")
+    assert_equal 1, lastfm_observations("linked").count
+    assert_equal [ "lastfm" ], plays_of("Last.fm only")
+    november = windows.last
+    assert_equal [ Time.utc(2026, 11, 1), 2 ], [ november.window_from, november.committed_count ]
+  end
+
+  test "LASTFM_SYNC_ENABLED with storage off: only a manual sync stores plays, through rate limits and a stall; nothing else runs" do
+    import!(at: Time.utc(2026, 10, 14, 12))
+    @fake.add(play(Time.utc(2026, 10, 14, 12, 10), "New"))
+    travel_to Time.utc(2026, 10, 14, 13)
+    Rails.configuration.x.history_import_enabled = "false"
+    Rails.configuration.x.lastfm_sync_enabled = "true"
+
+    assert_raises(HistoryImport::DisabledError) { sync.tick! }
+    assert_raises(HistoryImport::DisabledError, "only inside writing_for") { sync.start!(@user, kind: "sync") }
+    catch_up = ListeningStorage.writing_for("lastfm_sync") { sync.start!(@user, kind: "catch_up") }
+    drain
+    assert_equal "planning", catch_up.reload.state, "a catch-up's steps don't run as a manual sync"
+    catch_up.update!(state: "cancelled", finished_at: Time.current)
+
+    @fake.rate_limit_after = @fake.requests + 1 # the run reschedules itself and still writes as a manual sync
+    ListeningStorage.writing_for("lastfm_sync") { sync.start!(@user, kind: "sync") }
+    drain
+    @fake.rate_limit_after = nil
+    drain_with_retries
+    assert_equal "completed", last_run("sync").reload.state, last_run("sync").last_error
+    assert_equal 1, stored("New").count
+    assert NameVariant.where("match_version IS NULL OR match_version < ?", Catalogue::Matcher::VERSION).none?, "the new play is matched to the catalogue"
+
+    @fake.add(play(Time.utc(2026, 10, 14, 13, 40), "Later"))
+    travel 10.minutes
+    ListeningStorage.writing_for("lastfm_sync") { sync.start!(@user, kind: "sync") }
+    clear_enqueued_jobs # the chain is lost (a crash between steps): the watchdog restarts it
+    travel HistoryImport::Recovery::STALL_AFTER + 1.minute
+    assert_equal 1, HistoryImport::Recovery.new.run![:restarted]
+    drain
+    assert_equal "completed", last_run("sync").reload.state, last_run("sync").last_error
+    assert_equal 1, stored("Later").count
+    assert_raises(HistoryImport::DisabledError, "outside a manual sync, history stays read-only") do
+      Scrobble.create!(user: @user, played_at: Time.current, name_variant: NameVariant.first)
+    end
+  ensure
+    Rails.configuration.x.lastfm_sync_enabled = "false"
+  end
+
   test "accounts are synchronised separately; deleting one mid-sync leaves the other intact" do
     import!(at: Time.utc(2026, 10, 14, 12))
     alice = @user

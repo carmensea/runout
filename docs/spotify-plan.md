@@ -114,9 +114,15 @@ A play never waits for metadata.
     nothing counted until a person decides (`Listening::Review`, audited in `review_decisions`);
   - otherwise a new play.
 - **Last.fm never deletes or overwrites a Spotify play:** reconciliation can't see them (§2).
-- **Before Last.fm sync is ever switched on again**, it needs the reverse rule: a Last.fm play that
-  matches a stored Spotify play must be linked as a Last.fm observation, not inserted. Until then
-  Last.fm sync stays off. That was already the case, and it is now a precondition.
+- **The reverse rule** (built 2026-11-28, `HistoryImport::LastfmLinks`): a Last.fm play about to be
+  stored that matches a play another source recorded is decided by the same rules, the other way
+  round. One `same` play: a Last.fm observation `linked` to it, counted once. Unsure: a Last.fm
+  observation `pending_review`, shown under Sources → Plays to check. Otherwise inserted as before.
+  Later checks pair fetched plays with those observations first, so nothing is inserted twice, and a
+  month's present count includes them, so it still equals Last.fm's. Months no other source has
+  plays in commit exactly as before. Not built: retracting a Last.fm observation when Last.fm stops
+  reporting the play (`docs/long-term-architecture.md` §6.5); such an observation simply stays.
+  Switching Last.fm sync or import on again still needs the owner's approval.
 - The 30 s slack is provisional, to be checked against the stage 2 measurement.
 
 ## 6. Stages
@@ -399,5 +405,5 @@ analytics) is shared.
   happen while the Mac is off.
 - **Last.fm optional:**
   1. Independent sign-in first (`docs/long-term-architecture.md` §7).
-  2. Then the reverse matching rule (§5).
+  2. Then the reverse matching rule (§5). Built 2026-11-28.
   3. Then Last.fm can be disconnected without touching history.

@@ -184,7 +184,7 @@ describe('Settings: deletion notice', () => {
 });
 
 describe('Settings: sync', () => {
-  it('pauses automatic sync, and says when a manual check is too soon', async () => {
+  it('pauses automatic sync; the manual sync lives under Sources now', async () => {
     const user = userEvent.setup();
     let paused = false;
     const history = fakeHistoryApi({
@@ -193,14 +193,10 @@ describe('Settings: sync', () => {
         history.calls.push('pauseSync');
         paused = true;
       },
-      refreshSync: async () => {
-        throw new ApiError(429, 'too soon', 'too_soon', { retryAfter: '2026-10-29T09:35:00Z' });
-      },
     });
     renderApp(api(history), '/settings#history');
     expect(await screen.findByText('12 in the last 24 hours')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Check now' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Checked moments ago. You can check again at 09:35.');
+    expect(screen.queryByRole('button', { name: 'Check now' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Pause automatic sync' }));
     expect(await screen.findByRole('button', { name: 'Resume automatic sync' })).toBeInTheDocument();
@@ -484,6 +480,31 @@ describe('Settings: listening sources', () => {
     expect(within(section).getByRole('link', { name: 'Connect Spotify' })).toHaveAttribute('href', '/api/auth/spotify');
   });
 
+  it('offers Sync my Last.fm scrobbles now only when the server switches it on, and says when it is too soon', async () => {
+    const user = userEvent.setup();
+    let calls = 0;
+    const history = fakeHistoryApi({
+      refreshSync: async () => {
+        calls += 1;
+        if (calls > 1) throw new ApiError(429, 'too soon', 'too_soon', { retryAfter: '2026-10-29T09:35:00Z' });
+      },
+    });
+    const sources = fakeSourcesApi({ ...makeSources(), lastfm: { role: 'archive', connected: true, username: 'test-user', syncNow: true } });
+    renderApp({ ...connectedApi(), history, sources }, '/settings#sources');
+    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    await user.click(await within(section).findByRole('button', { name: 'Sync my Last.fm scrobbles now' }));
+    expect(await within(section).findByRole('status')).toHaveTextContent('Sync started.');
+    await user.click(within(section).getByRole('button', { name: 'Sync my Last.fm scrobbles now' }));
+    expect(await within(section).findByRole('alert')).toHaveTextContent('Checked moments ago. You can check again at 09:35.');
+  });
+
+  it('shows no Last.fm sync button while the flag is off', async () => {
+    renderApp(connectedApi(), '/settings#sources');
+    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
+    expect(within(section).queryByRole('button', { name: 'Sync my Last.fm scrobbles now' })).not.toBeInTheDocument();
+  });
+
   it('shows the connected account, says scrobbling is off, and disconnects only after confirming', async () => {
     const user = userEvent.setup();
     const sources = fakeSourcesApi(makeSources({ state: 'connected', account: { id: 'spotify-user', displayName: 'Listener' }, connectedAt: '2026-10-31T12:00:00Z' }));
@@ -547,11 +568,31 @@ describe('Settings: listening sources', () => {
     };
     const sources = fakeSourcesApi(makeSources({ state: 'connected', ingestionEnabled: true, account: { id: 'x', displayName: 'x' }, pendingReview: 1 }), [item]);
     renderApp({ ...connectedApi(), sources }, '/settings');
-    const panel = await screen.findByRole('region', { name: 'Spotify plays to check' });
+    const panel = await screen.findByRole('region', { name: 'Plays to check' });
     expect(await within(panel).findByText('Test Band – Test Song')).toBeInTheDocument();
     expect(within(panel).getAllByRole('button', { name: 'Same play' })).toHaveLength(2);
     await user.click(within(panel).getAllByRole('button', { name: 'Same play' })[0]!);
     await waitFor(() => expect(sources.calls).toEqual(['decide:5:11']));
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Spotify plays to check' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Plays to check' })).not.toBeInTheDocument());
+  });
+
+  it('lists a Last.fm play held because Spotify may have recorded it, and keeps it separate on request', async () => {
+    const user = userEvent.setup();
+    const item = {
+      id: 7, provider: 'lastfm' as const, reportedAt: '2026-11-02T12:00:00.000Z', durationMs: null, reason: 'similar_play',
+      play: { artist: 'Test Band', track: 'Test Song - 2011 Remaster', album: null },
+      candidates: [
+        { scrobbleId: 21, source: 'spotify' as const, playedAt: '2026-11-02T12:03:20Z', identity: 'similar' as const, present: true, artist: 'Test Band', track: 'Test Song', album: null },
+      ],
+    };
+    const sources = fakeSourcesApi({ ...makeSources(), lastfm: { role: 'archive', connected: true, username: 'test-user', pendingReview: 1 } }, [item]);
+    renderApp({ ...connectedApi(), sources }, '/settings');
+    const panel = await screen.findByRole('region', { name: 'Plays to check' });
+    expect(await within(panel).findByText('Test Band – Test Song - 2011 Remaster')).toBeInTheDocument();
+    expect(within(panel).getByText(/^Last\.fm: started/)).toBeInTheDocument();
+    expect(within(panel).getByText(/^Spotify: Test Band – Test Song, played/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'A separate play' }));
+    await waitFor(() => expect(sources.calls).toEqual(['decide:7:separate']));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Plays to check' })).not.toBeInTheDocument());
   });
 });

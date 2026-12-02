@@ -8,6 +8,7 @@ import { usePolling } from '../../hooks/usePolling';
 import { describeListenbrainzError } from '../../lib/listenbrainzErrors';
 import { ListenbrainzConnectForm, ListenbrainzHelp } from './ListenbrainzConnect';
 import styles from './Settings.module.css';
+import { useAction } from './useAction';
 
 /** Every 30 s while a poll is running or due soon, otherwise every minute. */
 const BUSY_INTERVAL = 30_000;
@@ -77,15 +78,18 @@ export function SourcesSection() {
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
       {error && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
-      <LastfmPanel lastfm={sources.data.lastfm} />
+      <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
       <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
-      {(spotify.pendingReview ?? 0) > 0 && <ReviewPanel onChanged={sources.refresh} />}
+      {(spotify.pendingReview ?? 0) + (sources.data.lastfm.pendingReview ?? 0) > 0 && <ReviewPanel onChanged={sources.refresh} />}
     </>
   );
 }
 
-function LastfmPanel({ lastfm }: { lastfm: ListeningSources['lastfm'] }) {
+function LastfmPanel({ lastfm, onChanged }: { lastfm: ListeningSources['lastfm']; onChanged(): void }) {
+  const { api } = useAppData();
+  const { pending, error, run } = useAction(onChanged);
+  const [started, setStarted] = useState(false);
   return (
     <section className={styles.panel} aria-labelledby="source-lastfm">
       <span id="source-lastfm" className={styles.panelTitle}>Last.fm</span>
@@ -96,6 +100,16 @@ function LastfmPanel({ lastfm }: { lastfm: ListeningSources['lastfm'] }) {
         <dd>{lastfm.connected && lastfm.username ? lastfm.username : 'Not connected'}</dd>
       </dl>
       <span className={styles.note}>Plays imported from Last.fm stay as they are. Its import and sync are under Listening history.</span>
+      {lastfm.syncNow && (
+        <div className={styles.actions}>
+          <button type="button" className={stateStyles.primary} disabled={!!pending}
+            onClick={() => run('sync', async () => { await api.history.refreshSync(); setStarted(true); })}>
+            {pending === 'sync' ? 'Starting' : 'Sync my Last.fm scrobbles now'}
+          </button>
+        </div>
+      )}
+      {started && !error && <p className={styles.note} role="status">Sync started. New scrobbles appear within a few minutes.</p>}
+      {error && <p role="alert" className={styles.error}>{error}</p>}
     </section>
   );
 }
@@ -271,10 +285,10 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
 
   return (
     <section className={styles.panel} aria-labelledby="source-review">
-      <span id="source-review" className={styles.panelTitle}>Spotify plays to check</span>
+      <span id="source-review" className={styles.panelTitle}>Plays to check</span>
       <span>
-        These plays might already be in your archive from Last.fm. They aren’t counted until you decide. Spotify’s time is believed to
-        be when the track ended; Last.fm’s is when it started.
+        These plays might already be in your archive from another source. They aren’t counted until you decide. Spotify’s time is
+        believed to be when the track ended; Last.fm’s is when it started.
       </span>
       {reviews.status === 'loading' && <p className={stateStyles.statusText} role="status">Loading</p>}
       {reviews.status === 'error' && <p className={styles.error} role="alert">These plays couldn’t be loaded.</p>}
@@ -283,11 +297,13 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
           {reviews.data.map((item) => (
             <li key={item.id} className={styles.item}>
               <span className={styles.rowTitle}>{item.play.artist} – {item.play.track}</span>
-              <span className={styles.rowBody}>Spotify: played {fmt.dateTime(item.reportedAt, timeZone)}</span>
+              <span className={styles.rowBody}>
+                {item.provider === 'lastfm' ? 'Last.fm: started' : 'Spotify: played'} {fmt.dateTime(item.reportedAt, timeZone)}
+              </span>
               {item.candidates.map((c) => (
                 <div key={c.scrobbleId} className={styles.actions}>
                   <span className={styles.rowBody}>
-                    {c.source === 'lastfm' ? 'Last.fm' : 'Spotify'}: {c.artist} – {c.track}, started {fmt.dateTime(c.playedAt, timeZone)}
+                    {c.source === 'lastfm' ? 'Last.fm' : 'Spotify'}: {c.artist} – {c.track}, {c.source === 'lastfm' ? 'started' : 'played'} {fmt.dateTime(c.playedAt, timeZone)}
                   </span>
                   <button type="button" className={stateStyles.secondary} disabled={pending !== null || !c.present}
                     onClick={() => decide(item, { link: c.scrobbleId })}>

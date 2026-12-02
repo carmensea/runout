@@ -58,7 +58,7 @@ class SpotifyConnectionTest < ActionDispatch::IntegrationTest
     body = response.parsed_body
     assert_equal({ "id" => "spotify-user", "displayName" => "Listener" }, body.dig("spotify", "account"))
     assert_equal [ "connected", true, false ], [ body.dig("spotify", "state"), body.dig("spotify", "configured"), body.dig("spotify", "ingestionEnabled") ]
-    assert_equal({ "role" => "archive", "connected" => true, "username" => "listener" }, body["lastfm"])
+    assert_equal({ "role" => "archive", "connected" => true, "username" => "listener", "pendingReview" => 0, "syncNow" => false }, body["lastfm"])
     assert_not_includes response.body, "access-1"
     assert_not_includes response.body, "refresh-1"
   end
