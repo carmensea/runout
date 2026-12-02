@@ -3,7 +3,7 @@ module HistoryImport
   # Settings import panel, in units the owner knows (scrobbles, periods), plus what stopped and what
   # is missing. Sync health is `GET /api/sync` (SyncHealth). A fixed number of queries.
   module ImportStatus
-    SOURCES = %w[lastfm spotify listenbrainz].freeze
+    SOURCES = %w[lastfm spotify listenbrainz navidrome].freeze
     STORED_SQL = ([ "count(*)", "min(played_at)", "max(played_at)" ] + SOURCES.map { |src| "count(*) FILTER (WHERE source = '#{src}')" }).join(", ").freeze
 
     module_function

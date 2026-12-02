@@ -1,7 +1,8 @@
 # Runout: development instructions
 
 Personal Last.fm listening archive. React/TypeScript frontend at the repo root, Rails 8 API in
-`server/`. Plans: `docs/backend-plan.md`, `docs/milestone-2-plan.md`. Deployment: `docs/railway-deployment.md`.
+`server/`. Plans: `docs/backend-plan.md`, `docs/milestone-2-plan.md`, `docs/navidrome-plan.md`
+(Navidrome on Voyager). Deployment: `docs/railway-deployment.md`.
 
 ## Database safety (mandatory)
 
@@ -78,6 +79,11 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
   every environment; while off, no ListenBrainz account can be connected and nothing is read or stored.
   Connecting verifies the user's token once and discards it (`docs/listenbrainz-spotify-feasibility.md` §8).
   Don't switch it on in production, or connect a real account, without the owner's explicit approval.
+- **Navidrome ingestion is off until the owner switches it on.** `NAVIDROME_INGESTION_ENABLED` gates Runout's
+  ListenBrainz-compatible API (`docs/navidrome-plan.md` §1); while off it answers 503 and stores nothing. The
+  owner (`boss`) deploys and switches it on (§4); don't switch it on in a deployed environment, issue a
+  token for the real account, or change Navidrome's configuration without the owner's explicit approval.
+  Received submissions are real listening data: never delete or rewrite them without approval.
 - **Last.fm sync needs the reverse matching rule first.** Before Last.fm sync or import is ever
   switched on again, a Last.fm play matching a stored Spotify play must be linked, not inserted
   (`docs/spotify-plan.md` §5).

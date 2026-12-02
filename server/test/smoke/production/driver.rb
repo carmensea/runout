@@ -80,6 +80,11 @@ end
 puts "boot #{wait_up.round(1)}s"
 check("/up answers Railway's health check host", req(:get, "/up", host: "healthcheck.railway.app").code == "200")
 check("another Host is refused", req(:get, "/", host: "evil.example").code == "403")
+# Navidrome reaches Runout under an internal name (docs/navidrome-plan.md §1.6): exactly two paths are
+# exempt from the host check. The switch is off here, so they answer 503 (Navidrome would retry).
+check("the ListenBrainz endpoints answer an internal Host", req(:get, "/api/listenbrainz/1/validate-token", host: "runout:3000").code == "503")
+check("nothing else answers an internal Host",
+      %w[/api/session /api/listenbrainz/1/other /api/listenbrainz/1/submit-listens/].all? { |path| req(:get, path, host: "runout:3000").code == "403" })
 home = req(:get, "/")
 check("/ serves the frontend", home.code == "200" && home.body.include?('id="root"'))
 check("shell: no-cache, noindex", home["cache-control"] == "no-cache" && home["x-robots-tag"].to_s.include?("noindex"))

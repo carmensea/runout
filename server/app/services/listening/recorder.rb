@@ -5,8 +5,9 @@ module Listening
   #
   # - Already recorded (same source, same event ID): nothing new. `times_seen` and `last_seen_at`
   #   move on; anything reported differently is noted in `later_values`, never applied.
-  # - Otherwise the exact strings become a name variant (no MusicBrainz IDs: the provider sends
-  #   none), linked to the catalogue by the usual conservative rules (Catalogue::Matcher), and
+  # - Otherwise the exact strings become a name variant (with the MusicBrainz IDs from the file's
+  #   tags when the provider sends them, as Navidrome does; none otherwise), linked to the catalogue
+  #   by the usual conservative rules (Catalogue::Matcher), and
   #   Listening::CrossSource decides: a new play (`created`, `source` = the provider, the next free
   #   slot in its second), a link to the matching play from another source (`linked`; that play is
   #   untouched), or a person's decision (`pending_review`, no play yet, not counted).
@@ -47,7 +48,8 @@ module Listening
     end
 
     def add!(event)
-      variant = NameVariant.for!(artist_name: event.artist_name, track_name: event.track_name, album_name: event.album_name.to_s)
+      variant = NameVariant.for!(artist_name: event.artist_name, track_name: event.track_name, album_name: event.album_name.to_s,
+                                 **event.mbids.to_h.slice(:artist_mbid, :track_mbid, :album_mbid))
       Catalogue::Matcher.new.match!(variant)
       variant.reload
       decision = CrossSource.new(user_id: @source.user_id, provider: @source.provider).decide(event, variant)

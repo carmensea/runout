@@ -30,6 +30,14 @@ module Runout
     end
 
     def self.hosts(env = ENV) = list(env).map { |origin| URI(origin).host }
+
+    # The only paths production answers whatever the Host header (host authorization's `exclude`):
+    # the health check, and the two token-authenticated ListenBrainz-compatible endpoints Navidrome
+    # reaches under an internal name (docs/navidrome-plan.md §1.6). Exact matches only: no prefix,
+    # trailing slash, dot segment or other method widens it, and nothing here reads cookies.
+    HOST_CHECK_EXEMPT_PATHS = %w[/up /api/listenbrainz/1/validate-token /api/listenbrainz/1/submit-listens].freeze
+
+    def self.host_check_exempt?(request) = HOST_CHECK_EXEMPT_PATHS.include?(request.path)
   end
 
   class Application < Rails::Application
@@ -77,6 +85,9 @@ module Runout
     # ListenBrainz as a listening source (docs/listenbrainz-spotify-feasibility.md): off unless "true"
     # or "1". While off, accounts cannot be connected and nothing is read or stored.
     config.x.listenbrainz_ingestion_enabled = ENV.fetch("LISTENBRAINZ_INGESTION_ENABLED", "false")
+    # Navidrome as a listening source (docs/navidrome-plan.md §1): Navidrome submits plays to Runout's
+    # ListenBrainz-compatible API. Off unless "true" or "1": the API answers 503 and nothing is stored.
+    config.x.navidrome_ingestion_enabled = ENV.fetch("NAVIDROME_INGESTION_ENABLED", "false")
     # Importing the Last.fm loved list (Loved::Import, docs/loved-songs.md): off unless "true" or "1",
     # set for the one command that runs it. Nothing else writes Last.fm data.
     config.x.lastfm_loved_import_enabled = ENV.fetch("LASTFM_LOVED_IMPORT_ENABLED", "false")

@@ -62,7 +62,9 @@ Rails.application.configure do
   config.active_record.attributes_for_inspect = [ :id ]
 
   # Enable DNS rebinding protection and other `Host` header attacks.
-  # Only answer for the app's own host. The health check is exempt so Railway can reach it directly.
+  # Only answer for the app's own host. Exempt, by exact path (Runout::Origins.host_check_exempt?):
+  # the health check, so Railway can reach it directly, and the two token-authenticated endpoints
+  # Navidrome reaches over the private network under an internal name (docs/navidrome-plan.md §1.6).
   config.hosts = Runout::Origins.hosts
-  config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
+  config.host_authorization = { exclude: ->(request) { Runout::Origins.host_check_exempt?(request) } }
 end

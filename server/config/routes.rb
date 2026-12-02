@@ -59,6 +59,13 @@ Rails.application.routes.draw do
     resources :memories, only: %i[index create update destroy], constraints: { id: /\d+/ }
   end
 
+  # ListenBrainz-compatible API for Navidrome (docs/navidrome-plan.md §1). Token-authenticated; 503
+  # while NAVIDROME_INGESTION_ENABLED is off. ND_LISTENBRAINZ_BASEURL=<runout>/api/listenbrainz/1/
+  scope "api/listenbrainz/1", controller: :listenbrainz_api, defaults: { format: :json } do
+    get "validate-token", action: :validate_token, as: :listenbrainz_api_validate_token
+    post "submit-listens", action: :submit_listens, as: :listenbrainz_api_submit_listens
+  end
+
   # The React app's routes. Unknown API paths and missing asset files stay real 404s.
   root "frontend#show"
   get "*path", to: "frontend#show", format: false,

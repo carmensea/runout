@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_08_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -315,6 +315,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_08_000002) do
     t.check_constraint "history_state::text = ANY (ARRAY['not_started'::character varying, 'importing'::character varying, 'imported'::character varying, 'failed'::character varying]::text[])", name: "lastfm_connections_history_state_check"
   end
 
+  create_table "listen_submissions", force: :cascade do |t|
+    t.bigint "listening_source_id", null: false
+    t.uuid "user_id", null: false
+    t.string "listen_type"
+    t.text "body", null: false
+    t.integer "listens_count", default: 0, null: false
+    t.string "state", default: "pending", null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "next_attempt_at"
+    t.text "last_error"
+    t.jsonb "recorded", default: {}, null: false
+    t.datetime "received_at", null: false
+    t.datetime "processed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["listening_source_id", "received_at"], name: "index_listen_submissions_on_source_and_received_at"
+    t.index ["listening_source_id"], name: "index_listen_submissions_on_listening_source_id"
+    t.index ["state", "next_attempt_at"], name: "index_listen_submissions_on_state_and_next_attempt_at"
+    t.index ["user_id"], name: "index_listen_submissions_on_user_id"
+    t.check_constraint "state::text = ANY (ARRAY['pending'::text, 'processing'::text, 'processed'::text, 'failed'::text, 'rejected'::text])", name: "listen_submissions_state"
+  end
+
   create_table "listening_gaps", force: :cascade do |t|
     t.bigint "listening_source_id", null: false
     t.uuid "user_id", null: false
@@ -367,7 +389,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_08_000002) do
     t.index ["user_id"], name: "index_listening_observations_on_user_id"
     t.check_constraint "(link_state::text = 'pending_review'::text) = (scrobble_id IS NULL)", name: "listening_observations_scrobble"
     t.check_constraint "link_state::text = ANY (ARRAY['created'::character varying, 'linked'::character varying, 'pending_review'::character varying]::text[])", name: "listening_observations_link_state"
-    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text])", name: "listening_observations_provider"
+    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text])", name: "listening_observations_provider"
   end
 
   create_table "listening_polls", force: :cascade do |t|
@@ -423,11 +445,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_08_000002) do
     t.integer "backfill_fetched", default: 0, null: false
     t.datetime "backfill_started_at"
     t.datetime "backfill_finished_at"
+    t.string "ingest_token_digest"
+    t.datetime "token_issued_at"
+    t.jsonb "now_playing"
+    t.datetime "now_playing_at"
+    t.datetime "now_playing_until"
+    t.index ["ingest_token_digest"], name: "index_listening_sources_on_ingest_token_digest", unique: true, where: "(ingest_token_digest IS NOT NULL)"
     t.index ["provider", "external_account_id"], name: "index_listening_sources_on_provider_and_external_account_id", unique: true
     t.index ["user_id", "provider"], name: "index_listening_sources_on_user_id_and_provider"
     t.index ["user_id"], name: "index_listening_sources_on_user_id"
     t.check_constraint "backfill_state::text = ANY (ARRAY['running'::text, 'done'::text])", name: "listening_sources_backfill_state"
-    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text])", name: "listening_sources_provider"
+    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text])", name: "listening_sources_provider"
     t.check_constraint "state::text = ANY (ARRAY['connected'::character varying, 'needs_reauth'::character varying, 'disconnected'::character varying]::text[])", name: "listening_sources_state"
   end
 
@@ -729,7 +757,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_08_000002) do
     t.index ["user_id", "played_at", "seq"], name: "index_scrobbles_identity", unique: true
     t.index ["user_id", "removed_at"], name: "index_scrobbles_on_user_id_and_removed_at", where: "(removed_at IS NOT NULL)"
     t.check_constraint "seq >= 0", name: "scrobbles_seq_non_negative"
-    t.check_constraint "source::text = ANY (ARRAY['lastfm'::text, 'spotify'::text, 'listenbrainz'::text])", name: "scrobbles_source"
+    t.check_constraint "source::text = ANY (ARRAY['lastfm'::text, 'spotify'::text, 'listenbrainz'::text, 'navidrome'::text])", name: "scrobbles_source"
   end
 
   create_table "sessions", force: :cascade do |t|
@@ -846,6 +874,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_08_000002) do
   add_foreign_key "inferred_artworks", "users", on_delete: :cascade
   add_foreign_key "lastfm_connections", "identities", on_delete: :cascade
   add_foreign_key "lastfm_connections", "users", on_delete: :cascade
+  add_foreign_key "listen_submissions", "listening_sources", on_delete: :cascade
+  add_foreign_key "listen_submissions", "users", on_delete: :cascade
   add_foreign_key "listening_gaps", "listening_polls", on_delete: :nullify
   add_foreign_key "listening_gaps", "listening_sources", on_delete: :cascade
   add_foreign_key "listening_observations", "listening_sources", on_delete: :cascade

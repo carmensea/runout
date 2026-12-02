@@ -53,6 +53,12 @@ production:
     class: InferredArtworkJob
     queue: default
     schedule: every hour at minute 40
+  # Navidrome (Navidrome::Ingest#sweep!): submissions not yet processed a minute after arriving, and
+  # failed ones whose retry is due, queued again. Does nothing while NAVIDROME_INGESTION_ENABLED is off.
+  navidrome_sweep:
+    class: NavidromeSweepJob
+    queue: default
+    schedule: every 5 minutes
   clear_solid_queue_finished_jobs:
     command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3)"
     schedule: every hour at minute 12
@@ -96,3 +102,9 @@ development:
     class: InferredArtworkJob
     queue: default
     schedule: every hour at minute 40
+  # Navidrome (Navidrome::Ingest#sweep!): submissions not yet processed a minute after arriving, and
+  # failed ones whose retry is due, queued again. Does nothing while NAVIDROME_INGESTION_ENABLED is off.
+  navidrome_sweep:
+    class: NavidromeSweepJob
+    queue: default
+    schedule: every 5 minutes

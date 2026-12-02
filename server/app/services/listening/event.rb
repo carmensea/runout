@@ -9,9 +9,15 @@ module Listening
   #   sent. `timestamp_kind` names what it means (KINDS).
   # - Provider IDs stay in their own fields: never MusicBrainz IDs, and an ISRC is never a
   #   recording ID.
+  # - `mbids`: MusicBrainz IDs the provider read from the file's own tags (Navidrome), as
+  #   { artist_mbid:, track_mbid:, album_mbid: }; they go on the name variant like Last.fm's and the
+  #   catalogue matcher decides whether to trust them. Nil for providers that send none.
+  # - `duration_ms` is the track's length as the provider reports it, never time listened.
   Event = Data.define(:provider, :source_event_id, :reported_at, :reported_at_raw, :timestamp_kind, :duration_ms,
                       :artist_name, :track_name, :album_name, :provider_track_id, :provider_album_id, :provider_artist_ids,
-                      :isrc, :context)
+                      :isrc, :context, :mbids) do
+    def initialize(mbids: nil, **fields) = super
+  end
 
   # What each provider's timestamp means, and where another provider's start time for the same play
   # can lie relative to it (Listening::CrossSource).
@@ -27,6 +33,10 @@ module Listening
     # second. Linked to other providers' plays by start time (Listening::CrossSource).
     "listen_started_at" => { meaning: "start of the play, second precision, as the scrobbler submitted it" },
     # A ListenBrainz listen from a client whose timestamp convention is not known: kept as submitted.
-    "listenbrainz_listened_at" => { meaning: "ListenBrainz listened_at as submitted; start or end of play unknown, see context submission_client" }
+    "listenbrainz_listened_at" => { meaning: "ListenBrainz listened_at as submitted; start or end of play unknown, see context submission_client" },
+    # Navidrome's scrobble time (docs/navidrome-plan.md §1.3): the moment playback stopped for players
+    # that report playback (Navidrome's web player), or the time a Subsonic client sent with its
+    # scrobble, usually the start. Which one is not in the payload, so it is never linked by itself.
+    "navidrome_scrobble_time" => { meaning: "Navidrome scrobble time: end of playback for players that report playback, otherwise the client's time; not fixed" }
   }.freeze
 end
