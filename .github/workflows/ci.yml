@@ -27,7 +27,7 @@ jobs:
   backend:
     name: Backend (tests, lint, security scan)
     # Pinned: ruby/setup-ruby only prebuilds the newest patch of each series on the newest image,
-    # and CI should run the same Ruby as server/.ruby-version (3.4.7).
+    # and CI should run the same Ruby as server/.ruby-version (3.4.13).
     runs-on: ubuntu-24.04
     defaults:
       run:

@@ -105,7 +105,7 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
 ## Local environment
 
 Don't modify Homebrew, the PostgreSQL installation, or unrelated local configuration without
-asking. Ruby is 3.4.7 via chruby (`source /usr/local/share/chruby/chruby.sh && chruby ruby-3.4.7`).
+asking. Ruby is 3.4.13 via chruby (`source /usr/local/share/chruby/chruby.sh && chruby ruby-3.4.13`).
 
 **Runout's database is the PostgreSQL 17 cluster in `~/.local`** (`~/.local/postgresql-17/bin`, data
 `~/.local/var/postgresql-17`), started by hand with the command in `docs/real-import-runbook.md`; it

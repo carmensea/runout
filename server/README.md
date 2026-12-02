@@ -5,7 +5,7 @@ See `docs/backend-plan.md` for the full plan.
 
 ## Requirements
 
-- Ruby 3.4.7 (`server/.ruby-version`)
+- Ruby 3.4.13 (`server/.ruby-version`)
 - PostgreSQL 17, listening on `localhost:5432` with a `postgres` role.
   Override with `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`.
 
