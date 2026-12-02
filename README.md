@@ -29,7 +29,7 @@ npm run lint
 npm test
 ```
 
-Node 22 or later. The API needs Ruby 3.4.7 and PostgreSQL 17: see `server/README.md`. Set
+Node 22 or later. The API needs Ruby 3.4.13 and PostgreSQL 17: see `server/README.md`. Set
 `VITE_RUNOUT_API_URL=/api` (see `.env.example`) to use the dev proxy to a local server. Without a
 server the app runs disconnected and shows the signed-out state.
 

@@ -8,14 +8,14 @@ COPY public public
 COPY src src
 RUN npm ci && VITE_RUNOUT_API_URL=/api npm run build && mv dist/index.html index.html
 
-FROM ruby:3.4.7-slim AS gems
+FROM ruby:3.4.13-slim AS gems
 RUN apt-get update -qq && apt-get install -y --no-install-recommends build-essential libpq-dev libyaml-dev pkg-config
 WORKDIR /rails
 ENV BUNDLE_DEPLOYMENT=1 BUNDLE_WITHOUT=development:test BUNDLE_PATH=/usr/local/bundle
 COPY server/Gemfile server/Gemfile.lock server/.ruby-version ./
 RUN bundle install && rm -rf /usr/local/bundle/ruby/*/cache
 
-FROM ruby:3.4.7-slim
+FROM ruby:3.4.13-slim
 RUN apt-get update -qq && apt-get install -y --no-install-recommends libpq5 libjemalloc2 libyaml-0-2 \
   && rm -rf /var/lib/apt/lists/* && ln -s /usr/lib/*-linux-gnu/libjemalloc.so.2 /usr/local/lib/libjemalloc.so.2
 WORKDIR /rails

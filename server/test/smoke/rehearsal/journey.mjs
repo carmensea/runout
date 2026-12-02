@@ -15,7 +15,7 @@ mkdirSync(`${D}/shots`, { recursive: true });
 const ORIGIN = 'http://localhost:5199';
 const SERVER = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const CHRUBY = process.env.CHRUBY_SH || '/usr/local/share/chruby/chruby.sh';
-const RAILS = `cd ${SERVER} && source ${CHRUBY} && chruby ruby-3.4.7 && set -a && . ./.env && set +a && export DATABASE_URL=postgresql://postgres@localhost/${DB} SPOTIFY_INGESTION_ENABLED=false RUNOUT_PASSKEYS_ENABLED=true APP_ORIGIN=http://localhost:5199 && bin/rails`;
+const RAILS = `cd ${SERVER} && source ${CHRUBY} && chruby ruby-3.4.13 && set -a && . ./.env && set +a && export DATABASE_URL=postgresql://postgres@localhost/${DB} SPOTIFY_INGESTION_ENABLED=false RUNOUT_PASSKEYS_ENABLED=true APP_ORIGIN=http://localhost:5199 && bin/rails`;
 const rails = (cmd) => execSync(`${RAILS} ${cmd} 2>/dev/null`, { encoding: 'utf8', shell: '/bin/zsh' }).trim();
 const port = 9500 + (process.pid % 100);
 const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${D}/chrome-${process.pid}`, `--remote-debugging-port=${port}`, '--window-size=1280,1100', 'about:blank'], { stdio: 'ignore' });
