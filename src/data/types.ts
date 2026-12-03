@@ -516,6 +516,45 @@ export interface ReviewQueue {
 
 export type ReviewDecisionName = 'approve' | 'dismiss' | 'restore' | 'keep' | 'resolve';
 
+/* ---- Catalogue questions (GET /api/catalogue/reviews; docs/navidrome-plan.md §1.10) ---- */
+
+/** An artist, album or track in Runout's catalogue; `mbid` null for one known only by name. */
+export interface CatalogueEntity {
+  id: number;
+  name: string;
+  mbid: string | null;
+  /** The artist, for an album or track. */
+  artist: string | null;
+  /** Your plays linked to it. */
+  plays: number;
+}
+
+/**
+ * Is the entity these names were linked to the same as one identified by MusicBrainz
+ * (`possible_match`), or which of several same-named entities is it (`ambiguous`)?
+ */
+export interface CatalogueReviewItem {
+  id: number;
+  version: string;
+  level: 'artist' | 'album' | 'track';
+  kind: 'possible_match' | 'ambiguous';
+  reported: { artist: string; track: string; album: string | null; artistMbid: string | null; trackMbid: string | null; albumMbid: string | null };
+  /** Your plays with exactly these names. */
+  plays: number;
+  current: CatalogueEntity | null;
+  candidates: CatalogueEntity[];
+}
+
+export interface CatalogueReviewQueue {
+  /** Whether this server lets catalogue decisions be made (CATALOGUE_DECISIONS_ENABLED). */
+  enabled: boolean;
+  total: number;
+  items: CatalogueReviewItem[];
+}
+
+/** approve: the same entity (merge); resolve: only these names belong to the candidate; reject: none of them. */
+export type CatalogueDecision = 'approve' | 'resolve' | 'reject';
+
 export interface ReviewDecisionResult {
   result: string;
   /** The item as it is now, or null once it no longer needs review. */

@@ -8,6 +8,7 @@ import { useAppData } from '../../data/AppDataContext';
 import type { SignedInState } from '../../data/types';
 import { usePeriod } from '../../state/PeriodContext';
 import styles from '../PendingScreen.module.css';
+import { CatalogueReviewSection } from './CatalogueReviewSection';
 import { HistorySection } from './HistorySection';
 import { ReviewSection } from './ReviewSection';
 import { SignInSection } from './SignInSection';
@@ -114,6 +115,7 @@ export function SettingsScreen() {
         <section className={settings.section} id="review" aria-labelledby="review-title">
           <h2 id="review-title" className={settings.h2}>To review</h2>
           <ReviewSection onChanged={connection.retry} />
+          <CatalogueReviewSection />
         </section>
       )}
       {(!signedIn || tab === 'appearance') && (

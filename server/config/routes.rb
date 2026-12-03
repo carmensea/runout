@@ -45,6 +45,10 @@ Rails.application.routes.draw do
       post :resume
     end
     resources :reviews, only: :index
+    # Catalogue questions (docs/navidrome-plan.md §1.10); deciding needs CATALOGUE_DECISIONS_ENABLED.
+    get "catalogue/reviews", to: "catalogue_reviews#index", as: :catalogue_reviews
+    post "catalogue/reviews/:id/:decision", to: "catalogue_reviews#decide", as: :catalogue_review_decision,
+                                            constraints: { id: /\d+/, decision: /approve|resolve|reject/ }
     post "reviews/:kind/:id/:decision", to: "reviews#decide", as: :review_decision,
                                         constraints: { kind: /removal|reappeared|dispute/, id: /\d+/ }
     resource :overview, only: :show

@@ -84,6 +84,10 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
   owner (`boss`) deploys and switches it on (§4); don't switch it on in a deployed environment, issue a
   token for the real account, or change Navidrome's configuration without the owner's explicit approval.
   Received submissions are real listening data: never delete or rewrite them without approval.
+- **Catalogue decisions are off until the owner switches them on.** `CATALOGUE_DECISIONS_ENABLED` gates merging
+  and assigning artists, albums and tracks (`docs/navidrome-plan.md` §1.10); it can't store plays. Don't switch it
+  on in a deployed environment, or run `catalogue:manifest APPLY=1` against a real identity manifest, without the
+  owner's explicit approval. Dry runs are read-only. Never write the manifest or the music library.
 - **Last.fm sync needs the reverse matching rule first.** Before Last.fm sync or import is ever
   switched on again, a Last.fm play matching a stored Spotify play must be linked, not inserted
   (`docs/spotify-plan.md` §5).

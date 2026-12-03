@@ -1,12 +1,12 @@
 /** Test-only data. Small, obviously synthetic values used to exercise rendering paths. */
 import type {
-  AuthApi, HistoryApi, RunoutApi, SourcesApi,
+  AuthApi, CatalogueApi, HistoryApi, RunoutApi, SourcesApi,
 } from '../data/api';
 import {
   NotConnectedError, noAuthApi, noHistoryApi, noSourcesApi, type MemoriesApi,
 } from '../data/api';
 import type {
-  ArtistKindKey, BrowserSession, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail,
+  ArtistKindKey, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail,
 } from '../data/types';
 import { serializePeriod } from '../lib/period';
 
@@ -129,8 +129,25 @@ export function connectedApi(overview: (period: string) => OverviewData = () => 
     setDisplayName: async () => {},
     deleteAccount: async () => ({ revokeAccessUrl: 'https://www.last.fm/settings/applications', spotifyAppsUrl: null }),
     history: fakeHistoryApi(),
+    catalogue: fakeCatalogueApi(),
     sources: fakeSourcesApi(),
     auth: noAuthApi,
+  };
+}
+
+/** Catalogue questions; decisions are recorded in `calls` and remove the item. */
+export function fakeCatalogueApi(items: CatalogueReviewItem[] = [], enabled = true): CatalogueApi & { calls: string[] } {
+  let queue = items;
+  const calls: string[] = [];
+  const now = (): CatalogueReviewQueue => ({ enabled, total: queue.length, items: queue });
+  return {
+    calls,
+    reviews: async () => now(),
+    decide: async (item, decision, options = {}) => {
+      calls.push(`${decision}:${item.id}${options.candidateId ? `:${options.candidateId}` : ''}${options.confirm ? ':confirmed' : ''}`);
+      queue = queue.filter((i) => i.id !== item.id);
+      return now();
+    },
   };
 }
 
@@ -290,6 +307,7 @@ export const notConnectedApi: RunoutApi = {
     throw new NotConnectedError();
   },
   history: noHistoryApi,
+  catalogue: fakeCatalogueApi(),
   sources: noSourcesApi,
   auth: noAuthApi,
 };

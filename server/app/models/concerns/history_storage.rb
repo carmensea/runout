@@ -10,13 +10,13 @@ module HistoryStorage
   BULK_WRITES = %i[insert insert! insert_all insert_all! upsert upsert_all].freeze
 
   included do
-    before_create { ListeningStorage.ensure_writable! }
+    before_create { ListeningStorage.ensure_writable!(self.class) }
   end
 
   class_methods do
     BULK_WRITES.each do |method|
       define_method(method) do |*args, **options, &block|
-        ListeningStorage.ensure_writable!
+        ListeningStorage.ensure_writable!(self)
         super(*args, **options, &block)
       end
     end

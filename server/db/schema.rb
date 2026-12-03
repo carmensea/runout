@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_03_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -83,6 +83,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_000001) do
     t.check_constraint "(state::text = 'reverted'::text) = (reverted_at IS NOT NULL)", name: "catalogue_inferences_reverted"
     t.check_constraint "level::text = 'artist'::text", name: "catalogue_inferences_level"
     t.check_constraint "state::text = ANY (ARRAY['applied'::character varying, 'reverted'::character varying]::text[])", name: "catalogue_inferences_state"
+  end
+
+  create_table "catalogue_manifest_entries", force: :cascade do |t|
+    t.uuid "user_id", null: false
+    t.string "row_key", null: false
+    t.text "batch"
+    t.text "manifest_name"
+    t.integer "line_number"
+    t.jsonb "row", null: false
+    t.string "level", null: false
+    t.bigint "name_variant_id", null: false
+    t.bigint "previous_id"
+    t.string "previous_match"
+    t.bigint "target_id", null: false
+    t.boolean "created_target", default: false, null: false
+    t.string "state", default: "applied", null: false
+    t.datetime "applied_at", null: false
+    t.uuid "applied_by_id"
+    t.datetime "reverted_at"
+    t.uuid "reverted_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["batch"], name: "index_catalogue_manifest_entries_on_batch"
+    t.index ["name_variant_id"], name: "index_catalogue_manifest_entries_on_name_variant_id"
+    t.index ["row_key", "level", "name_variant_id"], name: "index_catalogue_manifest_entries_identity", unique: true
+    t.index ["user_id"], name: "index_catalogue_manifest_entries_on_user_id"
+    t.check_constraint "level::text = ANY (ARRAY['track'::text, 'album'::text])", name: "catalogue_manifest_entries_level"
+    t.check_constraint "state::text = ANY (ARRAY['applied'::text, 'reverted'::text])", name: "catalogue_manifest_entries_state"
   end
 
   create_table "catalogue_reviews", force: :cascade do |t|
@@ -860,6 +888,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_000001) do
   add_foreign_key "artists", "catalogue_inferences", column: "inference_id"
   add_foreign_key "catalogue_inferences", "artists", column: "from_id"
   add_foreign_key "catalogue_inferences", "artists", column: "into_id"
+  add_foreign_key "catalogue_manifest_entries", "name_variants"
+  add_foreign_key "catalogue_manifest_entries", "users", on_delete: :cascade
   add_foreign_key "catalogue_reviews", "catalogue_inferences", column: "inference_id"
   add_foreign_key "catalogue_reviews", "name_variants", on_delete: :cascade
   add_foreign_key "catalogue_reviews", "users", column: "decided_by_id", on_delete: :nullify

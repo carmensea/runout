@@ -88,6 +88,10 @@ module Runout
     # Navidrome as a listening source (docs/navidrome-plan.md §1): Navidrome submits plays to Runout's
     # ListenBrainz-compatible API. Off unless "true" or "1": the API answers 503 and nothing is stored.
     config.x.navidrome_ingestion_enabled = ENV.fetch("NAVIDROME_INGESTION_ENABLED", "false")
+    # Catalogue decisions (docs/navidrome-plan.md §1.10): merging and assigning artists, albums and
+    # tracks from the Review tab or a reviewed identity manifest. Off unless "true" or "1". Its own
+    # switch, so it never depends on Last.fm history storage, and it can't store plays.
+    config.x.catalogue_decisions_enabled = ENV.fetch("CATALOGUE_DECISIONS_ENABLED", "false")
     # Importing the Last.fm loved list (Loved::Import, docs/loved-songs.md): off unless "true" or "1",
     # set for the one command that runs it. Nothing else writes Last.fm data.
     config.x.lastfm_loved_import_enabled = ENV.fetch("LASTFM_LOVED_IMPORT_ENABLED", "false")

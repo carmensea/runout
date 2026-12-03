@@ -224,7 +224,7 @@ fixes and new file paths. What that means for Runout, requirement by requirement
 | Requirement | How Runout meets it |
 |---|---|
 | Plays are immutable | A play (`scrobbles`) points at a name variant: the exact strings and MBIDs it was reported with, immutable (`NameVariant#identity_unchanged`). Catalogue work moves only the variant's links to `artists`, `albums` and `tracks`. Every test there compares every play column before and after. |
-| Not keyed on Navidrome ids or paths | Navidrome's scrobble carries no track id and no path (names, MBIDs, track number, length only), so nothing in Runout can depend on them. Moving files changes nothing for plays. |
+| Not keyed on Navidrome ids or paths | Navidrome's scrobble carries no track id and no path (names, MBIDs, track number, length only), so nothing in Runout can depend on them. Moving files changes nothing for plays. Measured on Navidrome 0.65.0 (library pipeline, 2026-12-02): the track ID survives a retag in place and a later move, but a retag that changes the PID plus a move in the same scan gets a new ID (`navidrome missing fix` restores it), and a recording MBID doesn't change the PID. More reason never to key on them. |
 | MusicBrainz recording IDs used | The recording MBID becomes `track_mbid`; the catalogue matcher links by MBID first, so one recording is one `tracks` row whatever its title. |
 | A fallback without MBIDs | The normalised title within the normalised (or MBID-identified) artist: a name-only track. It never joins an MBID-identified track on name alone; a `possible_match` review is opened instead. |
 | Enrichment reconciles without duplicating | A later MBID gives a new variant and the identified track. The old variant stays on its name-only track until a decision (`Catalogue::Decisions.merge!` or `assign!`) joins them. That only re-links variants: no play is added, removed or rewritten. |
@@ -236,11 +236,8 @@ fixes and new file paths. What that means for Runout, requirement by requirement
 
 **Open points, for the owner:**
 
-- **Catalogue decisions have no production path.** `Catalogue::Decisions` (merge, assign) and re-matching
-  outside a provider's write need `LASTFM_HISTORY_STORAGE_ENABLED`, which is off, and the web Review tab
-  doesn't offer them. So `possible_match` reviews accumulate in production and nothing can resolve them
-  yet. Proposal: a separate switch for catalogue decisions (they never store listening history), and a
-  rake task that applies a reviewed identity manifest (below) as decisions, dry-run by default.
+- **Catalogue decisions had no production path:** they needed Last.fm history storage and had no web
+  action. Addressed in §1.10: their own switch, Review tab actions, and the manifest task.
 - **Don't purge missing files while plays are buffered.** If Navidrome purges a missing file
   (`Scanner.PurgeMissing`) that a buffered scrobble points at, the retry has almost no metadata. Runout
   refuses it (400), keeps the body as `rejected`, and Navidrome discards it. Moves that Navidrome's
@@ -281,9 +278,64 @@ How Runout reads a row:
   Navidrome 0.65 can't follow a file whose tags and path change in one scan. Plays don't depend on that
   either way. The pipeline's runbook also requires Navidrome's `PurgeMissing` to stay `never`.
 
-Nothing is applied automatically. A dry run lists, for each row: the variants found, their plays, and
-the proposed decision. A person confirms. Not built yet: it waits for the owner's go and for catalogue
-decisions to have a production switch (open points above).
+Nothing is applied automatically: `catalogue:manifest` (§1.10) is a dry run unless asked to apply,
+and needs the catalogue switch to do so.
+
+### 1.10 Catalogue decisions: the switch, the Review tab, identity manifests (approved 2026-12-03)
+
+**The switch.** `CATALOGUE_DECISIONS_ENABLED` (off by default, everywhere) allows `Catalogue::Decisions`:
+merging and assigning artists, albums and tracks. It doesn't depend on Last.fm history storage, which
+also still allows decisions, as before. Inside a catalogue write only catalogue records can be created:
+artists, albums, tracks, aliases, reviews and audit rows (`ListeningStorage::CATALOGUE_MODELS`). A play,
+observation, submission or name variant is refused even while it is on.
+
+**The Review tab** (Settings → Listening history → Catalogue matches; `GET /api/catalogue/reviews`,
+`POST /api/catalogue/reviews/:id/approve|resolve|reject`) lists open `possible_match` and `ambiguous`
+questions for your plays. Each shows the names as reported, how many plays they carry, what they are
+linked to now, and each candidate with its MusicBrainz ID and plays.
+
+- **Approve** ("Same recording"): the name-only entity is the identified candidate. It is merged, so
+  every name linked to it follows. Needs a confirmation step.
+- **Resolve** ("Only these plays", or "This one" when the names fit several): just these names are
+  assigned to the candidate.
+- **Reject** ("None of these"): the question closes and doesn't reopen for those candidates.
+
+Every decision names the version shown (409 if it changed), is audited in `review_decisions` (source
+`web`), and moves catalogue links only. While the switch is off the questions can be read but not
+decided. Operator sessions can't decide.
+
+**Identity manifests** (`Catalogue::Manifest`):
+
+```sh
+bin/rails catalogue:manifest FILE=identity-map.jsonl                              # dry run: one JSON line per outcome, then a summary
+bin/rails catalogue:manifest FILE=identity-map.jsonl APPLY=1                      # needs CATALOGUE_DECISIONS_ENABLED
+bin/rails catalogue:manifest FILE=… MIN_CONFIDENCE=medium                         # default: high only
+bin/rails catalogue:manifest_revert BATCH=<batch>          # or ID=<entry id>; dry run unless APPLY=1
+```
+
+- **Key.** Each row finds the variant Navidrome stored its plays under: `navidrome_display_before`'s
+  artist, title and album (else `old{}`), with `old_recording_mbid`, `old_release_mbid`, and
+  `old_artist_mbids` when exactly one artist is credited. Paths and Navidrome ids are kept in the entry,
+  never used.
+- **Effect.** The track link goes to the recording of `new_recording_mbid` (created, titled as `new{}`,
+  if Runout doesn't have it yet), and the album link to `release_mbid`. Each needs its confidence
+  (`recording_confidence`, `release_confidence`) at `MIN_CONFIDENCE` or above. The change goes through
+  `Decisions.assign!`, as a person's decision.
+- **Chaining.** Rows for one `audio_sha256` chain: plays go to the file's latest recording, so a
+  corrected MBID never strands them on the wrong one.
+- **Outcomes.** `would_apply` / `applied`; `already` (applied before, or already linked there:
+  idempotent); `skipped` (`not_in_runout`, `not_from_navidrome`, `no_new_mbid`,
+  `confidence_below_minimum`, `no_old_names`); `conflict` (`decided_by_a_person`,
+  `shared_with_other_sources`, `conflicting_rows`, `target_unknown`, `invalid_json`, `not_an_object`).
+  Conflicts are never forced; the Review tab handles them.
+- **Audit and reversal.** Each change is a `catalogue_manifest_entries` row with the link before, the
+  link after and the manifest row as received, plus a `review_decisions` row. `manifest_revert` puts the
+  link back exactly, unless something changed it since (`changed_since`), and records that too.
+- **Plays and the library.** Plays are never touched. The manifest file is only read; the task never
+  writes it or the music library.
+
+Running it against a real manifest, and switching `CATALOGUE_DECISIONS_ENABLED` on in a deployment, are
+the owner's steps.
 
 ## 2. Milestone 2: library synchronisation (plan)
 

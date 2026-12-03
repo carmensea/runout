@@ -7,11 +7,17 @@
 #
 # A Spotify write runs inside `writing_for("spotify") { ... }`; models with HistoryStorage and the
 # catalogue matcher check `ensure_writable!` before creating anything.
+#
+# `catalogue` (CATALOGUE_DECISIONS_ENABLED) isn't a source: inside `writing_for("catalogue")` only the
+# catalogue's own records can be created (CATALOGUE_MODELS), never a play, observation or submission.
+# Catalogue::Decisions runs there.
 module ListeningStorage
   class DisabledError < StandardError; end
 
   ENABLED_VALUES = %w[true 1].freeze
   KEY = :runout_listening_source
+  CATALOGUE = "catalogue".freeze
+  CATALOGUE_MODELS = %w[Artist Album Track ArtistAlias CatalogueReview CatalogueInference ReviewDecision CatalogueManifestEntry].freeze
 
   module_function
 
@@ -22,6 +28,7 @@ module ListeningStorage
     when "listenbrainz" then ENABLED_VALUES.include?(Rails.configuration.x.listenbrainz_ingestion_enabled.to_s.strip.downcase)
     when "navidrome" then ENABLED_VALUES.include?(Rails.configuration.x.navidrome_ingestion_enabled.to_s.strip.downcase)
     when "lastfm_loved" then ENABLED_VALUES.include?(Rails.configuration.x.lastfm_loved_import_enabled.to_s.strip.downcase)
+    when CATALOGUE then ENABLED_VALUES.include?(Rails.configuration.x.catalogue_decisions_enabled.to_s.strip.downcase)
     else false
     end
   end
@@ -42,10 +49,16 @@ module ListeningStorage
     end
   end
 
-  def writable? = HistoryImport.enabled? || (current.present? && enabled?(current))
+  # `model`: the class about to be written, when known (HistoryStorage passes it).
+  def writable?(model = nil)
+    return true if HistoryImport.enabled?
+    return false unless current.present? && enabled?(current)
 
-  def ensure_writable!
-    return if writable?
+    current != CATALOGUE || model.nil? || CATALOGUE_MODELS.include?(model.name)
+  end
+
+  def ensure_writable!(model = nil)
+    return if writable?(model)
     raise HistoryImport::DisabledError if current.nil?
 
     raise DisabledError, "Storing #{current} listening history is disabled"

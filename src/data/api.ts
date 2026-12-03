@@ -1,7 +1,7 @@
 import { serializePeriod, type Period } from '../lib/period';
 import { createPasskey, getPasskey } from '../lib/webauthn';
 import type {
-  BrowserSession, CalendarDays, ConnectionState, GenreDetail, HistoryCalendar, ImportStatus, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail,
+  BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, ImportStatus, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail,
 } from './types';
 
 /**
@@ -37,6 +37,8 @@ export interface RunoutApi {
   setDisplayName(name: string): Promise<void>;
   /** Listening-history import, sync and review controls (Settings). */
   history: HistoryApi;
+  /** Catalogue questions: which artist, album or recording plays belong to (Settings → Listening history). */
+  catalogue: CatalogueApi;
   /** Listening sources: Last.fm as the archive, Spotify connected directly (Settings). */
   sources: SourcesApi;
   /** Runout's own sign-in: passkeys, recovery codes, other browsers (Settings, signed-out screen). */
@@ -85,6 +87,16 @@ export interface SourcesApi {
   disconnectListenbrainz(): Promise<ListeningSources>;
   /** Reads ListenBrainz now and starts (or continues) the full-history import. ApiError codes: ingestion_disabled, not_connected, too_soon. */
   backfillListenbrainz(): Promise<void>;
+}
+
+export interface CatalogueApi {
+  reviews(signal?: AbortSignal): Promise<CatalogueReviewQueue>;
+  /**
+   * Decides one question; answers the queue as it is now. ApiError codes: `changed` (it changed since
+   * it was loaded; nothing decided), `catalogue_decisions_disabled`, `confirmation_required`, `invalid`.
+   */
+  decide(item: Pick<CatalogueReviewItem, 'id' | 'version'>, decision: CatalogueDecision,
+         options?: { candidateId?: number; confirm?: boolean }): Promise<CatalogueReviewQueue>;
 }
 
 export interface HistoryApi {
@@ -294,6 +306,12 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     },
     history,
     auth,
+    catalogue: {
+      reviews: (signal) => get<CatalogueReviewQueue>('/catalogue/reviews', {}, signal),
+      decide: async (item, decision, options = {}) => (await post<{ queue: CatalogueReviewQueue }>(
+        `/catalogue/reviews/${item.id}/${decision}`, { version: item.version, candidate_id: options.candidateId, confirm: options.confirm },
+      )).queue,
+    },
     sources: {
       status: (signal) => get<ListeningSources>('/listening-sources', {}, signal),
       connectSpotifyUrl: () => `${root}/auth/spotify`,
@@ -379,6 +397,7 @@ export const disconnectedApi: RunoutApi = {
     throw new NotConnectedError();
   },
   history: noHistoryApi,
+  catalogue: { reviews: notConnected, decide: notConnected },
   sources: noSourcesApi,
   auth: noAuthApi,
 };

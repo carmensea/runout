@@ -2,8 +2,19 @@ module Catalogue
   # A person's corrections to matching. Each changes only catalogue links and review state, never
   # a name variant's strings or any scrobble, and each is recorded so it can be traced and changed
   # again later.
+  #
+  # Allowed while CATALOGUE_DECISIONS_ENABLED is on (or Last.fm history storage, as before): inside
+  # `writing_for("catalogue")` nothing but catalogue records can be created (ListeningStorage).
   module Decisions
     module_function
+
+    def enabled? = HistoryImport.enabled? || ListeningStorage.enabled?(ListeningStorage::CATALOGUE)
+
+    def writing(&)
+      return yield if HistoryImport.enabled?
+
+      ListeningStorage.writing_for(ListeningStorage::CATALOGUE, &)
+    end
 
     # Links one level of a variant to `record`. Re-matching never overrides it. Open reviews for
     # that level are resolved with this choice. Changing the artist re-matches the album and track
@@ -13,18 +24,19 @@ module Catalogue
       model = Matcher::MODELS.fetch(level)
       raise ArgumentError, "expected #{model.name}, got #{record.class.name}" unless record.is_a?(model)
 
-      HistoryImport.ensure_enabled!
-      NameVariant.transaction do
-        v = NameVariant.lock.find(variant.id)
-        v.update!(Matcher::LINK_COLUMNS.fetch(level) => record.id, "#{level}_match": "manual", matched_at: clock)
-        resolve_reviews(v.catalogue_reviews.open.where(level: level), chosen: record, by: by, at: clock)
+      writing do
+        NameVariant.transaction do
+          v = NameVariant.lock.find(variant.id)
+          v.update!(Matcher::LINK_COLUMNS.fetch(level) => record.id, "#{level}_match": "manual", matched_at: clock)
+          resolve_reviews(v.catalogue_reviews.open.where(level: level), chosen: record, by: by, at: clock)
+        end
+        Matcher.new(clock: -> { clock }).match!(variant)
       end
-      Matcher.new(clock: -> { clock }).match!(variant)
     end
 
     # The person says the candidates are not the same: the review closes and won't reopen for them.
     def dismiss!(review, by:, clock: Time.current)
-      review.update!(state: "dismissed", decided_by: by, decided_at: clock)
+      writing { review.update!(state: "dismissed", decided_by: by, decided_at: clock) }
     end
 
     # Records that `from` and `into` are one entity: `from` points at `into` from now on, and every
@@ -36,7 +48,10 @@ module Catalogue
     def merge!(from, into, by:, clock: Time.current)
       raise ArgumentError, "can only merge entities of the same kind" unless from.instance_of?(into.class)
 
-      HistoryImport.ensure_enabled!
+      writing { merge_now!(from, into, by: by, clock: clock) }
+    end
+
+    def merge_now!(from, into, by:, clock:)
       level = Matcher::MODELS.key(from.class)
       variants = NameVariant.where(Matcher::LINK_COLUMNS.fetch(level) => from.id)
       target = nil
@@ -57,10 +72,11 @@ module Catalogue
     # Adds a curated alias. Variants not linked by MBID or by hand are re-matched by the next
     # Matcher#match_pending! run.
     def add_alias!(artist, name, source: "manual")
-      HistoryImport.ensure_enabled!
-      alias_record = artist.aliases.create!(name: name, source: source)
-      NameVariant.where(artist_match: [ nil, "alias", "name", "ambiguous", "unmatched" ]).update_all(match_version: nil)
-      alias_record
+      writing do
+        alias_record = artist.aliases.create!(name: name, source: source)
+        NameVariant.where(artist_match: [ nil, "alias", "name", "ambiguous", "unmatched" ]).update_all(match_version: nil)
+        alias_record
+      end
     end
 
     def resolve_reviews(reviews, chosen:, by:, at:)

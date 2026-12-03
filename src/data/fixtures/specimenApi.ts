@@ -318,6 +318,7 @@ export const specimenApi: RunoutApi = {
     throw new Error('Specimen mode has no account to delete.');
   },
   history: specimenHistory,
+  catalogue: { reviews: async () => ({ enabled: false, total: 0, items: [] }), decide: async () => ({ enabled: false, total: 0, items: [] }) },
   getSong: async (key) => ({
     id: key, name: 'Song title 01', artist: { id: 'a1', name: 'Artist 01' }, artworkUrl: null,
     plays: { total: 0, firstPlayedAt: '2014-03-15T20:00:00Z', lastPlayedAt: '2026-01-01T09:00:00Z', byYear: [2014, 2015, 2016, 2019, 2024, 2026].map((year) => ({ year, plays: 0 })) },
