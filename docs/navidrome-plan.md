@@ -256,7 +256,9 @@ Each row has the batch and reasons (`mbid_added`, `mbid_corrected`, `retag`, `mo
 - old and new recording, release, release-group and artist MBIDs (the old ones read from the file's tags);
 - `navidrome_display_before` and `_after`: artist, title, album, duration and MBID exactly as Navidrome
   reports them, which is what its scrobbles send;
-- old and new `duration_ms`, `audio_sha256` and size;
+- `file_uid`: a stable key per physical file, the same in every row for that file;
+- old and new `duration_ms`, `audio_sha256` and size (the audio hash isn't unique: identical audio can
+  exist as several differently tagged files);
 - AcoustID id and score, and separate recording and release confidences;
 - paths and Navidrome ids, as context.
 
@@ -264,7 +266,9 @@ How Runout reads a row:
 - **Key.** A play's name variant is Navidrome's `artist_name`, `track_name` and `release_name`, plus the
   recording MBID, the release MBID, and the artist MBID when exactly one artist is credited. So the *old*
   values of all of these find the variants to reconcile, with `navidrome_display_before` as the exact
-  strings where it is filled.
+  strings. It is filled only in the retag map and the permanent `identity-map.jsonl`, after the admin's
+  snapshot; a proposed map has raw `old{}` tags, which may differ from what Navidrome reported (the
+  multi-artist joiner ` • `, for one). Apply the retag or permanent file, not a proposed one.
 - **Paths and Navidrome ids** are context for debugging, never a key.
 - **Scope.** Only variants seen from the `navidrome` source are considered. Last.fm and Spotify variants
   with the same strings come from other tags and are left to the normal review.
@@ -321,12 +325,15 @@ bin/rails catalogue:manifest_revert BATCH=<batch>          # or ID=<entry id>; d
   if Runout doesn't have it yet), and the album link to `release_mbid`. Each needs its confidence
   (`recording_confidence`, `release_confidence`) at `MIN_CONFIDENCE` or above. The change goes through
   `Decisions.assign!`, as a person's decision.
-- **Chaining.** Rows for one `audio_sha256` chain: plays go to the file's latest recording, so a
-  corrected MBID never strands them on the wrong one.
+- **Chaining.** Rows for one `file_uid` chain: plays go to the file's latest recording, so a corrected
+  MBID never strands them on the wrong one. Not by `audio_sha256`, which several files can share. The
+  audio hash is a consistency check: if it changes along a file's rows without `file_replaced`, that
+  file's rows are `audio_mismatch` and not applied.
 - **Outcomes.** `would_apply` / `applied`; `already` (applied before, or already linked there:
-  idempotent); `skipped` (`not_in_runout`, `not_from_navidrome`, `no_new_mbid`,
-  `confidence_below_minimum`, `no_old_names`); `conflict` (`decided_by_a_person`,
-  `shared_with_other_sources`, `conflicting_rows`, `target_unknown`, `invalid_json`, `not_an_object`).
+  idempotent); `skipped` (`not_in_runout`, `not_in_runout_raw_tags` (no `navidrome_display_before`: use
+  the retag or permanent map), `not_from_navidrome`, `no_new_mbid`, `confidence_below_minimum`,
+  `no_old_names`); `conflict` (`decided_by_a_person`, `shared_with_other_sources`, `conflicting_rows`,
+  `audio_mismatch`, `target_unknown`, `invalid_json`, `not_an_object`).
   Conflicts are never forced; the Review tab handles them.
 - **Audit and reversal.** Each change is a `catalogue_manifest_entries` row with the link before, the
   link after and the manifest row as received, plus a `review_decisions` row. `manifest_revert` puts the

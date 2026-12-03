@@ -17,7 +17,11 @@ module Catalogue
   # - Conflicts are reported, never forced: a variant decided otherwise by a person, a variant whose
   #   plays include other sources', two rows sending one variant to different recordings, a target
   #   that can't be identified, a malformed row.
-  # - Rows for one audio file (`audio_sha256`) chain: plays go to that file's latest recording.
+  # - Rows for one physical file (`file_uid`) chain: plays go to that file's latest recording. Not by
+  #   `audio_sha256`: identical audio can exist as several differently tagged files. The audio hash is
+  #   only a consistency check: it must stay the same along a file's rows unless `file_replaced`.
+  # - Exact matching needs `navidrome_display_before` (the retag or permanent map). A proposed map has
+  #   only raw `old` tags, which may differ from what Navidrome reported; a miss then says so.
   # - Only rows whose confidence reaches `min_confidence` (default high) are applied.
   class Manifest
     CONFIDENCE = %w[none low medium high].freeze
@@ -63,10 +67,11 @@ module Catalogue
 
     def run(lines, name:, apply:)
       rows = parse(lines)
-      final = chain(rows)
+      final, inconsistent = chain(rows)
       targets = Hash.new { |h, k| h[k] = Set.new }
       prepared = rows.map do |line, row, error|
         next [ line, row, error, nil ] if error
+        next [ line, row, :audio_mismatch, nil ] if inconsistent.include?(file_key(row))
 
         found = find_variant(row)
         LEVELS.each_key { |level| targets[[ found.id, level ]] << target_mbid(row, level, final) } if found.is_a?(NameVariant)
@@ -92,22 +97,32 @@ module Catalogue
       end
     end
 
-    # The latest new MBID per audio file, in manifest order: a row's `old` is the previous row's `new`.
+    # The latest new MBID per physical file, in manifest order: a row's `old` is the previous row's
+    # `new`. Also the files whose audio hash changed along their rows without `file_replaced`: their
+    # rows are inconsistent and are not applied.
     def chain(rows)
-      rows.each_with_object({}) do |(_, row, error), final|
-        next if error || (key = audio_key(row)).nil?
+      final = {}
+      audio = {}
+      inconsistent = Set.new
+      rows.each do |_, row, error|
+        next if error || (key = file_key(row)).nil?
 
+        before = row["old_audio_sha256"].presence || row["audio_sha256"].presence
+        replaced = Array(row["reasons"]).include?("file_replaced")
+        inconsistent << key if audio.key?(key) && before && audio[key] != before && !replaced
+        audio[key] = row["new_audio_sha256"].presence || row["audio_sha256"].presence || audio[key]
         LEVELS.each do |level, fields|
           mbid = mbid(row[fields[:new_mbid]])
           final[[ key, level ]] = mbid if mbid
         end
       end
+      [ final, inconsistent ]
     end
 
-    def audio_key(row) = row["audio_sha256"].presence || row["new_audio_sha256"].presence
+    def file_key(row) = row["file_uid"].presence&.to_s
 
     def target_mbid(row, level, final)
-      key = audio_key(row)
+      key = file_key(row)
       (key && final[[ key, level ]]) || mbid(row[LEVELS.dig(level, :new_mbid)])
     end
 
@@ -126,7 +141,7 @@ module Catalogue
                  track_mbid: mbid(row["old_recording_mbid"]) || mbid(shown&.dig("musicBrainzId")),
                  album_mbid: mbid(row["old_release_mbid"]) }
       variant = NameVariant.find_by(variant_hash: NameVariant.hash_for(fields))
-      return :not_in_runout unless variant
+      return (shown ? :not_in_runout : :not_in_runout_raw_tags) unless variant
       return :not_from_navidrome unless ListeningObservation.exists?(name_variant_id: variant.id, provider: "navidrome")
 
       variant

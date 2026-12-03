@@ -31,7 +31,7 @@ class Catalogue::ManifestTest < ActiveSupport::TestCase
 
   def row(**overrides)
     { "batch" => "2026-12-02-a", "decision" => "accept", "reasons" => %w[mbid_added],
-      "audio_sha256" => "audio-1", "duration_ms" => 142_200,
+      "file_uid" => "f" * 32, "audio_sha256" => "audio-1", "duration_ms" => 142_200,
       "old" => { "artist" => "Track Artist", "title" => "Song", "album" => "Track Album" },
       "new" => { "artist" => "Track Artist", "title" => "Song", "album" => "Track Album" },
       "navidrome_display_before" => { "artist" => "Track Artist", "title" => "Song", "album" => "Track Album", "musicBrainzId" => "" },
@@ -114,8 +114,8 @@ class Catalogue::ManifestTest < ActiveSupport::TestCase
     assert_equal [ "track", :conflict, :decided_by_a_person ], statuses(report).first
 
     play(AT + 1.day, track: "Twin", recording_mbid: nil)
-    report = manifest.plan(lines(row("audio_sha256" => "a", "navidrome_display_before" => nil, "old" => { "artist" => "Track Artist", "title" => "Twin", "album" => "Track Album" }),
-                                 row("audio_sha256" => "b", "new_recording_mbid" => OTHER, "navidrome_display_before" => nil,
+    report = manifest.plan(lines(row("file_uid" => "a" * 32, "navidrome_display_before" => nil, "old" => { "artist" => "Track Artist", "title" => "Twin", "album" => "Track Album" }),
+                                 row("file_uid" => "b" * 32, "new_recording_mbid" => OTHER, "navidrome_display_before" => nil,
                                      "old" => { "artist" => "Track Artist", "title" => "Twin", "album" => "Track Album" })))
     assert_equal [ [ "track", :conflict, :conflicting_rows ] ] * 2, statuses(report).select { |l, _, _| l == "track" }
 
@@ -131,11 +131,28 @@ class Catalogue::ManifestTest < ActiveSupport::TestCase
                              row("navidrome_display_before" => nil, "old" => {}).to_json ])
     assert_equal [ [ nil, :conflict, "invalid_json" ], [ nil, :conflict, "not_an_object" ],
                    [ "track", :skipped, :confidence_below_minimum ], [ "album", :already, nil ],
-                   [ nil, :skipped, :not_in_runout ], [ nil, :skipped, :no_old_names ] ], statuses(report)
+                   [ nil, :skipped, :not_in_runout_raw_tags ], [ nil, :skipped, :no_old_names ] ], statuses(report)
     assert_equal :would_apply, manifest(min_confidence: "medium").plan(lines(row("recording_confidence" => "medium"))).outcomes.first.status
   end
 
-  test "rows for one audio file chain: plays reach the file's latest recording" do
+  test "a file whose audio hash changes without file_replaced is inconsistent and not applied" do
+    first = row("new_recording_mbid" => WRONG)
+    second = row("audio_sha256" => "audio-2", "old_recording_mbid" => WRONG, "new_recording_mbid" => STUDIO)
+    assert_equal [ [ nil, :conflict, :audio_mismatch ] ] * 2, statuses(manifest.plan(lines(first, second)))
+    replaced = second.merge("reasons" => %w[file_replaced], "old_audio_sha256" => "audio-1", "new_audio_sha256" => "audio-2")
+    assert_equal :would_apply, manifest.plan(lines(first, replaced)).outcomes.first.status
+  end
+
+  test "files with identical audio but different file_uid don't chain into each other" do
+    mine = row("new_recording_mbid" => STUDIO)
+    twin = row("file_uid" => "e" * 32, "new_recording_mbid" => WRONG,
+               "navidrome_display_before" => { "artist" => "Elsewhere", "title" => "Other tags", "album" => "X" })
+    report = catalogue_decisions { manifest.apply!(lines(mine, twin)) }
+    assert_equal STUDIO, @variant.reload.track.mbid, "same audio_sha256, different file: no chaining"
+    assert_equal [ :applied, :already, :skipped ], report.outcomes.map(&:status)
+  end
+
+  test "rows for one file chain: plays reach the file's latest recording" do
     first = row("reasons" => %w[mbid_added], "new_recording_mbid" => WRONG)
     corrected = row("reasons" => %w[mbid_corrected], "old_recording_mbid" => WRONG, "new_recording_mbid" => STUDIO,
                     "navidrome_display_before" => { "artist" => "Track Artist", "title" => "Song", "album" => "Track Album", "musicBrainzId" => WRONG })

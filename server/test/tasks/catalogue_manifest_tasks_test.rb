@@ -18,7 +18,7 @@ class CatalogueManifestTasksTest < ActiveSupport::TestCase
     ingest = Navidrome::Ingest.new
     ingest.process!(ingest.accept!(source, scrobble_body(2.days.ago, track: "Song", recording_mbid: nil)).id)
     @path = Rails.root.join("tmp/manifest-task-#{SecureRandom.hex(4)}.jsonl")
-    row = { batch: "b1", audio_sha256: "a1", old: { artist: "Track Artist", title: "Song", album: "Track Album" },
+    row = { batch: "b1", file_uid: "a" * 32, audio_sha256: "a1", old: { artist: "Track Artist", title: "Song", album: "Track Album" },
             new: { title: "Song", album: "Track Album" }, old_release_mbid: RELEASE_MBID, release_mbid: RELEASE_MBID,
             old_artist_mbids: [ ARTIST_MBID ], artist_mbids: [ ARTIST_MBID ], new_recording_mbid: STUDIO,
             recording_confidence: "high", release_confidence: "high" }
