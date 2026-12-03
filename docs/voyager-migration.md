@@ -20,7 +20,7 @@ Shorthands, defined once per `boss` shell on Voyager:
 
 ```sh
 rc()  { docker compose -f /srv/services/runout/compose.yaml --env-file /srv/services/runout/instance.env "$@"; }           # production
-rcs() { docker compose -f /srv/services/runout/compose.yaml --env-file /srv/services/runout-staging/instance.env "$@"; }   # staging
+rcs() { docker compose -f /srv/services/runout-staging/compose.yaml --env-file /srv/services/runout-staging/instance.env "$@"; }   # staging
 rcr() { docker compose -f /srv/services/runout/compose.yaml --env-file /srv/services/runout-rehearsal/instance.env "$@"; } # rehearsal
 ```
 
@@ -108,19 +108,21 @@ sudo tailscale up
 tailscale status --self    # note the MagicDNS name: <voyager>.<tailnet>.ts.net
 
 # Folders, boss-only. The agent has no access (checked in §8).
-sudo install -d -o boss -g boss -m 0700 /srv/services/runout /srv/services/runout/secrets /srv/services/runout/postgres \
-  /srv/services/runout/migration /srv/services/runout-staging /srv/services/runout-staging/secrets /srv/services/runout-staging/postgres
+# /srv/services is boss's own (0700), so no sudo. Don't create postgres/: Docker creates it on first
+# start so the container's postgres user (uid 999) can enter it; the 0700 folder around it keeps it private.
+(umask 077 && mkdir -p /srv/services/runout/secrets /srv/services/runout/migration)
 
 # The private network Navidrome and Runout share. Internal: no internet through it, no published port.
 docker network create --internal runout-net
 
 # Images from the reviewed commit on GitHub, never from /srv/apps/runout (the agent can write there).
 SHA=<full SHA of the reviewed merge commit on main>
-docker build -t runout:$SHA "https://github.com/carmensea/runout.git#$SHA"
-docker build -t runout-backup:$SHA "https://github.com/carmensea/runout.git#$SHA:deploy/backup"
-for f in compose.yaml archive_fingerprint.sql run-backup.sh; do
-  curl -fsSL "https://raw.githubusercontent.com/carmensea/runout/$SHA/deploy/voyager/$f" -o /srv/services/runout/$f
-done
+SRC=/srv/services/runout/src
+[ -d $SRC ] || git clone -q https://github.com/carmensea/runout.git $SRC
+git -C $SRC fetch -q origin && git -C $SRC checkout -q --detach $SHA && git -C $SRC rev-parse HEAD   # prints $SHA
+docker build -t runout:$SHA $SRC
+docker build -t runout-backup:$SHA $SRC/deploy/backup
+cp $SRC/deploy/voyager/compose.yaml $SRC/deploy/voyager/archive_fingerprint.sql $SRC/deploy/voyager/run-backup.sh /srv/services/runout/
 chmod 700 /srv/services/runout/run-backup.sh
 docker pull postgres:18 && docker run --rm postgres:18 postgres --version   # same as Railway's minor, or newer
 ```
@@ -184,8 +186,7 @@ doesn't use it; it lets you reconnect from Voyager if you ever need to.
 ### 2.4 Private HTTPS with Tailscale Serve
 
 ```sh
-sudo tailscale serve --bg --https=443  http://127.0.0.1:3000   # production
-sudo tailscale serve --bg --https=8443 http://127.0.0.1:3001   # staging (§3)
+sudo tailscale serve --bg --https=443  http://127.0.0.1:3000   # production (staging has no web UI)
 tailscale serve status
 ```
 
@@ -202,40 +203,64 @@ The app is not started yet.
 
 ## 3. Staging, and a real Navidrome scrobble [PREP]
 
-A fresh, empty instance tests Navidrome end to end before the cutover. **It can't become a second
-Spotify poller.** It has no archive, so no Spotify source; no `spotify.env`, so no Spotify credentials;
-and its Spotify switch is off. Three independent reasons, each sufficient.
+A fresh, empty instance tests Navidrome end to end before the cutover. It needs nothing from §2 and
+touches nothing of production's. **It can't become a second Spotify poller**, for three independent
+reasons: it has no archive, so no Spotify source; it has no `spotify.env`, so no Spotify credentials; and
+its Spotify switch is off. It has no web UI either: its only published port is `127.0.0.1:3001`, with no
+Tailscale Serve in front, and Navidrome reaches it over the internal `runout-net`.
+
+Its own shorthand, which works before production exists:
 
 ```sh
-cd /srv/services/runout-staging && umask 077
-SHA=<the same reviewed SHA>
-cat > instance.env <<EOF
-RUNOUT_PROJECT=runout-staging
-RUNOUT_DIR=/srv/services/runout-staging
-RUNOUT_TAG=$SHA
-RUNOUT_PORT=3001
-RUNOUT_ALIAS=runout-staging
-EOF
-openssl rand -hex 32 | tr -d '\n' > secrets/db_password; PW=$(cat secrets/db_password)
-cat > runout.env <<EOF
-SECRET_KEY_BASE=$(openssl rand -hex 64)
-ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=$(openssl rand -hex 32)
-ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY=$(openssl rand -hex 32)
-ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT=$(openssl rand -hex 32)
-DATABASE_URL=postgres://runout:$PW@db:5432/runout
-QUEUE_DATABASE_URL=postgres://runout:$PW@db:5432/runout_queue
-APP_ORIGIN=https://<voyager>.<tailnet>.ts.net:8443
-NAVIDROME_INGESTION_ENABLED=true
-SPOTIFY_INGESTION_ENABLED=false
-EOF
-unset PW; chmod 600 runout.env secrets/db_password
-rcs up -d && rcs logs --tail 20 app
-rcs exec app bin/rails runner 'User.create!(display_name: "Staging", reporting_timezone: "UTC"); p ListeningSource.where(provider: "spotify").count'   # prints 0
-rcs exec app bin/rails navidrome:token NAME=Voyager-staging                                                  # prints the token once
+rcs() { docker compose -f /srv/services/runout-staging/compose.yaml --env-file /srv/services/runout-staging/instance.env "$@"; }
 ```
 
-**Navidrome** (its compose file in `/srv/services/navidrome/`): add the following to the Navidrome
-service, then run `docker compose up -d` there.
+**S1. Code and image, from a reviewed commit.** Built from a clone owned by `boss`, never from
+`/srv/apps/runout`, which the agent can write.
+```sh
+SHA=<full SHA of the reviewed commit>
+(umask 077 && mkdir -p /srv/services/runout-staging/secrets)
+SRC=/srv/services/runout-staging/src
+git clone -q https://github.com/carmensea/runout.git $SRC
+git -C $SRC checkout -q --detach $SHA && git -C $SRC rev-parse HEAD     # prints $SHA
+docker build -t runout:$SHA $SRC
+cp $SRC/deploy/voyager/compose.yaml /srv/services/runout-staging/
+```
+
+**S2. Configuration.** Every key is new and belongs to staging alone. Nothing is printed.
+```sh
+cd /srv/services/runout-staging && umask 077
+printf '%s\n' RUNOUT_PROJECT=runout-staging RUNOUT_DIR=/srv/services/runout-staging "RUNOUT_TAG=$SHA" \
+  RUNOUT_PORT=3001 RUNOUT_ALIAS=runout-staging > instance.env
+openssl rand -hex 32 | tr -d '\n' > secrets/db_password; PW=$(cat secrets/db_password)
+printf '%s\n' "SECRET_KEY_BASE=$(openssl rand -hex 64)" \
+  "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=$(openssl rand -hex 32)" \
+  "ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY=$(openssl rand -hex 32)" \
+  "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT=$(openssl rand -hex 32)" \
+  "DATABASE_URL=postgres://runout:$PW@db:5432/runout" "QUEUE_DATABASE_URL=postgres://runout:$PW@db:5432/runout_queue" \
+  APP_ORIGIN=https://runout-staging.invalid NAVIDROME_INGESTION_ENABLED=true SPOTIFY_INGESTION_ENABLED=false > runout.env
+unset PW
+docker network inspect runout-net > /dev/null 2>&1 || docker network create --internal runout-net
+rcs config --quiet && echo "compose OK"
+```
+`APP_ORIGIN` is a deliberately unreachable name: staging has no browser sign-in.
+
+**S3. Start it.**
+```sh
+rcs up -d && rcs ps                     # db healthy, then app healthy after about a minute
+rcs logs app | grep -E "Created database|Taxonomy|Listening on|Started Supervisor"
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: runout-staging:3000' http://127.0.0.1:3001/up   # 200
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: runout-staging:3000' http://127.0.0.1:3001/     # 403
+```
+
+**S4. An account and a token.**
+```sh
+rcs exec app bin/rails runner 'User.create!(display_name: "Staging", reporting_timezone: "UTC"); p ListeningSource.where(provider: "spotify").count'   # 0
+rcs exec app bin/rails navidrome:token NAME=Voyager-staging      # prints the token once
+```
+
+**S5. Navidrome.** Read its current settings first (`docker compose config` in `/srv/services/navidrome/`),
+then add to the Navidrome service and run `docker compose up -d` there:
 
 ```yaml
     environment:
@@ -249,23 +274,21 @@ networks:
 
 - `ND_ENABLEEXTERNALSERVICES` must not be `false`. It switches ListenBrainz off whatever the other
   settings say.
-- Navidrome then scrobbles to Runout *instead of* listenbrainz.org.
+- Navidrome then scrobbles to Runout *instead of* listenbrainz.org. Last.fm scrobbling, if on, is
+  unaffected.
 - Its ListenBrainz *metadata* lookups still go to listenbrainz.org unless `listenbrainz` is removed from
   `ND_AGENTS`.
 
 In Navidrome's UI: user menu, Personal, ListenBrainz on, paste the token. It shows user `Voyager-staging`.
 
-**The test** (docs/navidrome-plan.md §1.2 explains the codes):
+**S6. The test** (docs/navidrome-plan.md §1.2 explains the codes):
 
 1. Play a track in Navidrome past half its length, or 4 minutes. While it plays,
    `rcs exec app bin/rails navidrome:status` shows it under `now_playing`.
 2. After it stops, Navidrome's log shows `Scrobbled`, and `navidrome:status` shows
    `submissions: {"processed":1}`, `plays_added: 1`, and `newest_play` in UTC.
-3. Play the same track again, which makes a second play. Then run `rcs exec app bin/rails
-   navidrome:pause`, play a track, and run `navidrome:resume`. The buffered play arrives within 4
-   minutes.
-4. Spotify untouched: `rcs exec app bin/rails runner 'p ListeningPoll.count'` prints 0.
-5. **Until the cutover:** run `rcs exec app bin/rails navidrome:pause`. Navidrome keeps every play it
+3. Spotify untouched: `rcs exec app bin/rails runner 'p ListeningPoll.count'` prints 0.
+4. **Until the cutover:** run `rcs exec app bin/rails navidrome:pause`. Navidrome keeps every play it
    can't deliver and retries, so plays from now until C8 arrive in production afterwards.
 
 ## 4. Rehearsal: restore a real backup into a throwaway instance [PREP]
@@ -389,7 +412,7 @@ rc exec app bin/rails navidrome:token NAME=Voyager      # prints the production 
 In Navidrome's compose file, set `ND_LISTENBRAINZ_BASEURL: "http://runout:3000/api/listenbrainz/1/"` and
 run `docker compose up -d`. In Navidrome's UI, Personal, ListenBrainz: paste the new token. Navidrome's
 buffered plays from §3 step 5 arrive within 4 minutes, and `rc exec app bin/rails navidrome:status` shows
-them. Then stop staging: run `rcs down`, and remove `tailscale serve --https=8443 off`.
+them. Then stop staging: `rcs down`.
 
 **C9. Backups from Voyager**, §6. Run the first one by hand and see it arrive before ending the window.
 
@@ -424,8 +447,7 @@ echo "BACKUP_DATABASE_URL=postgres://runout_backup:$(cat secrets/backup_db_passw
 chmod 600 backup.env secrets/*
 ./run-backup.sh          # logs step names and counts; ends with the branch it pushed
 
-curl -fsSL "https://raw.githubusercontent.com/carmensea/runout/$SHA/deploy/voyager/runout-backup.service" | sudo tee /etc/systemd/system/runout-backup.service > /dev/null
-curl -fsSL "https://raw.githubusercontent.com/carmensea/runout/$SHA/deploy/voyager/runout-backup.timer"   | sudo tee /etc/systemd/system/runout-backup.timer > /dev/null
+sudo cp /srv/services/runout/src/deploy/voyager/runout-backup.service /srv/services/runout/src/deploy/voyager/runout-backup.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now runout-backup.timer && systemctl list-timers runout-backup.timer
 ```
 
