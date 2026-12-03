@@ -254,28 +254,30 @@ per staging batch, then appended to `/srv/media/music/.migration/identity-map.js
 Each row has the batch and reasons (`mbid_added`, `mbid_corrected`, `retag`, `moved`, later
 `file_replaced`), plus:
 - `old{…}` and `new{…}` with artist, album artist, album, title, track and disc number, and date;
-- old and new recording MBIDs, the release, release-group and artist MBIDs;
-- `duration_ms` and `audio_sha256`;
+- old and new recording, release, release-group and artist MBIDs (the old ones read from the file's tags);
+- `navidrome_display_before` and `_after`: artist, title, album, duration and MBID exactly as Navidrome
+  reports them, which is what its scrobbles send;
+- old and new `duration_ms`, `audio_sha256` and size;
 - AcoustID id and score, and separate recording and release confidences;
 - paths and Navidrome ids, as context.
 
 How Runout reads a row:
 - **Key.** A play's name variant is Navidrome's `artist_name`, `track_name` and `release_name`, plus the
   recording MBID, the release MBID, and the artist MBID when exactly one artist is credited. So the *old*
-  values of all of these find the variants to reconcile. That includes the old release MBID and old
-  artist MBIDs (requested from the pipeline).
+  values of all of these find the variants to reconcile, with `navidrome_display_before` as the exact
+  strings where it is filled.
 - **Paths and Navidrome ids** are context for debugging, never a key.
 - **Scope.** Only variants seen from the `navidrome` source are considered. Last.fm and Spotify variants
   with the same strings come from other tags and are left to the normal review.
 - **Proposal.** Each such variant gets an `assign` to the track of `new_recording_mbid`, when
   `recording_confidence` is high. Release links follow only with a high `release_confidence`: a confirmed
   recording doesn't prove the edition.
-- **Replaced audio.** An unchanged `audio_sha256` plus the same `duration_ms` means the file was only
+- **Replaced audio.** An unchanged `audio_sha256` plus the same old and new `duration_ms` means the file was only
   retagged, so the §1.9 retry rule holds for it. A `file_replaced` row warns that a retry in flight may
   become a second play.
 - **Order of changes.** The pipeline promotes in two phases, retag in place and then move, because
   Navidrome 0.65 can't follow a file whose tags and path change in one scan. Plays don't depend on that
-  either way.
+  either way. The pipeline's runbook also requires Navidrome's `PurgeMissing` to stay `never`.
 
 Nothing is applied automatically. A dry run lists, for each row: the variants found, their plays, and
 the proposed decision. A person confirms. Not built yet: it waits for the owner's go and for catalogue
