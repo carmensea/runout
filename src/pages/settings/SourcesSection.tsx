@@ -80,7 +80,7 @@ export function SourcesSection() {
       <LastfmPanel lastfm={sources.data.lastfm} />
       <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
-      {(spotify.pendingReview ?? 0) > 0 && <ReviewPanel onChanged={sources.refresh} />}
+      {heldForReview(sources.data) > 0 && <ReviewPanel onChanged={sources.refresh} />}
     </>
   );
 }
@@ -249,6 +249,15 @@ function scrobblingText(spotify: SpotifySource): string {
   return `On, ${spotify.pollSchedule ?? 'every few minutes'}`;
 }
 
+/** Plays any source reported that wait for the owner (Spotify, ListenBrainz, Navidrome). */
+function heldForReview(data: ListeningSources): number {
+  return (data.spotify.pendingReview ?? 0) + (data.listenbrainz.pendingReview ?? 0) + (data.navidrome?.pendingReview ?? 0);
+}
+
+const SOURCE_NAME: Record<ListeningReviewItem['candidates'][number]['source'], string> = {
+  lastfm: 'Last.fm', spotify: 'Spotify', listenbrainz: 'ListenBrainz', navidrome: 'Navidrome',
+};
+
 function ReviewPanel({ onChanged }: { onChanged(): void }) {
   const { api, fmt, timeZone } = useAppData();
   const reviews = usePolling((signal) => api.sources.reviews(signal), () => null);
@@ -271,10 +280,10 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
 
   return (
     <section className={styles.panel} aria-labelledby="source-review">
-      <span id="source-review" className={styles.panelTitle}>Spotify plays to check</span>
+      <span id="source-review" className={styles.panelTitle}>Plays to check</span>
       <span>
-        These plays might already be in your archive from Last.fm. They aren’t counted until you decide. Spotify’s time is believed to
-        be when the track ended; Last.fm’s is when it started.
+        These plays might already be in your archive. They aren’t counted until you decide. Spotify’s time is believed to be when the
+        track ended; Last.fm’s is when it started.
       </span>
       {reviews.status === 'loading' && <p className={stateStyles.statusText} role="status">Loading</p>}
       {reviews.status === 'error' && <p className={styles.error} role="alert">These plays couldn’t be loaded.</p>}
@@ -283,11 +292,17 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
           {reviews.data.map((item) => (
             <li key={item.id} className={styles.item}>
               <span className={styles.rowTitle}>{item.play.artist} – {item.play.track}</span>
-              <span className={styles.rowBody}>Spotify: played {fmt.dateTime(item.reportedAt, timeZone)}</span>
+              <span className={styles.rowBody}>{SOURCE_NAME[item.provider]}: played {fmt.dateTime(item.reportedAt, timeZone)}</span>
+              {item.reason === 'possible_retagged_retry' && (
+                <span className={styles.rowBody}>
+                  {SOURCE_NAME[item.provider]} sent this in the same second, with the same length, as a play it had already sent, but with
+                  other names. It’s either that play sent again after the file was retagged, or a different recording from a second player.
+                </span>
+              )}
               {item.candidates.map((c) => (
                 <div key={c.scrobbleId} className={styles.actions}>
                   <span className={styles.rowBody}>
-                    {c.source === 'lastfm' ? 'Last.fm' : 'Spotify'}: {c.artist} – {c.track}, started {fmt.dateTime(c.playedAt, timeZone)}
+                    {SOURCE_NAME[c.source]}: {c.artist} – {c.track}, {c.source === 'lastfm' ? 'started' : 'played'} {fmt.dateTime(c.playedAt, timeZone)}
                   </span>
                   <button type="button" className={stateStyles.secondary} disabled={pending !== null || !c.present}
                     onClick={() => decide(item, { link: c.scrobbleId })}>

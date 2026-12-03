@@ -5,7 +5,9 @@
 class ListeningObservation < ApplicationRecord
   include HistoryStorage
 
-  LINK_STATES = %w[created linked pending_review].freeze
+  # `duplicate`: confirmed by a person to be a retry of a play this source already reported; attests
+  # no play (Listening::Review).
+  LINK_STATES = %w[created linked pending_review duplicate].freeze
 
   belongs_to :user
   belongs_to :listening_source

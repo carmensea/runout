@@ -18,9 +18,12 @@ module Listening
   # Retagged retries (RETAGGED_RETRY_PROVIDERS): Navidrome rebuilds a buffered scrobble from the
   # file's current tags each time it retries, so a play delivered once, whose acknowledgement was
   # lost, can come back with corrected names or MusicBrainz IDs, and so a new event ID, for the same
-  # second. One account can't finish two different tracks of exactly the same length, to the
-  # millisecond, in the same second: same source, same time and same length is that play, seen again,
-  # and what changed goes into `later_values`. The play and its name variant stay as first recorded.
+  # second. An earlier report from the same source at the same time with the same length, to the
+  # millisecond, is that candidate. It is the same play only on strong evidence: the same names (only
+  # MBIDs changed), or the same recording MBID on both. Then it is seen again and what changed goes
+  # into `later_values`. Otherwise it might be a retry or a second player's different recording of
+  # the same length: the report is kept, held for a person (`possible_retagged_retry`), and counts
+  # nothing until decided (Listening::Review). The earlier play and its name variant never change.
   class Recorder
     Result = Data.define(:outcome, :observation) # outcome: :created, :linked, :pending_review, :seen, :changed
 
@@ -44,11 +47,10 @@ module Listening
         ApplicationRecord.transaction do
           lock!
           existing = ListeningObservation.find_by(listening_source_id: @source.id, source_event_id: event.source_event_id)
-          retagged = existing ? nil : retagged_retry(event)
-          if existing || retagged
-            seen!(existing || retagged, event, matched_on: retagged && "same_second_and_length")
-          else
-            add!(event)
+          if existing then seen!(existing, event)
+          elsif (earlier = retry_candidate(event))
+            same_play?(earlier, event) ? seen!(earlier, event, matched_on: "same_second_and_length") : hold_possible_retry!(event, earlier)
+          else add!(event)
           end
         end
       end
@@ -61,11 +63,29 @@ module Listening
     end
 
     def add!(event)
+      variant = variant_for(event)
+      decision = CrossSource.new(user_id: @source.user_id, provider: @source.provider).decide(event, variant)
+      observe!(event, variant, decision)
+    end
+
+    def variant_for(event)
       variant = NameVariant.for!(artist_name: event.artist_name, track_name: event.track_name, album_name: event.album_name.to_s,
                                  **event.mbids.to_h.slice(:artist_mbid, :track_mbid, :album_mbid))
       Catalogue::Matcher.new.match!(variant)
       variant.reload
-      decision = CrossSource.new(user_id: @source.user_id, provider: @source.provider).decide(event, variant)
+    end
+
+    # Kept and shown to a person, with the earlier report as the candidate; no play until decided.
+    def hold_possible_retry!(event, earlier)
+      variant = variant_for(event)
+      candidate = { scrobble_id: earlier.scrobble_id, source: earlier.provider, observation_id: earlier.id,
+                    reported_at: earlier.reported_at.utc.iso8601(3), identity: "possible_retry" }
+      evidence = { rule: "retagged_retry_v1", reason: "possible_retagged_retry", duration_ms: event.duration_ms,
+                   candidates: earlier.scrobble_id ? [ candidate ] : [], earlier: candidate }
+      observe!(event, variant, CrossSource::Decision.new(action: :review, scrobble_id: nil, evidence: evidence))
+    end
+
+    def observe!(event, variant, decision)
       scrobble = case decision.action
       when :create then create_scrobble!(event, variant)
       when :link then Scrobble.find(decision.scrobble_id)
@@ -90,10 +110,20 @@ module Listening
                        source: event.provider)
     end
 
-    def retagged_retry(event)
+    def retry_candidate(event)
       return unless RETAGGED_RETRY_PROVIDERS.include?(event.provider) && event.duration_ms
 
-      ListeningObservation.where(listening_source_id: @source.id, reported_at: event.reported_at, duration_ms: event.duration_ms).order(:id).first
+      ListeningObservation.where(listening_source_id: @source.id, reported_at: event.reported_at, duration_ms: event.duration_ms)
+                          .where.not(link_state: "duplicate").order(:id).first
+    end
+
+    # Strong evidence only: the same names (just the MBIDs differ), or one recording MBID on both.
+    def same_play?(earlier, event)
+      v = earlier.name_variant
+      return true if [ v.artist_name, v.track_name, v.album_name ] == [ event.artist_name, event.track_name, event.album_name.to_s ]
+
+      recording = event.mbids.to_h[:track_mbid]
+      recording.present? && recording == v.track_mbid
     end
 
     # Never applied: the observation, its name variant and the play keep what was first reported.

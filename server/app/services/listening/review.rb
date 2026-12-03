@@ -8,6 +8,8 @@ module Listening
     module_function
 
     def link!(observation, scrobble_id, by:)
+      return duplicate!(observation, scrobble_id, by: by) if possible_retry?(observation)
+
       decide(observation, by) do |o|
         ids = Array(o.match_evidence["candidates"]).map { |c| c["scrobble_id"] }
         raise Invalid, "not one of the candidates" unless ids.include?(scrobble_id)
@@ -19,6 +21,24 @@ module Listening
         :linked
       end
     end
+
+    # A report held as a possible retry (Listening::Recorder) is the earlier report's play, sent again
+    # with new tags: it becomes `duplicate`, attests nothing, and the earlier report counts one more
+    # sighting. The play is the earlier one, unchanged.
+    def duplicate!(observation, scrobble_id, by:)
+      earlier_id = observation.match_evidence.dig("earlier", "observation_id")
+      decide(observation, by, earlier_observation_id: earlier_id) do |o|
+        raise Invalid, "not a possible retry" unless possible_retry?(o)
+        raise Invalid, "not one of the candidates" unless Array(o.match_evidence["candidates"]).any? { |c| c["scrobble_id"] == scrobble_id }
+
+        earlier = ListeningObservation.find_by(id: earlier_id, user_id: o.user_id) or raise Invalid, "the earlier report is gone"
+        earlier.update!(times_seen: earlier.times_seen + 1, last_seen_at: Time.current)
+        o.update!(link_state: "duplicate", linked_by: "person")
+        :duplicate
+      end
+    end
+
+    def possible_retry?(observation) = observation.match_evidence["reason"] == "possible_retagged_retry"
 
     def separate!(observation, by:, at: nil, **details)
       decide(observation, by, at: at, **details) do |o|

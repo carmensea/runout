@@ -547,11 +547,31 @@ describe('Settings: listening sources', () => {
     };
     const sources = fakeSourcesApi(makeSources({ state: 'connected', ingestionEnabled: true, account: { id: 'x', displayName: 'x' }, pendingReview: 1 }), [item]);
     renderApp({ ...connectedApi(), sources }, '/settings');
-    const panel = await screen.findByRole('region', { name: 'Spotify plays to check' });
+    const panel = await screen.findByRole('region', { name: 'Plays to check' });
     expect(await within(panel).findByText('Test Band – Test Song')).toBeInTheDocument();
     expect(within(panel).getAllByRole('button', { name: 'Same play' })).toHaveLength(2);
     await user.click(within(panel).getAllByRole('button', { name: 'Same play' })[0]!);
     await waitFor(() => expect(sources.calls).toEqual(['decide:5:11']));
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Spotify plays to check' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Plays to check' })).not.toBeInTheDocument());
+  });
+
+  it('shows a Navidrome play held as a possible retry, with why, and lets the owner keep it as a separate play', async () => {
+    const user = userEvent.setup();
+    const item = {
+      id: 7, provider: 'navidrome' as const, reportedAt: '2026-11-02T12:03:20.000Z', durationMs: 142200, reason: 'possible_retagged_retry',
+      play: { artist: 'Test Band', track: 'Second Song', album: null },
+      candidates: [
+        { scrobbleId: 21, source: 'navidrome' as const, playedAt: '2026-11-02T12:03:20Z', identity: 'possible_retry' as const, present: true, artist: 'Test Band', track: 'First Song', album: null },
+      ],
+    };
+    const sources = fakeSourcesApi({ ...makeSources(), navidrome: { enabled: true, state: 'connected', pendingReview: 1 } }, [item]);
+    renderApp({ ...connectedApi(), sources }, '/settings');
+    const panel = await screen.findByRole('region', { name: 'Plays to check' });
+    expect(await within(panel).findByText('Test Band – Second Song')).toBeInTheDocument();
+    expect(within(panel).getByText(/either that play sent again after the file was retagged, or a different recording/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Navidrome: Test Band – First Song, played/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole('button', { name: 'A separate play' }));
+    await waitFor(() => expect(sources.calls).toEqual(['decide:7:separate']));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Plays to check' })).not.toBeInTheDocument());
   });
 });

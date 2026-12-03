@@ -42,21 +42,81 @@ class Navidrome::IdentityTest < ActiveSupport::TestCase
     Rails.configuration.x.history_import_enabled = "false"
   end
 
-  test "a retry rebuilt from retagged files is the same play: new names and MBIDs are noted, nothing is replaced" do
+  test "a retry rebuilt after only the MBIDs were added is the same play: the new IDs are noted, nothing is replaced" do
     play(AT, track: "Song", recording_mbid: nil)
     before = plays
     variant = Scrobble.sole.name_variant
 
-    # The acknowledgement was lost; the library then corrected the title and added the recording MBID.
-    submission, outcome = play(AT, track: "Song (2011 Remaster)", recording_mbid: STUDIO)
+    # The acknowledgement was lost; the library then added the recording MBID.
+    submission, outcome = play(AT, track: "Song", recording_mbid: STUDIO)
     assert_equal :processed, outcome
     assert_equal({ "changed" => 1 }, submission.reload.recorded)
     assert_equal before, plays, "the play is untouched"
     o = ListeningObservation.sole
     assert_equal [ 2, variant.id ], [ o.times_seen, o.name_variant_id ]
-    assert_equal({ "track_name" => "Song (2011 Remaster)", "track_mbid" => STUDIO, "matched_on" => "same_second_and_length" }, o.later_values)
-    assert_equal [ "Song", nil ], [ variant.reload.track_name, variant.track_mbid ], "name variants are immutable"
+    assert_equal({ "track_mbid" => STUDIO }, o.later_values, "the names, so the event id, didn't change: the same event outright")
+    assert_nil variant.reload.track_mbid, "name variants are immutable"
     assert_equal 2, ListenSubmission.where(state: "processed").count, "both bodies are kept as sent"
+  end
+
+  test "a retry with corrected names and the same recording MBID is the same play" do
+    play(AT, track: "Song", recording_mbid: STUDIO)
+    play(AT, track: "Song (2011 Remaster)", recording_mbid: STUDIO)
+    assert_equal 1, Scrobble.count
+    assert_equal({ "track_name" => "Song (2011 Remaster)", "matched_on" => "same_second_and_length" }, ListeningObservation.sole.later_values)
+  end
+
+  test "different recordings of the same length in the same second are never merged: the second is kept and held for a person" do
+    # Two players finishing two different recordings in one second, each exactly 142.2 s long, can't
+    # be told from one play retagged between delivery and retry. Nothing is lost or merged silently.
+    play(AT, track: "First Song", recording_mbid: STUDIO)
+    before = plays
+    submission, outcome = play(AT, track: "Second Song", recording_mbid: LIVE)
+    assert_equal :processed, outcome
+    assert_equal({ "pending_review" => 1 }, submission.reload.recorded)
+    assert_equal before, plays, "no play yet, and the first is untouched"
+    held = ListeningObservation.pending_review.sole
+    first = ListeningObservation.where.not(id: held.id).sole
+    assert_equal [ "Second Song", LIVE ], [ held.name_variant.track_name, held.name_variant.track_mbid ], "kept exactly as reported"
+    assert_equal "possible_retagged_retry", held.match_evidence["reason"]
+    assert_equal [ first.scrobble_id ], held.match_evidence["candidates"].map { |c| c["scrobble_id"] }
+    assert_equal 1, first.times_seen
+    item = Listening::ReviewQueue.for(@user).sole
+    assert_equal [ "navidrome", "possible_retagged_retry", "First Song" ], [ item[:provider], item[:reason], item[:candidates].sole[:track] ]
+
+    # The person says: a separate play.
+    assert_equal :kept_separate, Listening::Review.separate!(held, by: @user)
+    assert_equal [ [ AT, 0, "First Song" ], [ AT, 1, "Second Song" ] ], Scrobble.order(:seq).map { |s| [ s.played_at, s.seq, s.name_variant.track_name ] }
+    assert_equal before, plays.first(1)
+    assert_equal "kept_separate", ReviewDecision.find_by!(subject_id: held.id).action
+  end
+
+  test "a held possible retry that a person confirms is the same play becomes a duplicate report; the play is unchanged" do
+    play(AT, track: "Song", recording_mbid: nil)
+    play(AT, track: "Song (Live at the BBC)", recording_mbid: LIVE) # renamed and identified: ambiguous
+    before = plays
+    held = ListeningObservation.pending_review.sole
+    first = ListeningObservation.where.not(id: held.id).sole
+
+    assert_equal :duplicate, Listening::Review.link!(held, first.scrobble_id, by: @user)
+    assert_equal [ "duplicate", nil, "person" ], [ held.reload.link_state, held.scrobble_id, held.linked_by ]
+    assert_equal 2, first.reload.times_seen
+    assert_equal before, plays
+    assert_equal({ "earlier_observation_id" => first.id, "scrobble_id" => nil }, ReviewDecision.find_by!(subject_id: held.id).details)
+    assert_empty Listening::ReviewQueue.for(@user)
+
+    # Navidrome sends that same retry again: it is that held report, seen again, still no play.
+    play(AT, track: "Song (Live at the BBC)", recording_mbid: LIVE)
+    assert_equal [ 2, "duplicate" ], [ held.reload.times_seen, held.link_state ]
+    assert_equal before, plays
+  end
+
+  test "a duplicate decision is only for a possible retry, and only for its candidate" do
+    play(AT, track: "Song", recording_mbid: STUDIO)
+    play(AT, track: "Other", recording_mbid: LIVE)
+    held = ListeningObservation.pending_review.sole
+    assert_raises(Listening::Review::Invalid) { Listening::Review.duplicate!(held, held.id + 999, by: @user) }
+    assert_equal "pending_review", held.reload.link_state
   end
 
   test "the same second with a different track length is another play, as from a second player" do

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -387,8 +387,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_000001) do
     t.index ["user_id", "link_state"], name: "index_listening_observations_on_user_id_and_link_state"
     t.index ["user_id", "reported_at"], name: "index_listening_observations_on_user_id_and_reported_at"
     t.index ["user_id"], name: "index_listening_observations_on_user_id"
-    t.check_constraint "(link_state::text = 'pending_review'::text) = (scrobble_id IS NULL)", name: "listening_observations_scrobble"
-    t.check_constraint "link_state::text = ANY (ARRAY['created'::character varying, 'linked'::character varying, 'pending_review'::character varying]::text[])", name: "listening_observations_link_state"
+    t.check_constraint "(link_state::text = ANY (ARRAY['pending_review'::text, 'duplicate'::text])) = (scrobble_id IS NULL)", name: "listening_observations_scrobble"
+    t.check_constraint "link_state::text = ANY (ARRAY['created'::text, 'linked'::text, 'pending_review'::text, 'duplicate'::text])", name: "listening_observations_link_state"
     t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text])", name: "listening_observations_provider"
   end
 

@@ -528,6 +528,8 @@ export interface ListeningSources {
   lastfm: { role: 'archive'; connected: boolean; username: string | null };
   spotify: SpotifySource;
   listenbrainz: ListenbrainzSource;
+  /** Navidrome pushes plays to Runout (docs/navidrome-plan.md §1); absent from older servers. */
+  navidrome?: { enabled: boolean; state: string; pendingReview?: number };
 }
 
 /** A ListenBrainz account: a verified username, no token kept. Absent from the UI while `enabled` is false. */
@@ -595,15 +597,18 @@ export interface SpotifyPoll {
 }
 
 /** A play a source reported that might be one already stored (docs/spotify-plan.md §5). */
+export type ListeningProvider = 'spotify' | 'listenbrainz' | 'navidrome';
+
 export interface ListeningReviewItem {
   id: number;
-  provider: 'spotify';
+  provider: ListeningProvider;
   reportedAt: string;
   durationMs: number | null;
-  reason: 'several_same_plays' | 'similar_play' | string;
+  /** `possible_retagged_retry`: the same source, second and length as a play it already reported, but other tags. */
+  reason: 'several_same_plays' | 'similar_play' | 'possible_retagged_retry' | string;
   play: { artist: string; track: string; album: string | null };
   candidates: Array<{
-    scrobbleId: number; source: 'lastfm' | 'spotify'; playedAt: string; identity: 'same' | 'similar' | 'none'; present: boolean;
+    scrobbleId: number; source: 'lastfm' | ListeningProvider; playedAt: string; identity: 'same' | 'similar' | 'none' | 'possible_retry'; present: boolean;
     artist: string; track: string; album: string | null;
   }>;
 }
