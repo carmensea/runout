@@ -62,6 +62,17 @@ class ListenbrainzApiTest < ActionDispatch::IntegrationTest
     assert_equal [ "navidrome", AT, @user.id ], [ play.source, play.played_at, play.user_id ]
   end
 
+  test "a scrobble sent twice, and again after a retag, is one play: each body is kept, each answer is ok" do
+    3.times do |i|
+      submit(i < 2 ? scrobble_body(AT) : scrobble_body(AT, track: "Track Title (Remastered)"))
+      assert_response :ok
+    end
+    perform_enqueued_jobs
+    assert_equal [ "processed" ] * 3, ListenSubmission.pluck(:state)
+    assert_equal 1, Scrobble.count
+    assert_equal [ 3, "Track Title" ], [ ListeningObservation.sole.times_seen, Scrobble.sole.name_variant.track_name ]
+  end
+
   test "submitting needs a valid token: 401, which Navidrome treats as final" do
     submit(scrobble_body(AT), { "Content-Type" => "application/json" })
     assert_response :unauthorized

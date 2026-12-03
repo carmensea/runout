@@ -14,10 +14,18 @@ module Listening
   #
   # The canonical time of a created play is the provider's timestamp truncated to the second; the
   # observation keeps it in full with its meaning.
+  #
+  # Retagged retries (RETAGGED_RETRY_PROVIDERS): Navidrome rebuilds a buffered scrobble from the
+  # file's current tags each time it retries, so a play delivered once, whose acknowledgement was
+  # lost, can come back with corrected names or MusicBrainz IDs, and so a new event ID, for the same
+  # second. One account can't finish two different tracks of exactly the same length, to the
+  # millisecond, in the same second: same source, same time and same length is that play, seen again,
+  # and what changed goes into `later_values`. The play and its name variant stay as first recorded.
   class Recorder
     Result = Data.define(:outcome, :observation) # outcome: :created, :linked, :pending_review, :seen, :changed
 
     LOCK = "history:%s".freeze
+    RETAGGED_RETRY_PROVIDERS = %w[navidrome].freeze
 
     def initialize(source, now: -> { Time.current })
       @source = source
@@ -36,7 +44,12 @@ module Listening
         ApplicationRecord.transaction do
           lock!
           existing = ListeningObservation.find_by(listening_source_id: @source.id, source_event_id: event.source_event_id)
-          existing ? seen!(existing, event) : add!(event)
+          retagged = existing ? nil : retagged_retry(event)
+          if existing || retagged
+            seen!(existing || retagged, event, matched_on: retagged && "same_second_and_length")
+          else
+            add!(event)
+          end
         end
       end
     end
@@ -77,14 +90,26 @@ module Listening
                        source: event.provider)
     end
 
-    def seen!(observation, event)
+    def retagged_retry(event)
+      return unless RETAGGED_RETRY_PROVIDERS.include?(event.provider) && event.duration_ms
+
+      ListeningObservation.where(listening_source_id: @source.id, reported_at: event.reported_at, duration_ms: event.duration_ms).order(:id).first
+    end
+
+    # Never applied: the observation, its name variant and the play keep what was first reported.
+    def seen!(observation, event, matched_on: nil)
+      variant = observation.name_variant
+      mbids = event.mbids.to_h
       reported = { "provider_track_id" => event.provider_track_id, "provider_album_id" => event.provider_album_id,
                    "artist_name" => event.artist_name, "track_name" => event.track_name, "album_name" => event.album_name.to_s,
-                   "duration_ms" => event.duration_ms, "isrc" => event.isrc }
+                   "duration_ms" => event.duration_ms, "isrc" => event.isrc,
+                   "artist_mbid" => mbids[:artist_mbid], "track_mbid" => mbids[:track_mbid], "album_mbid" => mbids[:album_mbid] }
       stored = { "provider_track_id" => observation.provider_track_id, "provider_album_id" => observation.provider_album_id,
-                 "artist_name" => observation.name_variant.artist_name, "track_name" => observation.name_variant.track_name,
-                 "album_name" => observation.name_variant.album_name, "duration_ms" => observation.duration_ms, "isrc" => observation.isrc }
+                 "artist_name" => variant.artist_name, "track_name" => variant.track_name, "album_name" => variant.album_name,
+                 "duration_ms" => observation.duration_ms, "isrc" => observation.isrc,
+                 "artist_mbid" => variant.artist_mbid, "track_mbid" => variant.track_mbid, "album_mbid" => variant.album_mbid }
       differs = reported.reject { |k, v| stored[k] == v }
+      differs["matched_on"] = matched_on if matched_on && differs.any?
       attributes = { times_seen: observation.times_seen + 1, last_seen_at: @now.call }
       attributes[:later_values] = differs if differs.any?
       observation.update!(attributes)

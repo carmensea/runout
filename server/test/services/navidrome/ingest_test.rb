@@ -66,7 +66,7 @@ class Navidrome::IngestTest < ActiveSupport::TestCase
   test "repeated listens stay separate plays: the same track later, and two tracks in one second" do
     deliver(scrobble_body(AT))
     deliver(scrobble_body(AT + 143))
-    deliver(scrobble_body(AT + 143, track: "Another"))
+    deliver(scrobble_body(AT + 143, track: "Another", duration_ms: 201_000)) # two players, each its own track
     assert_equal [ [ AT, 0 ], [ AT + 143, 0 ], [ AT + 143, 1 ] ], Scrobble.order(:played_at, :seq).pluck(:played_at, :seq)
   end
 

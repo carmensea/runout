@@ -180,8 +180,9 @@ source. What follows from that, each case covered by a test in `test/services/na
 | Situation | Result |
 |---|---|
 | Navidrome retries a submission whose acknowledgement was lost | Same identity: the observation is *seen* again (`times_seen`), no second play |
+| The retry comes after a retag (new names or MBIDs, same second, same length) | The same play, seen again; the new values go into `later_values` (§1.9) |
 | The same track played twice, at different seconds | Two plays (genuine repeat) |
-| Two different tracks reported in the same second | Two plays |
+| Two different tracks reported in the same second (two players) | Two plays |
 | Two workers process the same submission at once | One claim wins (`update_all` on state); the per-user advisory lock and the unique index cover the rest |
 | A Navidrome play near a Spotify or Last.fm play of the same track | Kept, and held for review; never linked automatically, never a duplicate |
 | `navidrome:reprocess` of a processed submission | Only *seen* again |
@@ -192,8 +193,8 @@ Known limitations, accepted and documented rather than guessed around:
   or a client that retries with a fresh timestamp), Runout stores two plays. It can't be told apart from
   a real repeat by a second client, and Navidrome's own play count counts it twice too. The query below
   finds candidates, read-only.
-- **Tags edited between a lost acknowledgement and the retry** change the hash, so the retry is a second
-  play.
+- **A file replaced (not just retagged) between a lost acknowledgement and the retry** changes its
+  length too, so the retry is a second play (§1.9).
 - **Mixed timestamp conventions.** Navidrome's web player reports the stop time; some Subsonic clients
   send the start. Two consecutive plays of one track whose start and stop happen to land in the same
   second collapse into one.
@@ -212,6 +213,73 @@ where a.source = 'navidrome' and a.removed_at is null and b.removed_at is null
   and b.played_at - a.played_at < least(coalesce(d.ms, 480000) / 2, 240000) * interval '1 millisecond'
 order by a.played_at desc;
 ```
+
+### 1.9 Track identity while the library is retagged (review, 2026-12-02)
+
+Another process is enriching the library: MusicBrainz recording and release IDs, AcoustID, metadata
+fixes and new file paths. What that means for Runout, requirement by requirement, with the tests in
+`test/services/navidrome/identity_test.rb` and `test/integration/listenbrainz_api_test.rb`:
+
+| Requirement | How Runout meets it |
+|---|---|
+| Plays are immutable | A play (`scrobbles`) points at a name variant: the exact strings and MBIDs it was reported with, immutable (`NameVariant#identity_unchanged`). Catalogue work moves only the variant's links to `artists`, `albums` and `tracks`. Every test there compares every play column before and after. |
+| Not keyed on Navidrome ids or paths | Navidrome's scrobble carries no track id and no path (names, MBIDs, track number, length only), so nothing in Runout can depend on them. Moving files changes nothing for plays. |
+| MusicBrainz recording IDs used | The recording MBID becomes `track_mbid`; the catalogue matcher links by MBID first, so one recording is one `tracks` row whatever its title. |
+| A fallback without MBIDs | The normalised title within the normalised (or MBID-identified) artist: a name-only track. It never joins an MBID-identified track on name alone; a `possible_match` review is opened instead. |
+| Enrichment reconciles without duplicating | A later MBID gives a new variant and the identified track. The old variant stays on its name-only track until a decision (`Catalogue::Decisions.merge!` or `assign!`) joins them. That only re-links variants: no play is added, removed or rewritten. |
+| Retries after a retag | Navidrome buffers an undelivered scrobble as *file id + play time* and rebuilds it from the file's current tags on each retry (v0.65.0 `scrobble_buffer_repository.go`, `buffered_scrobbler.go`). A retry after a retag has new names, so a new event id. `Listening::Recorder` treats same source, same second and same track length (to the millisecond) as that play seen again: one play, and the new names and MBIDs go into `later_values`. Plays a second apart, or of another length, stay separate. |
+| Spotify and Navidrome, one recording | Spotify sends no MBID; its artist and track are name-only. Re-matching opens an artist `possible_match`, then a track one; two decisions join them. Same-play linking across sources is unchanged (§1.8). Spotify's ISRC stays on its observation for later evidence; Runout has no ISRC lookup today. |
+| Live, remix, demo, alternate | Different recording MBIDs are different tracks. Without MBIDs, titles are compared whole once normalised (case, Unicode, spacing only), so "Song (Live)", "Song (Demo)" and "Song - Alternate Take" stay apart from "Song". Across sources such pairs are `similar` and go to review, never linked. |
+| Originals kept | Each request body verbatim (`listen_submissions`, also every retry's), the exact strings on the variant, every ID Navidrome sent in the observation's `context.additional_info` (artist MBIDs, recording, release, release group, track number), and what later retries reported differently in `later_values`. |
+
+**Open points, for the owner:**
+
+- **Catalogue decisions have no production path.** `Catalogue::Decisions` (merge, assign) and re-matching
+  outside a provider's write need `LASTFM_HISTORY_STORAGE_ENABLED`, which is off, and the web Review tab
+  doesn't offer them. So `possible_match` reviews accumulate in production and nothing can resolve them
+  yet. Proposal: a separate switch for catalogue decisions (they never store listening history), and a
+  rake task that applies a reviewed identity manifest (below) as decisions, dry-run by default.
+- **Don't purge missing files while plays are buffered.** If Navidrome purges a missing file
+  (`Scanner.PurgeMissing`) that a buffered scrobble points at, the retry has almost no metadata. Runout
+  refuses it (400), keeps the body as `rejected`, and Navidrome discards it. Moves that Navidrome's
+  scanner matches keep the file's id and are safe. In practice: keep staging paused only briefly while
+  the library is reorganised, and leave `PurgeMissing` at its default.
+- **A retag between a lost acknowledgement and a retry that also changes the file's length** (file
+  replaced, not just retagged) still gives a second play. The §1.8 query finds such pairs.
+
+**The identity manifest** comes from the library pipeline. Its contract is in that session's
+`RUNOUT-IDENTITY-CONTRACT.md`. It writes one JSON object per changed file: `identity-map.proposed.jsonl`
+per staging batch, then appended to `/srv/media/music/.migration/identity-map.jsonl` once promoted.
+
+Each row has the batch and reasons (`mbid_added`, `mbid_corrected`, `retag`, `moved`, later
+`file_replaced`), plus:
+- `old{…}` and `new{…}` with artist, album artist, album, title, track and disc number, and date;
+- old and new recording MBIDs, the release, release-group and artist MBIDs;
+- `duration_ms` and `audio_sha256`;
+- AcoustID id and score, and separate recording and release confidences;
+- paths and Navidrome ids, as context.
+
+How Runout reads a row:
+- **Key.** A play's name variant is Navidrome's `artist_name`, `track_name` and `release_name`, plus the
+  recording MBID, the release MBID, and the artist MBID when exactly one artist is credited. So the *old*
+  values of all of these find the variants to reconcile. That includes the old release MBID and old
+  artist MBIDs (requested from the pipeline).
+- **Paths and Navidrome ids** are context for debugging, never a key.
+- **Scope.** Only variants seen from the `navidrome` source are considered. Last.fm and Spotify variants
+  with the same strings come from other tags and are left to the normal review.
+- **Proposal.** Each such variant gets an `assign` to the track of `new_recording_mbid`, when
+  `recording_confidence` is high. Release links follow only with a high `release_confidence`: a confirmed
+  recording doesn't prove the edition.
+- **Replaced audio.** An unchanged `audio_sha256` plus the same `duration_ms` means the file was only
+  retagged, so the §1.9 retry rule holds for it. A `file_replaced` row warns that a retry in flight may
+  become a second play.
+- **Order of changes.** The pipeline promotes in two phases, retag in place and then move, because
+  Navidrome 0.65 can't follow a file whose tags and path change in one scan. Plays don't depend on that
+  either way.
+
+Nothing is applied automatically. A dry run lists, for each row: the variants found, their plays, and
+the proposed decision. A person confirms. Not built yet: it waits for the owner's go and for catalogue
+decisions to have a production switch (open points above).
 
 ## 2. Milestone 2: library synchronisation (plan)
 
@@ -233,7 +301,13 @@ until a short page, paced like the other clients. About 100 requests cover 50,00
 `getArtists` and `getAlbumList2?type=alphabeticalByName` (pages of 500) fill in artist and album
 records.
 
-**Stored per track** (`library_tracks`, unique on `(library_source_id, navidrome_id)`): Navidrome track,
+**Identity.** Navidrome's track ids change when files move in ways its scanner can't match, so a
+library row's identity is the recording MBID where tagged, otherwise its exact names and length. The
+Navidrome id is a mutable attribute, updated in place. A row that disappears and a new one with the same
+MBID (or the same names and length) in one completed run is the same track moved, not a removal plus an
+addition (§1.9).
+
+**Stored per track** (`library_tracks`, Navidrome id indexed but not the identity): Navidrome track,
 album and artist ids; title; `artist`, `displayArtist`, `artists[]`, `albumArtists[]`; album; year;
 `genres[]`; track and disc number; duration; `musicBrainzId` and the album's and artists' MBIDs;
 `suffix`, `contentType`, `bitRate`, `samplingRate`, `bitDepth`, `channelCount`, `size`; `created` (date
