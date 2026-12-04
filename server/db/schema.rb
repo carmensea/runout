@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_03_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_000003) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -109,7 +109,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_000002) do
     t.index ["name_variant_id"], name: "index_catalogue_manifest_entries_on_name_variant_id"
     t.index ["row_key", "level", "name_variant_id"], name: "index_catalogue_manifest_entries_identity", unique: true
     t.index ["user_id"], name: "index_catalogue_manifest_entries_on_user_id"
-    t.check_constraint "level::text = ANY (ARRAY['track'::text, 'album'::text])", name: "catalogue_manifest_entries_level"
+    t.check_constraint "level::text = ANY (ARRAY['artist'::text, 'album'::text, 'track'::text])", name: "catalogue_manifest_entries_level"
     t.check_constraint "state::text = ANY (ARRAY['applied'::text, 'reverted'::text])", name: "catalogue_manifest_entries_state"
   end
 

@@ -6,28 +6,39 @@ module Catalogue
   # describes one file whose tags changed: its old names and MBIDs, as Navidrome showed and scrobbled
   # them, and its new ones.
   #
-  # For each row, the name variant Navidrome's plays were stored under is found by the *old* exact
-  # strings and MBIDs (never by path or Navidrome id). Its track (and, with enough release confidence,
-  # its album) link is then assigned to the entity of the *new* MBID, through
-  # Catalogue::Decisions.assign!, as a person's decision. Plays and name variants are never changed:
-  # only catalogue links move, each recorded in catalogue_manifest_entries so it can be reverted.
+  # The rule: a file's earlier plays go where its new plays will go. For each row, the name variant
+  # Navidrome's plays were stored under is found by the *old* exact strings and MBIDs (never by path
+  # or Navidrome id). What the file's *new* identity resolves to is worked out by Catalogue::Matcher's
+  # own rules (Matcher#resolve), and the variant's artist, album and track links are assigned there
+  # through Catalogue::Decisions.assign!, as a person's decision. Per level:
+  # - a new MBID (recording, release, or the one credited artist) whose confidence reaches
+  #   `min_confidence` (default high): the entity with that MBID;
+  # - no MBID, but the same audio and the names Navidrome displays after the retag
+  #   (`navidrome_display_after`): the entity those names resolve to ("follow the file"), only when
+  #   the old names belonged to this one file (`display_before_file_count` 1).
+  # Plays and name variants are never changed: only catalogue links move, each recorded in
+  # catalogue_manifest_entries so it can be reverted. A scrobble Navidrome retried after the retag,
+  # held as a possible retry (Listening::Recorder), is confirmed as the earlier play when the row
+  # proves it is the same file at the same moment; the report itself is kept.
   #
   # - `plan` reads and reports; nothing is written. `apply!` writes, and needs catalogue decisions on.
   # - Idempotent: a row already applied, or a link already where the row points, is `already`.
   # - Conflicts are reported, never forced: a variant decided otherwise by a person, a variant whose
-  #   plays include other sources', two rows sending one variant to different recordings, a target
-  #   that can't be identified, a malformed row.
-  # - Rows for one physical file (`file_uid`) chain: plays go to that file's latest recording. Not by
+  #   plays include other sources', old names several files shared, two rows sending one variant to
+  #   different places, a target that can't be identified, a malformed row.
+  # - Rows for one physical file (`file_uid`) chain: plays go to that file's latest identity. Not by
   #   `audio_sha256`: identical audio can exist as several differently tagged files. The audio hash is
   #   only a consistency check: it must stay the same along a file's rows unless `file_replaced`.
   # - Exact matching needs `navidrome_display_before` (the retag or permanent map). A proposed map has
   #   only raw `old` tags, which may differ from what Navidrome reported; a miss then says so.
-  # - Only rows whose confidence reaches `min_confidence` (default high) are applied.
+  # - An MBID removed by the pipeline doesn't move plays off the identified entity (`mbid_removed`).
   class Manifest
     CONFIDENCE = %w[none low medium high].freeze
+    # Applied in this order: an artist decision re-matches the variant's album and track under it.
     LEVELS = {
-      "track" => { new_mbid: "new_recording_mbid", confidence: "recording_confidence", title: "title" },
-      "album" => { new_mbid: "release_mbid", confidence: "release_confidence", title: "album" }
+      "artist" => { confidence: %w[artist_confidence recording_confidence], name: "artist" },
+      "album" => { old_mbid: "old_release_mbid", new_mbid: "release_mbid", confidence: %w[release_confidence], name: "album" },
+      "track" => { old_mbid: "old_recording_mbid", new_mbid: "new_recording_mbid", confidence: %w[recording_confidence], name: "title" }
     }.freeze
 
     Outcome = Data.define(:line, :level, :status, :reason, :variant_id, :plays, :from, :to, :entry_id) do
@@ -36,10 +47,11 @@ module Catalogue
     Report = Data.define(:applied, :outcomes) do
       def counts = outcomes.map { |o| o.status.to_s }.tally
     end
+    # A file's latest identity along its rows: per level [MBID, confidence] (or removed), the names
+    # Navidrome displays now, and whether every row kept the audio.
+    FileState = Struct.new(:mbids, :removed, :after, :same_audio)
 
     def initialize(user:, by: user, min_confidence: "high", clock: -> { Time.current })
-      raise ArgumentError, "min_confidence must be one of #{CONFIDENCE.join(', ')}" unless CONFIDENCE.include?(min_confidence)
-
       @user = user
       @by = by
       @min_confidence = min_confidence
@@ -67,21 +79,24 @@ module Catalogue
 
     def run(lines, name:, apply:)
       rows = parse(lines)
-      final, inconsistent = chain(rows)
-      targets = Hash.new { |h, k| h[k] = Set.new }
+      files, inconsistent = chain(rows)
+      signatures = Hash.new { |h, k| h[k] = Set.new }
       prepared = rows.map do |line, row, error|
-        next [ line, row, error, nil ] if error
-        next [ line, row, :audio_mismatch, nil ] if inconsistent.include?(file_key(row))
+        next [ line, row, error, nil, nil ] if error
+        next [ line, row, :audio_mismatch, nil, nil ] if inconsistent.include?(file_key(row))
 
+        state = files[file_key(row)] || state_of([ row ])
         found = find_variant(row)
-        LEVELS.each_key { |level| targets[[ found.id, level ]] << target_mbid(row, level, final) } if found.is_a?(NameVariant)
-        [ line, row, nil, found ]
+        if found.is_a?(NameVariant)
+          LEVELS.each_key { |level| (sig = signature(state, level)) && signatures[[ found.id, level ]] << sig }
+        end
+        [ line, row, nil, found, state ]
       end
-      outcomes = prepared.flat_map do |line, row, error, found|
+      outcomes = prepared.flat_map do |line, row, error, found, state|
         next [ outcome(line, nil, :conflict, error) ] if error
         next [ outcome(line, nil, :skipped, found) ] unless found.is_a?(NameVariant)
 
-        variant_outcomes(line, row, found, final, targets, name, apply)
+        variant_outcomes(line, row, found, state, signatures, name, apply)
       end
       Report.new(applied: apply, outcomes: outcomes)
     end
@@ -97,33 +112,84 @@ module Catalogue
       end
     end
 
-    # The latest new MBID per physical file, in manifest order: a row's `old` is the previous row's
-    # `new`. Also the files whose audio hash changed along their rows without `file_replaced`: their
-    # rows are inconsistent and are not applied.
+    # Each file's latest identity, its rows in manifest order (a row's `old` is the previous row's
+    # `new`), and the files whose audio hash changed along their rows without `file_replaced`.
     def chain(rows)
-      final = {}
-      audio = {}
-      inconsistent = Set.new
-      rows.each do |_, row, error|
-        next if error || (key = file_key(row)).nil?
+      by_file = rows.reject { |_, _, error| error }.map { |_, row, _| row }.select { |row| file_key(row) }.group_by { |row| file_key(row) }
+      inconsistent = by_file.filter_map { |key, file_rows| key unless audio_consistent?(file_rows) }.to_set
+      [ by_file.transform_values { |file_rows| state_of(file_rows) }, inconsistent ]
+    end
 
+    def audio_consistent?(file_rows)
+      audio = nil
+      file_rows.all? do |row|
         before = row["old_audio_sha256"].presence || row["audio_sha256"].presence
-        replaced = Array(row["reasons"]).include?("file_replaced")
-        inconsistent << key if audio.key?(key) && before && audio[key] != before && !replaced
-        audio[key] = row["new_audio_sha256"].presence || row["audio_sha256"].presence || audio[key]
-        LEVELS.each do |level, fields|
-          mbid = mbid(row[fields[:new_mbid]])
-          final[[ key, level ]] = mbid if mbid
-        end
+        ok = audio.nil? || before.nil? || audio == before || Array(row["reasons"]).include?("file_replaced")
+        audio = row["new_audio_sha256"].presence || row["audio_sha256"].presence || audio
+        ok
       end
-      [ final, inconsistent ]
+    end
+
+    def state_of(file_rows)
+      state = FileState.new({}, {}, nil, true)
+      file_rows.each do |row|
+        LEVELS.each_key do |level|
+          new_mbid, old_mbid = new_mbid(row, level), old_mbid(row, level)
+          if new_mbid
+            state.mbids[level] = [ new_mbid, confidence(row, level) ]
+            state.removed.delete(level)
+          elsif old_mbid || removed_by_change?(row, level)
+            state.mbids.delete(level)
+            state.removed[level] = true
+          end
+        end
+        state.after = row["navidrome_display_after"].is_a?(Hash) ? row["navidrome_display_after"] : nil
+        state.same_audio &&= same_audio?(row)
+      end
+      state
+    end
+
+    def new_mbid(row, level)
+      return sole_mbid(row["artist_mbids"]) if level == "artist"
+
+      mbid(row[LEVELS.dig(level, :new_mbid)])
+    end
+
+    def old_mbid(row, level)
+      return sole_mbid(row["old_artist_mbids"]) if level == "artist"
+
+      mbid(row[LEVELS.dig(level, :old_mbid)])
+    end
+
+    # Runout keys an artist MBID only when exactly one artist is credited (Navidrome::Mapping).
+    def sole_mbid(values)
+      mbids = Array(values).filter_map { |m| mbid(m) }.uniq
+      mbids.one? ? mbids.first : nil
+    end
+
+    def removed_by_change?(row, level)
+      key = { "artist" => "artist_mbids", "album" => "release_mbid", "track" => "recording_mbid" }.fetch(level)
+      row["changes"].is_a?(Hash) && row["changes"][key] == "removed"
+    end
+
+    def same_audio?(row)
+      return row["same_audio"] if [ true, false ].include?(row["same_audio"])
+      return false if Array(row["reasons"]).include?("file_replaced")
+
+      old_audio, new_audio = row["old_audio_sha256"].presence, row["new_audio_sha256"].presence
+      old_audio.nil? || new_audio.nil? || old_audio == new_audio
     end
 
     def file_key(row) = row["file_uid"].presence&.to_s
 
-    def target_mbid(row, level, final)
-      key = file_key(row)
-      (key && final[[ key, level ]]) || mbid(row[LEVELS.dig(level, :new_mbid)])
+    # What a level's target depends on, to find rows that send one variant to different places.
+    def signature(state, level)
+      mbid, = state.mbids[level]
+      return [ :mbid, mbid ] if mbid
+      return nil unless state.after && state.same_audio
+
+      names = [ state.after["artist"], level == "artist" ? nil : state.after[LEVELS.dig(level, :name)] ].map { |n| CatalogName.normalize(n.to_s) }
+      [ :names, *names ]
     end
 
     # The variant Navidrome stored the plays under: the names it displayed (or the old tags) and the
@@ -135,9 +201,8 @@ module Catalogue
       title = (shown || old)["title"].presence
       return :no_old_names unless artist && title
 
-      artist_mbids = Array(row["old_artist_mbids"]).filter_map { |m| mbid(m) }
       fields = { artist_name: artist, track_name: title, album_name: (shown || old)["album"].to_s,
-                 artist_mbid: artist_mbids.one? ? artist_mbids.first : nil,
+                 artist_mbid: sole_mbid(row["old_artist_mbids"]),
                  track_mbid: mbid(row["old_recording_mbid"]) || mbid(shown&.dig("musicBrainzId")),
                  album_mbid: mbid(row["old_release_mbid"]) }
       variant = NameVariant.find_by(variant_hash: NameVariant.hash_for(fields))
@@ -147,79 +212,140 @@ module Catalogue
       variant
     end
 
-    def variant_outcomes(line, row, variant, final, targets, name, apply)
+    def variant_outcomes(line, row, variant, state, signatures, name, apply)
       plays = Scrobble.where(name_variant_id: variant.id, user_id: @user.id).count
       if Scrobble.where(name_variant_id: variant.id).where.not(source: "navidrome").exists?
         return [ outcome(line, nil, :conflict, :shared_with_other_sources, variant, plays) ]
       end
+      return [ outcome(line, nil, :conflict, :old_names_shared_by_files, variant, plays) ] if file_count(row).to_i > 1
 
-      LEVELS.each_key.map do |level|
-        level_outcome(line, row, variant, level, plays, target_mbid(row, level, final), targets[[ variant.id, level ]], name, apply)
+      plans = level_plans(row, variant, state, create: false)
+      outcomes = LEVELS.each_key.map { |level| level_outcome(line, row, variant, level, plays, plans[level], signatures[[ variant.id, level ]]) }
+      if apply && outcomes.any? { |o| o.status == :would_apply }
+        outcomes = Decisions.writing do
+          real = level_plans(row, variant, state, create: true)
+          outcomes.map { |o| o.status == :would_apply ? apply_level(line, row, variant, o.level, plays, real[o.level], name) : o }
+        end
+      end
+      outcomes + retry_outcomes(line, row, variant, apply)
+    end
+
+    def file_count(row) = row["display_before_file_count"].is_a?(Integer) ? row["display_before_file_count"] : nil
+
+    # Per level, where the file's new plays will go: { target:, by: "mbid" | "names" }, or a status
+    # and reason when that level isn't reconciled. Unsaved targets unless `create`.
+    def level_plans(row, variant, state, create:)
+      mbids = {}
+      held = {}
+      LEVELS.each_key do |level|
+        mbid, level_confidence = state.mbids[level]
+        if mbid
+          level_confidence >= CONFIDENCE.index(@min_confidence) ? mbids[level] = mbid : held[level] = [ :skipped, :confidence_below_minimum ]
+        elsif state.removed[level] then held[level] = [ :skipped, :mbid_removed ]
+        elsif state.after.nil? then held[level] = [ :skipped, :no_new_mbid ]
+        elsif !state.same_audio then held[level] = [ :skipped, :audio_replaced ]
+        end
+      end
+      results = Matcher.new(clock: @clock).resolve(after_fields(row, variant, state, mbids), create: create)
+      LEVELS.each_key.to_h do |level|
+        next [ level, { status: held[level][0], reason: held[level][1] } ] if held[level]
+
+        result = results.fetch(level)
+        plan = if result.record then { target: result.record, by: mbids[level] ? "mbid" : "names" }
+        elsif result.status == "none" then { status: :skipped, reason: :no_album }
+        elsif result.status == "ambiguous" then { status: :conflict, reason: :target_ambiguous }
+        else { status: :conflict, reason: :target_unknown }
+        end
+        [ level, plan ]
       end
     end
 
-    def level_outcome(line, row, variant, level, plays, mbid, all_targets, name, apply)
+    # The file's new identity as Navidrome will scrobble it: the names it displays after the retag
+    # (else the row's new tags, for naming an entity created by MBID; else the old names), and the
+    # MBIDs trusted enough to use.
+    def after_fields(row, variant, state, mbids)
+      after = state.after || {}
+      tags = row["new"].is_a?(Hash) ? row["new"] : {}
+      { artist_name: after["artist"].presence || variant.artist_name,
+        track_name: after["title"].presence || tags["title"].presence || variant.track_name,
+        album_name: state.after ? after["album"].to_s : (tags["album"].presence || variant.album_name.to_s),
+        artist_mbid: mbids["artist"], track_mbid: mbids["track"], album_mbid: mbids["album"] }
+    end
+
+    def level_outcome(line, row, variant, level, plays, plan, signatures)
       variant.reload # an earlier level's decision re-matched it
-      model = Matcher::MODELS.fetch(level)
-      result = ->(status, reason = nil, to: nil, entry: nil) { outcome(line, level, status, reason, variant, plays, describe(variant.public_send(level)&.resolved), to, entry) }
-      return result.(:skipped, :no_new_mbid) unless mbid
-      return result.(:skipped, :confidence_below_minimum) if confidence(row, level) < CONFIDENCE.index(@min_confidence)
-      return result.(:conflict, :conflicting_rows) if all_targets.size > 1
-
-      key = row_key(row)
-      done = CatalogueManifestEntry.applied.find_by(row_key: key, level: level, name_variant_id: variant.id)
       current = variant.public_send(level)&.resolved
-      target = model.find_by(mbid: mbid)&.resolved
-      return result.(:already, to: describe(target), entry: done&.id) if done || (target && current == target)
+      result = ->(status, reason = nil, to: nil, entry: nil) { outcome(line, level, status, reason, variant, plays, describe(current), to, entry) }
+      return result.(plan[:status], plan[:reason]) if plan[:status]
+      return result.(:conflict, :conflicting_rows) if signatures.size > 1
+
+      target = plan[:target].persisted? ? plan[:target].resolved : plan[:target]
+      done = CatalogueManifestEntry.applied.find_by(row_key: row_key(row), level: level, name_variant_id: variant.id)
+      return result.(:already, to: describe(target), entry: done&.id) if done || (target.persisted? && current == target)
       return result.(:conflict, :decided_by_a_person, to: describe(target)) if variant.public_send(:"#{level}_match") == "manual"
+      return result.(:skipped, :file_count_unknown, to: describe(target)) if plan[:by] == "names" && file_count(row) != 1
 
-      build = target ? nil : build_target(row, variant, level, mbid)
-      return result.(:conflict, :target_unknown) unless target || build
-      return result.(:would_apply, to: describe(target) || { mbid: mbid, title: build[:title], new: true }) unless apply
+      result.(:would_apply, to: describe(target))
+    end
 
-      entry = apply_one(row, variant, level, key, target, build, name, line)
-      result.(:applied, to: describe(entry.target), entry: entry.id)
+    def apply_level(line, row, variant, level, plays, plan, name)
+      return outcome(line, level, plan[:status], plan[:reason], variant, plays) if plan[:status]
+
+      created = plan[:target].previously_new_record?
+      target = plan[:target].resolved
+      previous = variant.reload.public_send(level)&.resolved
+      entry = nil
+      ApplicationRecord.transaction do
+        entry = CatalogueManifestEntry.create!(
+          user: @user, row_key: row_key(row), batch: row["batch"], manifest_name: name, line_number: line, row: row, level: level,
+          name_variant: variant, previous_id: variant.public_send(Matcher::LINK_COLUMNS.fetch(level)),
+          previous_match: variant.public_send(:"#{level}_match"), target_id: target.id, created_target: created,
+          applied_at: now, applied_by: @by
+        )
+        ReviewDecision.record!(entry, :manifest_applied, source: "manifest", by: @by, level: level, name_variant_id: variant.id,
+                                                          from_id: entry.previous_id, to_id: target.id, batch: row["batch"], rule: plan[:by])
+      end
+      Decisions.assign!(variant, level, target, by: @by, clock: now)
+      outcome(line, level, :applied, nil, variant, plays, describe(previous), describe(target), entry.id)
+    end
+
+    # Scrobbles Navidrome retried after this file's retag (Listening::Recorder held them as possible
+    # retries): the held report carries the new names and the earlier one, at the same second and
+    # length, the old names this row found. Same file, same audio, same moment: the same play. The held
+    # report is kept, marked duplicate; nothing else changes. Needs Navidrome storage to be writable.
+    def retry_outcomes(line, row, variant, apply)
+      before, after = row.values_at("navidrome_display_before", "navidrome_display_after")
+      return [] unless before.is_a?(Hash) && after.is_a?(Hash) && same_audio?(row)
+
+      cutoff = begin
+        Time.iso8601(row["phase1_completed_at"].to_s)
+      rescue ArgumentError
+        nil
+      end
+      held = ListeningObservation.where(user_id: @user.id, provider: "navidrome", link_state: "pending_review")
+                                 .where("match_evidence->>'reason' = 'possible_retagged_retry'").includes(:name_variant).order(:id)
+      held.filter_map do |o|
+        earlier = ListeningObservation.find_by(id: o.match_evidence.dig("earlier", "observation_id"))
+        next unless earlier&.scrobble_id && earlier.name_variant_id == variant.id && same_names?(o.name_variant, after)
+        next if cutoff && o.reported_at > cutoff
+
+        status, reason = if !apply then [ :would_confirm_retry, nil ]
+        elsif !ListeningStorage.enabled?("navidrome") then [ :skipped, :navidrome_storage_off ]
+        else
+          Listening::Review.duplicate!(o, earlier.scrobble_id, by: @by, source: "manifest", row_key: row_key(row), batch: row["batch"])
+          [ :confirmed_retry, nil ]
+        end
+        outcome(line, "play", status, reason, o.name_variant, nil, { observation_id: earlier.id, scrobble_id: earlier.scrobble_id }, { observation_id: o.id })
+      end
+    end
+
+    def same_names?(variant, shown)
+      [ variant.artist_name, variant.track_name, variant.album_name.to_s ] == [ shown["artist"], shown["title"], shown["album"].to_s ]
     end
 
     def confidence(row, level)
-      CONFIDENCE.index(row[LEVELS.dig(level, :confidence)].to_s.downcase) || 0
-    end
-
-    # A new entity for the MBID: titled as the row's new tags, under the artist of the new artist MBID
-    # (when one is credited and known) or the variant's own artist.
-    def build_target(row, variant, level, mbid)
-      title = (row["new"].is_a?(Hash) ? row["new"] : {})[LEVELS.dig(level, :title)].presence
-      new_artists = Array(row["artist_mbids"]).filter_map { |m| mbid(m) }
-      artist = (new_artists.one? && Artist.find_by(mbid: new_artists.first)&.resolved) || variant.artist&.resolved
-      title && artist ? { title: title, artist: artist, mbid: mbid } : nil
-    end
-
-    def apply_one(row, variant, level, key, target, build, name, line)
-      Decisions.writing do
-        entry = nil
-        ApplicationRecord.transaction do
-          created = target.nil?
-          target ||= create_target(level, build)
-          entry = CatalogueManifestEntry.create!(
-            user: @user, row_key: key, batch: row["batch"], manifest_name: name, line_number: line, row: row, level: level,
-            name_variant: variant, previous_id: variant.public_send(Matcher::LINK_COLUMNS.fetch(level)),
-            previous_match: variant.public_send(:"#{level}_match"), target_id: target.id, created_target: created,
-            applied_at: now, applied_by: @by
-          )
-          ReviewDecision.record!(entry, :manifest_applied, source: "manifest", by: @by, level: level, name_variant_id: variant.id,
-                                                            from_id: entry.previous_id, to_id: target.id, batch: row["batch"])
-        end
-        Decisions.assign!(variant, level, target, by: @by, clock: now)
-        entry
-      end
-    end
-
-    def create_target(level, build)
-      model = Matcher::MODELS.fetch(level)
-      attributes = { artist: build[:artist], title: build[:title], mbid: build[:mbid] }
-      model.transaction(requires_new: true) { model.create!(attributes) }
-    rescue ActiveRecord::RecordNotUnique
-      model.find_by!(mbid: build[:mbid]).resolved
+      value = LEVELS.dig(level, :confidence).lazy.map { |key| row[key].presence }.find(&:itself)
+      CONFIDENCE.index(value.to_s.downcase) || 0
     end
 
     def revert_one(entry, apply)
@@ -261,7 +387,8 @@ module Catalogue
     def describe(record)
       return nil unless record
 
-      { id: record.id, mbid: record.mbid, title: record.respond_to?(:title) ? record.title : record.name }.compact
+      { id: record.id, mbid: record.mbid, title: record.respond_to?(:title) ? record.title : record.name,
+        new: record.persisted? ? nil : true }.compact
     end
 
     def outcome(line, level, status, reason, variant = nil, plays = nil, from = nil, to = nil, entry = nil)

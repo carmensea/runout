@@ -48,7 +48,7 @@ module Catalogue
 
     # For Matcher: a new variant without a usable artist ID, whose name has no name-only artist yet.
     # The identified artist it joins, or nil. Records the inference the first time it is used.
-    def infer_variant(variant, normalized_name)
+    def infer_variant(variant, normalized_name, record: true)
       same = Artist.where(normalized_name: normalized_name).to_a
       return if same.empty? || same.any? { |a| a.mbid.nil? }
 
@@ -58,7 +58,7 @@ module Catalogue
       return if blocked?(normalized_name, into) || disputed?([ variant ]) || conflicting?([ variant ], into)
       return if dismissed?([ variant.id ], same.map(&:id))
 
-      record_inference!(normalized_name, into, nil, { "variant_id" => variant.id })
+      record_inference!(normalized_name, into, nil, { "variant_id" => variant.id }) if record
       into
     end
 

@@ -25,9 +25,9 @@ module Listening
     # A report held as a possible retry (Listening::Recorder) is the earlier report's play, sent again
     # with new tags: it becomes `duplicate`, attests nothing, and the earlier report counts one more
     # sighting. The play is the earlier one, unchanged.
-    def duplicate!(observation, scrobble_id, by:)
+    def duplicate!(observation, scrobble_id, by:, source: "person", **details)
       earlier_id = observation.match_evidence.dig("earlier", "observation_id")
-      decide(observation, by, earlier_observation_id: earlier_id) do |o|
+      decide(observation, by, source: source, earlier_observation_id: earlier_id, **details) do |o|
         raise Invalid, "not a possible retry" unless possible_retry?(o)
         raise Invalid, "not one of the candidates" unless Array(o.match_evidence["candidates"]).any? { |c| c["scrobble_id"] == scrobble_id }
 
@@ -51,7 +51,7 @@ module Listening
       end
     end
 
-    def decide(observation, by, at: nil, **details)
+    def decide(observation, by, at: nil, source: "person", **details)
       ListeningStorage.writing_for(observation.provider) do
         ApplicationRecord.transaction do
           ApplicationRecord.connection.execute(ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(hashtext(?))", format(Recorder::LOCK, observation.user_id) ]))
@@ -59,7 +59,7 @@ module Listening
           raise Invalid, "already decided" unless o.link_state == "pending_review"
 
           action = yield(o)
-          ReviewDecision.record!(o, action, source: "person", by: by, at: at, **details, scrobble_id: o.scrobble_id)
+          ReviewDecision.record!(o, action, source: source, by: by, at: at, **details, scrobble_id: o.scrobble_id)
           action
         end
       end

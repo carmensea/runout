@@ -39,8 +39,8 @@ class CatalogueManifestTasksTest < ActiveSupport::TestCase
   test "a dry run prints each outcome and a summary, and changes nothing" do
     out, err = run_task("catalogue:manifest", FILE: @path.to_s)
     lines = out.lines.map { |l| JSON.parse(l) }
-    assert_equal [ "would_apply", "already" ], lines.first(2).map { |l| l["status"] }
-    assert_equal({ "summary" => { "would_apply" => 1, "already" => 1 }, "applied" => false }, lines.last)
+    assert_equal %w[already already would_apply], lines.first(3).map { |l| l["status"] }
+    assert_equal({ "summary" => { "would_apply" => 1, "already" => 2 }, "applied" => false }, lines.last)
     assert_includes err, "Dry run"
     assert_equal 0, CatalogueManifestEntry.count
   end

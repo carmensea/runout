@@ -3,7 +3,7 @@
 class CatalogueManifestEntry < ApplicationRecord
   include HistoryStorage
 
-  LEVELS = %w[track album].freeze
+  LEVELS = %w[artist album track].freeze
   STATES = %w[applied reverted].freeze
 
   belongs_to :user

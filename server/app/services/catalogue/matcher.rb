@@ -75,6 +75,22 @@ module Catalogue
       true
     end
 
+    # What a variant with these exact fields would link to, by the same rules, without a variant:
+    # where a retagged file's new plays will go (Catalogue::Manifest). Returns a Result per level.
+    # With `create: false` nothing is written: entities that would be created come back unsaved. An
+    # artist inference is used, never recorded (that happens when the plays themselves arrive).
+    def resolve(fields, create: true)
+      @preview = !create
+      @resolving = true
+      v = NameVariant.new(fields)
+      @disputed = MbidDispute.levels_for(v)
+      artist = resolve_artist(v)
+      { "artist" => artist, "album" => resolve_album(v, artist.record), "track" => resolve_track(v, artist.record) }
+    ensure
+      @preview = false
+      @resolving = false
+    end
+
     # The artist and every artist merged into it, directly or through others.
     def family_ids(artist)
       ids = [ artist.id ]
@@ -102,7 +118,7 @@ module Catalogue
       return Result.unlinked("ambiguous", [ [ "ambiguous", aliased.map(&:id) ] ]) if aliased.size > 1
 
       lock!("artist:#{norm}")
-      if (inferred = ArtistInference.new(clock: @clock).infer_variant(v, norm))
+      if (inferred = ArtistInference.new(clock: @clock).infer_variant(v, norm, record: !@resolving))
         return Result.linked(inferred, "inferred")
       end
 
@@ -142,6 +158,8 @@ module Catalogue
 
     def by_mbid(model, mbid)
       record = model.find_by(mbid: mbid)
+      return Result.linked(yield, "mbid") if record.nil? && @preview
+
       record ||= begin
         model.transaction(requires_new: true) { yield.tap(&:save!) }
       rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
@@ -159,7 +177,7 @@ module Catalogue
 
       return Result.unlinked("ambiguous", [ [ "ambiguous", targets.map(&:id).sort ] ]) if targets.size > 1
 
-      record = targets.first || yield.tap(&:save!)
+      record = targets.first || (@preview ? yield : yield.tap(&:save!))
       status = followed_merge_status(name_only.select(&:merged_into_id))
       reviews = record.mbid.nil? && identified.any? ? [ [ "possible_match", identified.map(&:id).sort ] ] : []
       Result.linked(record, status, reviews)

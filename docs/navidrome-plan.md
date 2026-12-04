@@ -272,9 +272,9 @@ How Runout reads a row:
 - **Paths and Navidrome ids** are context for debugging, never a key.
 - **Scope.** Only variants seen from the `navidrome` source are considered. Last.fm and Spotify variants
   with the same strings come from other tags and are left to the normal review.
-- **Proposal.** Each such variant gets an `assign` to the track of `new_recording_mbid`, when
-  `recording_confidence` is high. Release links follow only with a high `release_confidence`: a confirmed
-  recording doesn't prove the edition.
+- **Effect.** Each such variant's artist, album and track links go where the file's new plays will go
+  (§1.10): by MBID with enough confidence, else following the file's displayed names. Release links need
+  their own `release_confidence`: a confirmed recording doesn't prove the edition.
 - **Replaced audio.** An unchanged `audio_sha256` plus the same old and new `duration_ms` means the file was only
   retagged, so the §1.9 retry rule holds for it. A `file_replaced` row warns that a retry in flight may
   become a second play.
@@ -321,19 +321,44 @@ bin/rails catalogue:manifest_revert BATCH=<batch>          # or ID=<entry id>; d
   artist, title and album (else `old{}`), with `old_recording_mbid`, `old_release_mbid`, and
   `old_artist_mbids` when exactly one artist is credited. Paths and Navidrome ids are kept in the entry,
   never used.
-- **Effect.** The track link goes to the recording of `new_recording_mbid` (created, titled as `new{}`,
-  if Runout doesn't have it yet), and the album link to `release_mbid`. Each needs its confidence
-  (`recording_confidence`, `release_confidence`) at `MIN_CONFIDENCE` or above. The change goes through
-  `Decisions.assign!`, as a person's decision.
-- **Chaining.** Rows for one `file_uid` chain: plays go to the file's latest recording, so a corrected
+- **The rule: a file's earlier plays go where its new plays will go.** The file's new identity (the
+  names Navidrome displays after the retag, `navidrome_display_after`, and its trusted MBIDs) is resolved
+  by the matcher's own rules (`Matcher#resolve`, which in a dry run creates nothing), and the old
+  variant's artist, album and track links are assigned there through `Decisions.assign!`, as a person's
+  decision, artist first. Per level:
+  - **By MBID.** A new recording (`new_recording_mbid`), release (`release_mbid`) or artist MBID, when
+    its confidence reaches `MIN_CONFIDENCE`: `recording_confidence`, `release_confidence`, and
+    `artist_confidence` (else the recording's). An artist MBID counts only when exactly one artist is
+    credited, as in Runout's key. A credit of several artists ("A vs B") has none and follows its names.
+    So a sole artist MBID added (pilot-1 #4, #5) moves the artist link to the identified artist, as the
+    new plays will.
+  - **Following the file, without MBIDs** (pilot-1 #3: artist, title and album retagged, no IDs). Plays
+    join the names the file plays under now. This needs `same_audio`, `navidrome_display_after`, and
+    `display_before_file_count` = 1: if the old names were shared by several files, nothing says which
+    plays were this one's (`old_names_shared_by_files`, `file_count_unknown`).
+  - **An MBID the pipeline removed** (`mbid_removed`) doesn't move plays off the identified entity.
+- **Retries after the retag.** A scrobble Navidrome sent again after the retag, read with the new tags,
+  is held as a possible retry (§1.9). When a row shows it is the same file at the same moment, it is
+  confirmed as the earlier play: its names are the row's `navidrome_display_after`, the earlier
+  report's variant is the row's old one, the audio is unchanged, and the play time isn't after
+  `phase1_completed_at`. The report is kept, marked `duplicate`, audited with source `manifest`. This
+  writes listening records, so it needs Navidrome storage on (`navidrome_storage_off` otherwise).
+  Anything else stays in Plays to check for a person.
+- **Chaining.** Rows for one `file_uid` chain: plays go to the file's latest identity, so a corrected
   MBID never strands them on the wrong one. Not by `audio_sha256`, which several files can share. The
   audio hash is a consistency check: if it changes along a file's rows without `file_replaced`, that
   file's rows are `audio_mismatch` and not applied.
-- **Outcomes.** `would_apply` / `applied`; `already` (applied before, or already linked there:
-  idempotent); `skipped` (`not_in_runout`, `not_in_runout_raw_tags` (no `navidrome_display_before`: use
-  the retag or permanent map), `not_from_navidrome`, `no_new_mbid`, `confidence_below_minimum`,
-  `no_old_names`); `conflict` (`decided_by_a_person`, `shared_with_other_sources`, `conflicting_rows`,
-  `audio_mismatch`, `target_unknown`, `invalid_json`, `not_an_object`).
+- **Outcomes.**
+  - `would_apply` / `applied`, and `would_confirm_retry` / `confirmed_retry` (level `play`).
+  - `already`: applied before, or already linked there; idempotent.
+  - `skipped`: `not_in_runout`; `not_in_runout_raw_tags` (no `navidrome_display_before`: use the retag
+    or permanent map); `not_from_navidrome`; `no_new_mbid` (nothing to follow);
+    `confidence_below_minimum`; `mbid_removed`; `audio_replaced`; `file_count_unknown`; `no_album`;
+    `no_old_names`; `navidrome_storage_off`.
+  - `conflict`: `decided_by_a_person`, `shared_with_other_sources`, `old_names_shared_by_files`,
+    `conflicting_rows`, `audio_mismatch`, `target_ambiguous`, `target_unknown`, `invalid_json`,
+    `not_an_object`.
+
   Conflicts are never forced; the Review tab handles them.
 - **Audit and reversal.** Each change is a `catalogue_manifest_entries` row with the link before, the
   link after and the manifest row as received, plus a `review_decisions` row. `manifest_revert` puts the
