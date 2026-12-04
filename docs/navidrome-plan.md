@@ -344,6 +344,15 @@ bin/rails catalogue:manifest_revert BATCH=<batch>          # or ID=<entry id>; d
   `phase1_completed_at`. The report is kept, marked `duplicate`, audited with source `manifest`. This
   writes listening records, so it needs Navidrome storage on (`navidrome_storage_off` otherwise).
   Anything else stays in Plays to check for a person.
+- **Batches rolled back.** The pipeline never edits the map: to undo a batch it appends one row per
+  file, `{"row_type": "reversal", "file_uid", "batch", "reverses_sha256", "reverted_at",
+  "restored_path"}`, where `reverses_sha256` is the SHA-256 of the original line's exact text. A
+  reversed row is neither applied nor chained (`reversed_in_map`). What Runout applied for it is
+  reverted like `manifest_revert`, audited, and not over a later change (`changed_since`). Plays
+  recorded while the new tags were live keep the links their names matched: they happened under those
+  tags, and plays are never re-keyed by time. A later attempt for the file is a new forward row. A
+  reversal naming no line in the file is `reverses_row_not_in_manifest`; an unknown `row_type` is a
+  conflict.
 - **Chaining.** Rows for one `file_uid` chain: plays go to the file's latest identity, so a corrected
   MBID never strands them on the wrong one. Not by `audio_sha256`, which several files can share. The
   audio hash is a consistency check: if it changes along a file's rows without `file_replaced`, that
@@ -354,10 +363,11 @@ bin/rails catalogue:manifest_revert BATCH=<batch>          # or ID=<entry id>; d
   - `skipped`: `not_in_runout`; `not_in_runout_raw_tags` (no `navidrome_display_before`: use the retag
     or permanent map); `not_from_navidrome`; `no_new_mbid` (nothing to follow);
     `confidence_below_minimum`; `mbid_removed`; `audio_replaced`; `file_count_unknown`; `no_album`;
-    `no_old_names`; `navidrome_storage_off`.
+    `no_old_names`; `navidrome_storage_off`; `reversed_in_map`; `reverses_row_not_in_manifest`.
+  - `would_revert` / `reverted`, for a row the map reversed.
   - `conflict`: `decided_by_a_person`, `shared_with_other_sources`, `old_names_shared_by_files`,
     `conflicting_rows`, `audio_mismatch`, `target_ambiguous`, `target_unknown`, `invalid_json`,
-    `not_an_object`.
+    `not_an_object`, `unknown_row_type`.
 
   Conflicts are never forced; the Review tab handles them.
 - **Audit and reversal.** Each change is a `catalogue_manifest_entries` row with the link before, the

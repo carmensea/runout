@@ -32,6 +32,8 @@ module Catalogue
   # - Exact matching needs `navidrome_display_before` (the retag or permanent map). A proposed map has
   #   only raw `old` tags, which may differ from what Navidrome reported; a miss then says so.
   # - An MBID removed by the pipeline doesn't move plays off the identified entity (`mbid_removed`).
+  # - A row the pipeline later reversed (a `reversal` row naming its line) isn't applied, and what
+  #   was applied for it is reverted.
   class Manifest
     CONFIDENCE = %w[none low medium high].freeze
     # Applied in this order: an artist decision re-matches the variant's album and track under it.
@@ -78,7 +80,7 @@ module Catalogue
     def now = @clock.call
 
     def run(lines, name:, apply:)
-      rows = parse(lines)
+      rows, reversed, reversal_outcomes = split_reversals(parse(lines))
       files, inconsistent = chain(rows)
       signatures = Hash.new { |h, k| h[k] = Set.new }
       prepared = rows.map do |line, row, error|
@@ -98,17 +100,47 @@ module Catalogue
 
         variant_outcomes(line, row, found, state, signatures, name, apply)
       end
-      Report.new(applied: apply, outcomes: outcomes)
+      outcomes += reversed.flat_map { |line, row| reversed_outcomes(line, row, apply) } + reversal_outcomes
+      Report.new(applied: apply, outcomes: outcomes.each_with_index.sort_by { |o, i| [ o.line || 0, i ] }.map(&:first))
+    end
+
+    # The pipeline undoes a batch by appending reversal rows (`row_type` "reversal") naming the
+    # original line by `reverses_sha256`: the SHA-256 of its exact text. A reversed row is neither
+    # applied nor chained, and what Runout applied for it is reverted, if nothing changed it since.
+    # Plays recorded while the new tags were live keep the links their names matched. Returns the
+    # forward rows, the reversed ones, and outcomes for reversals naming no line in this manifest.
+    def split_reversals(parsed)
+      reversals = {}
+      forward = []
+      parsed.each do |line, row, error, sha|
+        if error then forward << [ line, row, error, sha ]
+        elsif row["row_type"] == "reversal" then reversals[row["reverses_sha256"].to_s.downcase] = line
+        elsif row.key?("row_type") then forward << [ line, nil, "unknown_row_type", sha ]
+        else forward << [ line, row, nil, sha ]
+        end
+      end
+      reversed, rows = forward.partition { |_, _, error, sha| error.nil? && reversals.key?(sha) }
+      found = reversed.to_set { |*, sha| sha }
+      orphans = reversals.reject { |sha, _| found.include?(sha) }.map { |_, line| outcome(line, nil, :skipped, :reverses_row_not_in_manifest) }
+      [ rows.map { |line, row, error, _| [ line, row, error ] }, reversed.map { |line, row, *| [ line, row ] }, orphans ]
+    end
+
+    def reversed_outcomes(line, row, apply)
+      entries = CatalogueManifestEntry.where(user: @user, row_key: row_key(row)).order(:id)
+      return [ outcome(line, nil, :skipped, :reversed_in_map) ] if entries.none?
+
+      entries.map { |entry| revert_one(entry, apply) }
     end
 
     def parse(lines)
       lines.each_with_index.filter_map do |text, index|
         next if text.strip.empty?
 
+        sha = Digest::SHA256.hexdigest(text)
         row = JSON.parse(text)
-        row.is_a?(Hash) ? [ index + 1, row, nil ] : [ index + 1, nil, "not_an_object" ]
+        row.is_a?(Hash) ? [ index + 1, row, nil, sha ] : [ index + 1, nil, "not_an_object", sha ]
       rescue JSON::ParserError
-        [ index + 1, nil, "invalid_json" ]
+        [ index + 1, nil, "invalid_json", sha ]
       end
     end
 

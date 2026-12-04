@@ -306,6 +306,41 @@ class Catalogue::ManifestTest < ActiveSupport::TestCase
     assert_equal "pending_review", ListeningObservation.find_by!(link_state: "pending_review").link_state
   end
 
+  # ---- Batches the pipeline rolled back ----
+
+  def reversal(line, **overrides)
+    { "row_type" => "reversal", "file_uid" => "f" * 32, "batch" => "2026-12-02-a", "reverses_sha256" => Digest::SHA256.hexdigest(line),
+      "reverted_at" => "2026-12-04T21:30:00Z", "restored_path" => "/music/a.flac" }.merge(overrides).to_json
+  end
+
+  test "a reversal row undoes what was applied for the row it names, once, and the row isn't applied again" do
+    forward = row.to_json
+    catalogue_decisions { manifest.apply!([ forward ]) }
+    assert_equal STUDIO, @variant.reload.track.mbid
+    before = play_rows
+
+    map = [ forward, reversal(forward) ]
+    assert_equal [ [ "track", :would_revert, nil ] ], statuses(manifest.plan(map))
+    assert_equal [ [ "track", :reverted, nil ] ], statuses(catalogue_decisions { manifest.apply!(map) })
+    assert_equal [ @name_only_track.id, "name" ], [ @variant.reload.track_id, @variant.track_match ]
+    assert_equal [ [ "track", :already, nil ] ], statuses(catalogue_decisions { manifest.apply!(map) })
+    assert_equal before, play_rows
+  end
+
+  test "a reversed row is neither applied nor chained; a later attempt for the file applies" do
+    first = row("new_recording_mbid" => WRONG, "navidrome_display_after" => SHOWN.merge("musicBrainzId" => WRONG)).to_json
+    retry_row = row("batch" => "2026-12-05-b").to_json
+    report = catalogue_decisions { manifest.apply!([ first, reversal(first), retry_row ]) }
+    assert_equal [ [ nil, :skipped, :reversed_in_map ], [ "artist", :already, nil ], [ "album", :already, nil ], [ "track", :applied, nil ] ], statuses(report)
+    assert_equal STUDIO, @variant.reload.track.mbid
+    assert_nil Track.find_by(mbid: WRONG)
+  end
+
+  test "a reversal naming no line here, or a row type Runout doesn't know, is reported" do
+    report = manifest.plan([ reversal("{}"), row("row_type" => "something_new").to_json ])
+    assert_equal [ [ nil, :skipped, :reverses_row_not_in_manifest ], [ nil, :conflict, "unknown_row_type" ] ], statuses(report)
+  end
+
   test "the manifest is only read: the file is never written" do
     path = Rails.root.join("tmp/manifest-test-#{SecureRandom.hex(4)}.jsonl")
     File.write(path, lines(row).join("\n"))
