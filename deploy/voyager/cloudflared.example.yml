@@ -20,7 +20,8 @@ ingress:
   # Navidrome's ListenBrainz-compatible API is internal (runout-net). Never public, whatever the token.
   # (The app also answers 404 to it under any browser origin's host: ListenbrainzApiController.)
   - hostname: runout.idlewinny.com
-    path: ^/api/listenbrainz(/|$)
+    # Any spelling Rails would route there: repeated slashes are squeezed by its router.
+    path: ^/+api/+listenbrainz
     service: http_status:404
   # Runout, and only Runout. The Host header stays runout.idlewinny.com, which the app's host
   # authorization accepts (APP_ORIGIN).

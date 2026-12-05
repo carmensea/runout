@@ -43,7 +43,12 @@ SWITCHES=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED METADATA_ENRI
 
 # --- stopping and restoring (before C7 only) ---
 
-app_running() { rc ps --status running --services 2> /dev/null | grep -qx app; }
+# Every ListenBrainz path prefix, spelled as clients and Rails might (Rails squeezes repeated slashes).
+LB_PROBES=(
+  "GET /api/listenbrainz" "GET /api/listenbrainz/" "GET /api/listenbrainz/1" "GET /api/listenbrainz/1/validate-token"
+  "POST /api/listenbrainz/1/submit-listens" "GET /api/listenbrainz/1/submit-listens" "POST //api//listenbrainz/1/submit-listens"
+  "POST /api/listenbrainz/1/submit-listens/" "GET /api/listenbrainz/1/user/x/listens"
+)
 
 # Each step checked on its own; returns 1 at the first that fails, saying which. Never says "restored"
 # unless Railway's variables were read back with the recorded values.
@@ -55,10 +60,12 @@ restore_pre_c7() {
   if [ -f "$PROD/spotify.env" ]; then
     mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending" || { echo "RESTORE STOPPED: could not move spotify.env back"; return 1; }
   fi
-  if app_running; then
-    rc stop app > /dev/null 2>&1 || { echo "RESTORE STOPPED: could not stop Voyager's app"; return 1; }
-  fi
-  if app_running; then echo "RESTORE STOPPED: Voyager's app is still running"; return 1; fi
+  case "$(app_state)" in
+    stopped) ;;
+    running) rc stop app > /dev/null 2>&1 || { echo "RESTORE STOPPED: could not stop Voyager's app"; return 1; } ;;
+    *) echo "RESTORE STOPPED: can't ask Compose whether Voyager's app runs"; return 1 ;;
+  esac
+  [ "$(app_state)" = "stopped" ] || { echo "RESTORE STOPPED: Voyager's app is not confirmed stopped"; return 1; }
 
   if [ -n "$(state_get started_C4)" ]; then
     recorded=$(voyager_recorded_since "$frozen") || { echo "RESTORE STOPPED: can't read Voyager's database to confirm it recorded nothing"; return 1; }
@@ -160,22 +167,36 @@ cmd_a0() {
   [ "$(sed -n 's/^result=//p' "$MIGRATION/rehearsal.result" 2> /dev/null)" = "PASS" ] ||
     fail "A0 comes after the rehearsal (§4) has proven the migrations on a restored real copy"
   local branch since answer
+  local stamp age
   read -r -p "The backup branch taken just before Railway was updated, checked with fetch-backup.sh check: " branch
-  [[ "$branch" =~ ^backup/[0-9]{8}T[0-9]{6}Z$ ]] || fail "A0 needs the pre-update backup's branch name"
+  [[ "$branch" =~ ^backup/([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]] || fail "A0 needs the pre-update backup's branch name"
+  stamp="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}T${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}Z"
+  age=$(( $(date -u +%s) - $(date -u -d "$stamp" +%s) )) || fail "A0 can't read the branch's time"
+  { [ "$age" -ge 0 ] && [ "$age" -le $((6 * 3600)) ]; } ||
+    fail "A0 the backup $branch is not from the last 6 hours: take one immediately before updating Railway"
   state_set a0_backup "$branch"
   railway_on_sha
   migrations_all_up railway ssh --service runout -- bin/rails db:migrate:status || fail "A0 Railway's migration status is unreadable or a migration is down"
   [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/up")" = "200" ] || fail "A0 https://$PUBLIC_HOST/up is not 200"
   since=$(state_get a0_started)
   [ -n "$since" ] || { since=$(now_utc); state_set a0_started "$since"; }
-  if [ "$(railway_var runout SPOTIFY_INGESTION_ENABLED)" = "true" ]; then
+  local spotify polling
+  spotify=$(railway_var runout SPOTIFY_INGESTION_ENABLED)
+  if [ "$spotify" = "true" ]; then
     wait_for 900 30 "an ok Railway poll per active Spotify source" railway_all_polled_ok "$since" ||
       fail "A0 not every active Spotify source on Railway polled ok within 15 minutes of the update"
+    polling="every active Spotify source polled ok"
+  else
+    polling="Railway's SPOTIFY_INGESTION_ENABLED is '${spotify:-unset}': no poll checked"
   fi
-  read -r -p "Type 'disconnected' once Railway's auto-deploy from main is disconnected (recommended now, §10.2): " answer
+  # The Railway CLI has no reviewed way to read a service's source connection, so this is the owner's
+  # confirmation; freeze then checks Railway still runs exactly $SHA.
+  echo "  Disconnect the auto-deploy now: Railway dashboard, service runout, Settings, Source: disconnect the"
+  echo "  GitHub repository (the section then offers to connect one). Pushes to main then deploy nothing."
+  read -r -p "  Type 'disconnected' once done: " answer
   [ "$answer" = "disconnected" ] || fail "A0 waits for the auto-deploy to be disconnected, so nothing else reaches the fallback"
   mark_done A0
-  pass "A0 Railway runs $SHA with every migration up and every account polling; backup $branch; auto-deploy disconnected"
+  pass "A0 Railway runs $SHA, migrations up; $polling; backup $branch; auto-deploy disconnected (your confirmation)"
 }
 
 # --- freeze: C0, C1 ---
@@ -355,8 +376,9 @@ c9() {
   out=$("$PROD/run-backup.sh" 2>&1 | tail -n 3) || { echo "$out" | sed 's/^/    /'; fail "C9 the first Voyager backup failed"; }
   echo "$out" | sed 's/^/    /'
   grep -q "backup: OK" <<< "$out" || fail "C9 the backup did not report OK"
-  branch=$(grep -o 'backup/[0-9TZ]*' <<< "$out" | head -n 1 || true)
-  state_set c9_branch "${branch:-unknown}"
+  branch=$(grep -oE 'backup/[0-9]{8}T[0-9]{6}Z' <<< "$out" | head -n 1 || true)
+  [ -n "$branch" ] || fail "C9 the backup's branch can't be read from its output, so step P couldn't check it was verified"
+  state_set c9_branch "$branch"
   sudo cp "$PROD/src/deploy/voyager/runout-backup.service" "$PROD/src/deploy/voyager/runout-backup.timer" /etc/systemd/system/ || fail "C9 could not install the timer"
   { sudo systemctl daemon-reload && sudo systemctl enable --now runout-backup.timer > /dev/null; } || fail "C9 could not enable the timer"
   systemctl is-enabled runout-backup.timer > /dev/null || fail "C9 the backup timer is not enabled"
@@ -396,15 +418,20 @@ cmd_public() {
   forward_only
   done_step C9 || fail "P comes after C9 (Voyager's backups)"
   done_step P && { log "P already done at $(state_get done_P)"; return; }
-  local branch answer private
+  local branch answer private tag f path method code probe args=()
+  [ -n "$(state_get c9_branch)" ] || fail "P C9 recorded no backup branch"
   read -r -p "The Voyager backup branch fetch-backup.sh check reported as PASS (C9 pushed $(state_get c9_branch)): " branch
   [ "$branch" = "$(state_get c9_branch)" ] || fail "P needs C9's backup ($(state_get c9_branch)) verified on your machine first"
   { [ -f "$PROD/public-tunnel.yml" ] && [ -f "$PROD/cloudflared.yml" ] && [ -f "$PROD/secrets/cloudflared.json" ]; } ||
     fail "P needs public-tunnel.yml, cloudflared.yml and secrets/cloudflared.json in $PROD (§2.5)"
+  for f in public-tunnel.yml cloudflared.yml secrets/cloudflared.json; do
+    [ "$(stat -c '%U %a' "$PROD/$f")" = "$(id -un) 600" ] || fail "P $PROD/$f must be $(id -un)'s, mode 600"
+  done
   rc config --quiet || fail "P compose configuration invalid"
   rc run --rm --no-deps tunnel tunnel --config /etc/cloudflared/config.yml ingress validate > /dev/null 2>&1 || fail "P cloudflared rejects the ingress rules"
-  ingress_rule "https://$PUBLIC_HOST/api/listenbrainz/1/submit-listens" | grep -q "http_status:404" || fail "P the tunnel would forward the ListenBrainz API"
-  ingress_rule "https://$PUBLIC_HOST/api/listenbrainz/1/validate-token" | grep -q "http_status:404" || fail "P the tunnel would forward the ListenBrainz API"
+  for probe in "${LB_PROBES[@]}"; do
+    ingress_rule "https://$PUBLIC_HOST${probe#* }" | grep -q "http_status:404" || fail "P the tunnel would forward ${probe#* }"
+  done
   ingress_rule "https://other.invalid/" | grep -q "http_status:404" || fail "P the tunnel would forward another hostname"
   ingress_rule "https://$PUBLIC_HOST/overview" | grep -q "runout-public:3000" || fail "P the tunnel would not forward the app"
   pass "P ingress: the app only, ListenBrainz API and other hostnames 404"
@@ -419,19 +446,38 @@ cmd_public() {
     sed -i "s|^RUNOUT_PASSKEYS_ENABLED=.*|RUNOUT_PASSKEYS_ENABLED=$(state_get railway_RUNOUT_PASSKEYS_ENABLED)|" "$PROD/runout.env"
     sed -i "s|^SPOTIFY_REDIRECT_URI=.*|SPOTIFY_REDIRECT_URI=https://$PUBLIC_HOST/api/auth/spotify/callback|" "$PROD/spotify.env"
   fi
-  rc up -d app tunnel || fail "P could not start the app and the tunnel"
+  # A fresh tag per run that only Voyager's app sends back (X-Runout-Instance): proof an answer came from
+  # Voyager, not Railway. Not a secret.
+  tag=$(openssl rand -hex 16)
+  sed -i '/^RUNOUT_INSTANCE_TAG=/d' "$PROD/runout.env"
+  echo "RUNOUT_INSTANCE_TAG=$tag" >> "$PROD/runout.env"
+  rc up -d --force-recreate app || fail "P could not restart the app"
+  rc up -d tunnel || fail "P could not start the tunnel"
   wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3000/up || fail "P the app did not come back"
+  curl -sS -o /dev/null -D - http://127.0.0.1:3000/up | grep -qi "^x-runout-instance: $tag" || fail "P the app doesn't send this run's tag"
   state_set started_P "$(now_utc)"
+  # Recorded before asking: from here a rollback always checks the domain is back on Railway.
+  state_set dns_switch_pending "$(now_utc)"
   echo "  Tunnel up. Now, in Cloudflare DNS: the record runout → the tunnel (CNAME <tunnel UUID>.cfargotunnel.com, proxied)."
   read -r -p "  Type 'switched' once you have saved the record: " answer
   [ "$answer" = "switched" ] || fail "P the DNS record was not switched; the tunnel runs but nothing points at it ($0 public to continue)"
   state_set dns_switched "$(now_utc)"
-  wait_for 1800 30 "the domain to reach Voyager" sh -c "curl -sS -o /dev/null -D - https://$PUBLIC_HOST/up | grep -qi '^cf-ray:'" ||
-    fail "P $PUBLIC_HOST is not served through the tunnel after 30 minutes"
+  wait_for 1800 30 "the domain to reach Voyager" sh -c "curl -sS -o /dev/null -D - https://$PUBLIC_HOST/up | grep -qi '^x-runout-instance: $tag'" ||
+    fail "P $PUBLIC_HOST is not answered by Voyager's app (this run's tag) after 30 minutes"
   [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/up")" = "200" ] || fail "P /up does not answer 200 publicly"
-  [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/api/listenbrainz/1/validate-token")" = "404" ] || fail "P the ListenBrainz API answers publicly"
-  [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{}' "https://$PUBLIC_HOST/api/listenbrainz/1/submit-listens")" = "404" ] || fail "P the ListenBrainz API answers publicly"
-  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: other.invalid" "https://$PUBLIC_HOST/")" != "200" ] || fail "P another hostname is served"
+  for probe in "${LB_PROBES[@]}"; do
+    method=${probe%% *} path=${probe#* }
+    args=(-s -o /dev/null -w '%{http_code}' --path-as-is -X "$method")
+    if [ "$method" = POST ]; then args+=(-H 'Content-Type: application/json' --data '{}'); fi
+    code=$(curl "${args[@]}" "https://$PUBLIC_HOST$path")
+    [ "$code" = "404" ] || fail "P $method $path answers $code publicly, not 404"
+  done
+  # Another hostname: cloudflared's catch-all 404 was proven above (ingress rule). Here: it never reaches
+  # Voyager's app through Cloudflare (no tag, not 200), and the app itself refuses it.
+  local headers
+  headers=$(curl -s -o /dev/null -D - -H "Host: other.invalid" "https://$PUBLIC_HOST/" || true)
+  if grep -qi "^x-runout-instance:" <<< "$headers" || grep -q '^HTTP/[0-9.]* 200' <<< "$headers"; then fail "P another hostname reaches Voyager"; fi
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: other.invalid" http://127.0.0.1:3000/)" = "403" ] || fail "P the app doesn't refuse another hostname"
   # Railway after the dump: anything written there since C5 is listed (counts only), never lost silently.
   if railway ssh --service Postgres -- sh -c 'psql -X -A -t -q -d runout' < "$PROD/archive_fingerprint.sql" > "$MIGRATION/railway-after.fp" 2> /dev/null &&
      [ -s "$MIGRATION/railway-after.fp" ] && ! cmp -s "$MIGRATION/railway.fp" "$MIGRATION/railway-after.fp"; then

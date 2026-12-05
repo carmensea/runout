@@ -50,7 +50,9 @@ module Listening
         verification = verify(records)
         digest = self.class.digest(@conflicts)
         conflict_keys = @conflicts.map(&:key)
-        accepted = @conflicts.any? && accept_conflicts.to_s == digest && verification.problems.all? { conflict_keys.include?(_1.key) }
+        # Accepted: exactly the dry run's list, and everything else verifies, aggregate included, with the
+        # conflicting records left out on both sides.
+        accepted = @conflicts.any? && accept_conflicts.to_s == digest && verify(records, excluded: conflict_keys).ok
         committed = !dry_run && ((verification.ok && @conflicts.empty?) || accepted)
         report = Report.new(tally: @tally.sort.to_h, conflicts: @conflicts, conflict_digest: (digest if @conflicts.any?),
                             uncarried: records.fetch("header").first["uncarried"], verification: verification, committed: committed, accepted: accepted)
@@ -186,8 +188,15 @@ module Listening
     end
 
     def play_key(row) = row.values_at("user_id", "source", "played_at", "seq", "variant_hash")
-    def play_label(row) = "play #{row["source"]} #{row["played_at"]} seq #{row["seq"]}"
-    def observation_label(row) = "observation #{row["provider"]} #{row["source_event_id"]}"
+    # Every record's identity in conflicts and problems: its user (UUID in the file) or source account, so
+    # one user's accepted conflict can never stand for another's record.
+    def play_label(row) = "play user #{row["user_id"]} #{row["source"]} #{row["played_at"]} seq #{row["seq"]}"
+    def source_label(key) = "#{key["provider"]}:#{key["account"]}"
+    def observation_label(row) = "observation user #{row["user_id"]} #{source_label(row)} #{row["source_event_id"]}"
+    def decision_label(row) = "decision #{source_label(row["subject"])} #{row["subject"]["source_event_id"]} #{row["action"]} #{row["created_at"]}"
+    def poll_label(record) = "poll #{source_label(record["source"])} #{record["row"]["started_at"]}"
+    def gap_label(record) = "gap #{source_label(record["source"])} #{record["row"]["gap_from"]} #{record["row"]["gap_to"]}"
+    def submission_label(record) = "submission #{source_label(record["source"])} #{record["row"]["received_at"]}"
 
     def same_play?(scrobble, row, seq: true)
       scrobble.user_id == @users[row["user_id"]] && scrobble.source == row["source"] && DeltaFingerprint.time(scrobble.played_at) == row["played_at"] &&
@@ -222,7 +231,8 @@ module Listening
       existing = locate_play(row, records)
       if existing
         @plays[play_key(row)] = existing
-        conflict(label, "stored here at seq #{existing.seq}") if existing.seq != row["seq"]
+        return conflict(label, "stored here at seq #{existing.seq}; left as it is") if existing.seq != row["seq"]
+
         theirs = row["removed_at"]
         ours = DeltaFingerprint.time(existing.removed_at)
         if ours == theirs then @tally[:plays_present] += 1
@@ -234,15 +244,12 @@ module Listening
         return
       end
 
+      at = Time.iso8601(row["played_at"])
+      # Never stored at another slot: the play stays out, listed, and its reports with it.
+      return conflict(label, "slot taken here by another play; not carried") if Scrobble.exists?(user_id: user(row["user_id"]), played_at: at, seq: row["seq"])
+
       ListeningStorage.writing_for(row["source"]) do
-        at = Time.iso8601(row["played_at"])
-        slots = Scrobble.where(user_id: user(row["user_id"]), played_at: at)
-        seq = row["seq"]
-        if slots.exists?(seq: seq)
-          seq = slots.maximum(:seq) + 1
-          conflict(label, "slot taken here by another play; stored at seq #{seq}")
-        end
-        @plays[play_key(row)] = Scrobble.create!(user_id: user(row["user_id"]), played_at: at, seq: seq, name_variant: variant_for(row["variant"]),
+        @plays[play_key(row)] = Scrobble.create!(user_id: user(row["user_id"]), played_at: at, seq: row["seq"], name_variant: variant_for(row["variant"]),
                                                  source: row["source"], removed_at: row["removed_at"], created_at: row["created_at"])
       end
       @tally[:plays_created] += 1
@@ -333,7 +340,7 @@ module Listening
 
     def merge_decision(row)
       observation = target_observation(row["subject"])
-      return conflict("decision on #{row["subject"]["source_event_id"]}", "its report isn't here") unless observation
+      return conflict(decision_label(row), "its report isn't here") unless observation
       return @tally[:decisions_present] += 1 if target_decision(row, observation)
 
       by = row["decided_by_id"] && @users.fetch(row["decided_by_id"], row["decided_by_id"])
@@ -367,7 +374,7 @@ module Listening
         elsif untouched_here?(gap)
           gap.update!(resolved_at: row["resolved_at"], resolution: row["resolution"])
           @tally[:gaps_resolution_carried] += 1
-        else conflict("gap #{row["gap_from"]}", "resolved differently here")
+        else conflict(gap_label(record), "resolved differently here")
         end
         return
       end
@@ -386,13 +393,13 @@ module Listening
       source = source(record["source"])
       ListeningStorage.writing_for(source.provider) do
         if (submission = target_submission(record))
-          same = submission.state == row["state"] && DeltaFingerprint.canonical(submission.recorded) == DeltaFingerprint.canonical(row["recorded"]) &&
-                 submission.listens_count == row["listens_count"]
+          # Every state field, retry state included: a submission still pending there may have been retried.
+          same = SUBMISSION_STATE.all? { |field| DeltaFingerprint.canonical(comparable(submission.public_send(field))) == DeltaFingerprint.canonical(row[field]) }
           if same then @tally[:submissions_present] += 1
           elsif untouched_here?(submission)
             submission.update!(row.slice(*SUBMISSION_STATE))
             @tally[:submissions_state_carried] += 1
-          else conflict("submission #{row["received_at"]}", "#{row["state"]} there, #{submission.state} here, and changed here too")
+          else conflict(submission_label(record), "#{row["state"]} there, #{submission.state} here, and changed here too")
           end
         else
           source.submissions.create!(row.merge("user_id" => source.user_id))
@@ -400,6 +407,9 @@ module Listening
         end
       end
     end
+
+    # A stored value as the file holds it (times as UTC ISO 8601 with microseconds).
+    def comparable(value) = value.respond_to?(:utc) ? DeltaFingerprint.time(value) : value
 
     def merge_source_state(row)
       source = source(row)
@@ -412,18 +422,22 @@ module Listening
 
     # --- verification ---
 
-    # Every record of the file found here, and its fingerprint line equal to the file's digest.
-    def verify(records)
-      users = DeltaFingerprint.user_keys(@users.values)
-      lines = DeltaFingerprint::Lines.new(users)
-      # The file names users by their UUID there; the lines name them by identity, the same on both sides.
+    # Every record of the file found here, and its fingerprint line equal to the file's digest; then the
+    # counts by type and the aggregate, recomputed from both sides. `excluded`: record identities left out
+    # on both sides (accepted conflicts), so they can never stand for anything else.
+    def verify(records, excluded: [])
+      lines = DeltaFingerprint::Lines.new(DeltaFingerprint.user_keys(@users.values))
       problems = []
-      digests = Hash.new { |h, k| h[k] = [] }
+      theirs = Hash.new { |h, k| h[k] = [] }
+      ours = Hash.new { |h, k| h[k] = [] }
       check = lambda do |type, row, label, found, line|
-        return problems << Problem.new(key: label, reason: "not here") unless found
+        next if excluded.include?(label)
+
+        theirs[type] << row["fp"]
+        next problems << Problem.new(key: label, reason: "not here") unless found
 
         digest = DeltaFingerprint.digest(line.call(found))
-        digests[type] << digest
+        ours[type] << digest
         problems << Problem.new(key: label, reason: "differs here") unless digest == row["fp"]
       end
 
@@ -439,16 +453,23 @@ module Listening
       end
       records.fetch("decision", []).each do |row|
         observation = target_observation(row["subject"])
-        check.("decision", row, "decision on #{row["subject"]["source_event_id"]}", target_decision(row, observation), ->(d) { lines.decision(observation, d) })
+        check.("decision", row, decision_label(row), target_decision(row, observation), ->(d) { lines.decision(observation, d) })
       end
-      records.fetch("poll", []).each { |r| check.("poll", r, "poll #{r["row"]["started_at"]}", target_poll(r), ->(p) { lines.poll(p) }) }
-      records.fetch("gap", []).each { |r| check.("gap", r, "gap #{r["row"]["gap_from"]}", target_gap(r), ->(g) { lines.gap(g) }) }
-      records.fetch("submission", []).each { |r| check.("submission", r, "submission #{r["row"]["received_at"]}", target_submission(r), ->(s) { lines.submission(s) }) }
+      records.fetch("poll", []).each { |r| check.("poll", r, poll_label(r), target_poll(r), ->(p) { lines.poll(p) }) }
+      records.fetch("gap", []).each { |r| check.("gap", r, gap_label(r), target_gap(r), ->(g) { lines.gap(g) }) }
+      records.fetch("submission", []).each { |r| check.("submission", r, submission_label(r), target_submission(r), ->(s) { lines.submission(s) }) }
 
-      expected = records.fetch("end").first
-      found = DeltaFingerprint.aggregate(%w[play observation decision poll gap submission].index_with { digests[_1] })
-      Verification.new(ok: problems.empty? && found[:sha256] == expected["fingerprint"] && found[:counts] == expected["counts"],
-                       expected: { counts: expected["counts"], fingerprint: expected["fingerprint"] },
+      types = %w[play observation decision poll gap submission]
+      trailer = records.fetch("end").first
+      # The file's own records must add up to its trailer, or it isn't the file that was exported.
+      if excluded.empty? && DeltaFingerprint.aggregate(types.index_with { theirs[_1] })[:sha256] != trailer["fingerprint"]
+        raise Refused, "the file's records don't match its fingerprint"
+      end
+
+      expected = DeltaFingerprint.aggregate(types.index_with { theirs[_1] })
+      found = DeltaFingerprint.aggregate(types.index_with { ours[_1] })
+      Verification.new(ok: problems.empty? && found == expected,
+                       expected: { counts: expected[:counts], fingerprint: expected[:sha256] },
                        found: { counts: found[:counts], fingerprint: found[:sha256] }, problems: problems)
     end
   end

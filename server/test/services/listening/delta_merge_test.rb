@@ -225,6 +225,38 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
     assert_equal({ plays_created: 1, plays_present: 1 }, report.tally.slice(:plays_created, :plays_present))
   end
 
+  test "a submission still pending but retried there carries its retry state, to the microsecond" do
+    travel_to AFTER
+    retry_at = AFTER + Rational(123_456, 1_000_000)
+    @pending.update!(attempts: 2, last_error: "timeout", next_attempt_at: retry_at)
+    export!
+    @pending.update_columns(attempts: 0, last_error: nil, next_attempt_at: nil, updated_at: BEFORE)
+
+    report = merge!
+
+    assert report.committed, report.verification.problems.map(&:to_s).inspect
+    assert_equal 1, report.tally[:submissions_state_carried]
+    assert_equal [ "pending", 2, "timeout", retry_at ], @pending.reload.then { [ _1.state, _1.attempts, _1.last_error, _1.next_attempt_at ] }
+  end
+
+  test "a play whose slot is taken here by another play is not stored elsewhere: a conflict, which only its own digest accepts" do
+    travel_to AFTER
+    at = CUTOVER + 20.minutes
+    voyager = scrobble(@bob, at: at, seq: 0, variant: variant(track: "Voyager's", artist: "Band", album: "LP"))
+    export!
+    voyager.delete
+    scrobble(@bob, at: at, seq: 0, variant: variant(track: "Railway's", artist: "Band", album: "LP"))
+
+    dry = merge!(dry_run: true)
+    assert_match(/play user #{@bob.id} lastfm .* seq 0: slot taken/, dry.conflicts.sole.to_s)
+
+    report = assert_no_difference("Scrobble.count") { merge!(accept_conflicts: dry.conflict_digest) }
+    assert report.committed
+    assert_equal 0, report.verification.found[:counts]["play"] # left out on both sides, not counted as found
+    ok, = verify!(accept_conflicts: dry.conflict_digest)
+    assert ok
+  end
+
   test "Railway's own poller got there first: its plays count as present, nothing doubles" do
     voyager_after_cutover!
     export!

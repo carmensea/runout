@@ -81,14 +81,14 @@ module Listening
                   decided_by_id: d.decided_by_id, details: d.details, created_at: DeltaFingerprint.time(d.created_at), fp: sign.("decision", fp.decision(subject, d)))
       end
       poll_list.each do |p|
-        emit.call(type: "poll", source: DeltaFingerprint.source_key(p.listening_source), row: p.attributes.except("id", "listening_source_id"), fp: sign.("poll", fp.poll(p)))
+        emit.call(type: "poll", source: DeltaFingerprint.source_key(p.listening_source), row: row(p, "id", "listening_source_id"), fp: sign.("poll", fp.poll(p)))
       end
       gap_list.each do |g|
         emit.call(type: "gap", source: DeltaFingerprint.source_key(g.listening_source), poll_started_at: DeltaFingerprint.time(g.listening_poll&.started_at),
-                  row: g.attributes.except("id", "listening_source_id", "listening_poll_id"), fp: sign.("gap", fp.gap(g)))
+                  row: row(g, "id", "listening_source_id", "listening_poll_id"), fp: sign.("gap", fp.gap(g)))
       end
       submission_list.each do |s|
-        emit.call(type: "submission", source: DeltaFingerprint.source_key(s.listening_source), row: s.attributes.except("id", "listening_source_id"),
+        emit.call(type: "submission", source: DeltaFingerprint.source_key(s.listening_source), row: row(s, "id", "listening_source_id"),
                   fp: sign.("submission", fp.submission(s)))
       end
 
@@ -128,7 +128,12 @@ module Listening
         high_water_at: DeltaFingerprint.time(s.high_water_at), last_new_play_at: DeltaFingerprint.time(s.last_new_play_at) }
     end
 
-    def variant(v) = NameVariant::IDENTITY_FIELDS.index_with { |field| v.public_send(field) }
+    # A row's columns, times at full precision (JSON's default keeps milliseconds only).
+    def row(record, *except)
+      record.attributes.except(*except).transform_values { |v| v.respond_to?(:utc) ? DeltaFingerprint.time(v) : v }
+    end
+
+    def variant(v) =NameVariant::IDENTITY_FIELDS.index_with { |field| v.public_send(field) }
 
     def observation(o)
       { type: "observation", **DeltaFingerprint.observation_key(o), user_id: o.user_id, reported_at_raw: o.reported_at_raw,

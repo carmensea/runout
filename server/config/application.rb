@@ -40,6 +40,22 @@ module Runout
     def self.host_check_exempt?(request) = HOST_CHECK_EXEMPT_PATHS.include?(request.path)
   end
 
+  # Names the instance that answered, for the cutover's public check (docs/voyager-migration.md §2.5,
+  # step P): with RUNOUT_INSTANCE_TAG set (a random value per check, not a secret), every response,
+  # refusals included, carries it as X-Runout-Instance. Unset, the default and Railway's, nothing is added.
+  class InstanceTag
+    def initialize(app, tag = ENV["RUNOUT_INSTANCE_TAG"])
+      @app = app
+      @tag = tag.to_s.strip.then { _1.empty? ? nil : _1 }
+    end
+
+    def call(env)
+      status, headers, body = @app.call(env)
+      headers["x-runout-instance"] = @tag if @tag
+      [ status, headers, body ]
+    end
+  end
+
   class Application < Rails::Application
     # Initialize configuration defaults for originally generated Rails version.
     config.load_defaults 8.1
@@ -64,6 +80,7 @@ module Runout
 
     # Session and sign-in state live in cookies; API-only apps omit this middleware by default.
     config.middleware.use ActionDispatch::Cookies
+    config.middleware.insert_before 0, InstanceTag
 
     # See Runout::Origins above. Cookies are per host, so each origin has its own session.
     config.x.app_origins = Origins.list

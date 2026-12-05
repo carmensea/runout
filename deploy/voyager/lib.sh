@@ -80,6 +80,14 @@ railway_runner() { railway ssh --service runout -- bin/rails runner "$1" 2> /dev
 # Production's Rails runner on Voyager, last line only.
 voyager_runner() { rc exec -T app bin/rails runner "$1" 2> /dev/null | sed '/^\s*$/d' | tail -n 1; }
 
+# Voyager's app container: prints running, stopped, or unknown when Compose can't be asked. Callers
+# treat unknown as a stop: never as stopped.
+app_state() {
+  local out
+  if ! out=$(rc ps --status running --services 2> /dev/null); then echo unknown; return 0; fi
+  if grep -qx app <<< "$out"; then echo running; else echo stopped; fi
+}
+
 # One migration script at a time: an exclusive lock beside the state file, held until the script ends.
 lock_state() {
   exec 9>> "$STATE.lock"

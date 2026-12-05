@@ -82,15 +82,18 @@ railway_all_polled_ok() {
 r1() {
   log "R1: Voyager never polled. Stopping its app, then restoring Railway's switches."
   if [ -f "$PROD/spotify.env" ]; then mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending" || fail "could not move spotify.env back"; fi
-  rc stop app > /dev/null 2>&1 || fail "could not stop Voyager's app"
-  if rc ps --status running --services 2> /dev/null | grep -qx app; then fail "Voyager's app is still running"; fi
+  case "$(app_state)" in
+    stopped) ;;
+    running) rc stop app > /dev/null 2>&1 || fail "could not stop Voyager's app" ;;
+    *) fail "can't ask Compose whether Voyager's app runs; check it by hand (docker compose ps) and run again" ;;
+  esac
+  [ "$(app_state)" = "stopped" ] || fail "Voyager's app is not confirmed stopped"
   if [ -n "$(state_get started_C4)" ]; then
     local recorded
     recorded=$(voyager_recorded_since "$(state_get frozen_at)") || fail "can't read Voyager's database to confirm it recorded nothing"
     [ "$recorded" = "0" ] || fail "Voyager recorded $recorded polls or submissions without reaching C7: carry them first (§7)"
   fi
   railway_switches_on
-  state_set rolled_back "$(now_utc) R1"
 }
 
 stop_voyager_writers() {
@@ -192,22 +195,41 @@ merge_into_railway() {
 
 # Whenever the owner confirmed switching DNS to the tunnel (step P), even if a later P check failed.
 dns_back() {
-  { [ -n "$(state_get dns_switched)" ] || done_step P; } || return 0
+  { [ -n "$(state_get dns_switch_pending)" ] || [ -n "$(state_get dns_switched)" ] || done_step P; } || return 0
   done_step R_dns && return
   cat << EOF
-  The domain points at Voyager's tunnel. Switch it back now: in Cloudflare DNS, the record runout → the Railway
+  Step P asked you to point the domain at Voyager's tunnel. If you did, switch it back now: in Cloudflare DNS, the record runout → the Railway
   target recorded in §2.1 (CNAME, DNS only), replacing the tunnel's. Waiting until Railway answers (up to 60 minutes).
 EOF
-  wait_for 3600 30 "the domain to reach Railway" sh -c "h=\$(curl -sS -o /dev/null -D - https://$PUBLIC_HOST/up); echo \"\$h\" | grep -qi '^HTTP/[0-9.]* 200' && ! echo \"\$h\" | grep -qi '^cf-ray:'" ||
+  wait_for 3600 30 "the domain to reach Railway" sh -c "h=\$(curl -sS -o /dev/null -D - https://$PUBLIC_HOST/up); echo \"\$h\" | grep -qi '^HTTP/[0-9.]* 200' && ! echo \"\$h\" | grep -qiE '^(cf-ray|x-runout-instance):'" ||
     fail "$PUBLIC_HOST does not reach Railway after 60 minutes (check the record; resolvers may hold the old one for its TTL)"
   mark_done R_dns
   pass "$PUBLIC_HOST served by Railway again"
 }
 
+if [ -z "$(state_get started_C1)" ]; then
+  # Only A0 (or nothing) happened: Railway's switches were never changed, Voyager never started.
+  log "Nothing to roll back: no freeze was started, so Railway's switches were never changed. State left as it is."
+  exit 0
+fi
 [ -n "$(state_get rollback_started)" ] || state_set rollback_started "$(now_utc)"
-if [ -z "$(state_get started_C7)" ]; then
+
+# R1 also after C7 began, if Voyager's app isn't running and its database shows nothing recorded since
+# the freeze (a C7 that failed before any poll): nothing to carry, and no need to restart a failed app.
+r1_applies() {
+  [ -z "$(state_get started_C7)" ] && return 0
+  local app recorded
+  app=$(app_state)
+  [ "$app" != "unknown" ] || fail "can't ask Compose whether Voyager's app runs; check it by hand (docker compose ps) and run again"
+  [ "$app" = "stopped" ] || return 1
+  recorded=$(voyager_recorded_since "$(state_get frozen_at)") || fail "can't read Voyager's database to decide between R1 and R2"
+  [ "$recorded" = "0" ]
+}
+
+if r1_applies; then
   r1
   dns_back
+  state_set rolled_back "$(now_utc) R1"
 else
   log "R2: Voyager has recorded events since $(state_get started_C7). Carrying them to Railway first."
   stop_voyager_writers
