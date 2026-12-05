@@ -167,7 +167,8 @@ declare -A MSG=(
   [f_declined]="teardown declined: resources left (see the console)"
   [f_project]="delete the disposable Railway project in the Railway dashboard (see the console)"
   [f_instances]="the disposable Voyager instances and their databases removed"
-  [f_files]="dumps, exports, fingerprints, keys and token files removed"
+  [f_files]="journaled files eligible for cleanup removed (keys, tokens, instance files)"
+  [f_kept]="unjournaled files kept in the migration directory: listed in the console, delete them by hand"
   [f_staging]="staging stopped or kept healthy and paused as requested"
   [phase_a]="phase a: staging and live smoke tests"
   [phase_b]="phase b: recovery on staging"
@@ -1307,6 +1308,7 @@ remove_proof_path() {
       proof_path_owned "$path" || return 1
     elif [ "$tree" = "$PMIG" ] || ! generated_proof_entry "$path" "$kind"; then
       log "Keeping entry in $tree: ${path#"$tree/"}"
+      [ "$tree" != "$PMIG" ] || KEPT_MIGRATION=1
       parent=${path%/*}
       while [[ "$parent" == "$tree" || "$parent" == "$tree/"* ]]; do
         keep_dirs["$parent"]=1
@@ -1384,6 +1386,7 @@ teardown() {
           proof_path_record "$PMIG/rehearsal.result" || okall=1
       fi
       [ "$okall" = 1 ] || ok f_files
+      [ "${KEPT_MIGRATION:-0}" != 1 ] || record f_kept MANUAL
     else
       bad f_files "some files remain"; okall=1
     fi
