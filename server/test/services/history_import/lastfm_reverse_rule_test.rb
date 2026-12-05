@@ -215,6 +215,25 @@ class HistoryImport::LastfmReverseRuleTest < ActiveSupport::TestCase
     assert ImportWindow.live.where(user: @user).all? { |w| w.count_mismatch_at.nil? }
   end
 
+  test "a held report Last.fm no longer lists can't be kept as a play of its own until Last.fm lists it again" do
+    spotify!(T + 200.4, track: "Song")
+    lastfm!(T, track: "Song (Live)")
+    sync_at!(T + 1.hour)
+    held = lastfm_reports("pending_review").sole
+    removed = @fake.plays.select { |p| p.played_at == T }
+    @fake.remove_if { |p| p.played_at == T }
+    sync_at!(T + 2.hours)
+
+    assert held.reload.later_values["missing_from_lastfm"]
+    assert_raises(Listening::Review::Invalid) { Listening::Review.separate!(held, by: @user) }
+    assert_equal [ "pending_review", 0 ], [ held.reload.link_state, HistoryImport::LastfmEntries.present_count(@user.id, T, T + 1) ]
+
+    @fake.add(removed.first)
+    sync_at!(T + 3.hours)
+    assert_equal :kept_separate, Listening::Review.separate!(held.reload, by: @user)
+    assert_equal 1, HistoryImport::LastfmEntries.present_count(@user.id, T, T + 1)
+  end
+
   test "Last.fm commits take the same per-user lock as Spotify and Navidrome reports" do
     seen = []
     callback = ->(*, payload) { seen << payload[:sql] if payload[:sql].include?("pg_advisory_xact_lock") }

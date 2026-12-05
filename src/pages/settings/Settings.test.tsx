@@ -613,6 +613,23 @@ describe('Settings: Sync from Last.fm', () => {
     expect(await within(section).findByRole('button', { name: 'Syncing from Last.fm' })).toBeDisabled();
   });
 
+  it('can be pressed again after a minute if the status never shows the run', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const initial = withSync({ canStart: true, reason: null, syncedThrough: null, activeRun: null, lastRun: null });
+      const sources = { ...fakeSourcesApi(initial), syncLastfm: async () => initial };
+      renderApp({ ...connectedApi(), sources }, '/settings#sources');
+      const section = await screen.findByRole('region', { name: 'Listening sources' });
+      await user.click(await within(section).findByRole('button', { name: 'Sync from Last.fm' }));
+      expect(await within(section).findByRole('button', { name: 'Syncing from Last.fm' })).toBeDisabled();
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(await within(section).findByRole('button', { name: 'Sync from Last.fm' })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says why it can’t start yet', async () => {
     const sources = fakeSourcesApi(withSync({ canStart: false, reason: 'not_imported', syncedThrough: null, activeRun: null, lastRun: null }));
     renderApp({ ...connectedApi(), sources }, '/settings#sources');

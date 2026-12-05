@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import stateStyles from '../../components/states/States.module.css';
 import { ApiError } from '../../data/api';
@@ -85,6 +85,9 @@ export function SourcesSection() {
   );
 }
 
+/** How long the button waits for the status to show a run just started, before it can be pressed again. */
+const LASTFM_START_WAIT = 60_000;
+
 const LASTFM_SYNC_REASONS: Record<string, string> = {
   storage_disabled: 'Storing Last.fm history is switched off on this server, so nothing can be synced.',
   not_imported: 'Your Last.fm history hasn’t been fully imported yet.',
@@ -132,9 +135,15 @@ function LastfmSyncControls({ sync, onChanged }: { sync: LastfmSync; onChanged()
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // After a start, the last run as it was then: the button stays disabled until the refreshed status
-  // shows the new run (or a newer finished one).
+  // shows the new run (or a newer finished one), or at most LASTFM_START_WAIT if the status never
+  // catches up. Clicking again is harmless: the server starts nothing while a run is active.
   const [startedAfter, setStartedAfter] = useState<number | null | undefined>(undefined);
   const waiting = startedAfter !== undefined && !sync.activeRun && (sync.lastRun?.id ?? null) === startedAfter;
+  useEffect(() => {
+    if (startedAfter === undefined) return;
+    const timer = setTimeout(() => setStartedAfter(undefined), LASTFM_START_WAIT);
+    return () => clearTimeout(timer);
+  }, [startedAfter]);
   const run = sync.activeRun ?? sync.lastRun;
   const at = (iso: string | null | undefined) => (iso ? fmt.dateTime(iso, timeZone) : 'Not yet');
 

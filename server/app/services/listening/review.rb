@@ -46,8 +46,15 @@ module Listening
 
     def possible_retry?(observation) = RETRY_REASONS.include?(observation.match_evidence["reason"])
 
+    # A held Last.fm report that Last.fm no longer lists (HistoryImport::LastfmEntries::MISSING) can't
+    # become a play of its own: it would count a play Last.fm doesn't have. It stays held (counted
+    # nowhere) until Last.fm lists it again; linking it to a candidate is still possible.
     def separate!(observation, by:, at: nil, **details)
       decide(observation, by, at: at, **details) do |o|
+        if o.provider == "lastfm" && o.later_values.to_h.key?(HistoryImport::LastfmEntries::MISSING)
+          raise Invalid, "Last.fm no longer lists this play; it stays held until Last.fm lists it again"
+        end
+
         played_at = Time.at(o.reported_at.to_i).utc
         taken = Scrobble.where(user_id: o.user_id, played_at: played_at).maximum(:seq)
         scrobble = Scrobble.create!(user_id: o.user_id, played_at: played_at, seq: taken ? taken + 1 : 0, name_variant_id: o.name_variant_id,

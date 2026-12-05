@@ -22,14 +22,23 @@ class AddLastfmListeningObservations < ActiveRecord::Migration[8.1]
     swap AFTER
   end
 
+  # Stop the app (web and jobs) before rolling back. One transaction: both tables are locked against
+  # writes before the check, so no Last.fm row can appear between the check and the narrowed constraints.
   def down
-    held = TABLES.sum { |table| select_value("SELECT count(*) FROM #{table} WHERE provider = 'lastfm'").to_i }
-    if held.positive?
-      raise ActiveRecord::IrreversibleMigration,
-            "#{held} Last.fm listening sources or observations exist; this migration never deletes them. Not reverted."
-    end
+    transaction do
+      execute "LOCK TABLE #{TABLES.join(', ')} IN SHARE ROW EXCLUSIVE MODE"
+      held = TABLES.sum { |table| select_value("SELECT count(*) FROM #{table} WHERE provider = 'lastfm'").to_i }
+      if held.positive?
+        raise ActiveRecord::IrreversibleMigration,
+              "#{held} Last.fm listening sources or observations exist; this migration never deletes them. Not reverted."
+      end
 
-    swap BEFORE
+      list = BEFORE.map { |v| "'#{v}'" }.join(", ")
+      TABLES.each do |table|
+        remove_check_constraint table, name: "#{table}_provider"
+        add_check_constraint table, "provider::text IN (#{list})", name: "#{table}_provider"
+      end
+    end
   end
 
   private
