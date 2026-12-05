@@ -1413,7 +1413,8 @@ teardown() {
   if [ "$okall" = 0 ]; then
     record phase_f PASS && state_set phase_f PASS || { proof_ok=1; okall=1; }
   else
-    record phase_f FAIL; state_set phase_f FAIL || proof_ok=1; echo "Resources left:"; resources_left
+    record phase_f FAIL && state_set phase_f FAIL && state_set overall FAIL || proof_ok=1
+    echo "Resources left:"; resources_left
   fi
   if [ "$proof_ok" = 0 ]; then remove_proof_path "$PROOF/teardown.pending" || okall=1; fi
   return "$okall"

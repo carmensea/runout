@@ -150,7 +150,16 @@ if [ "$failed" = 0 ] && [ -d "$PROOF" ]; then
   local_path "$PROOF" "$PROOF" || failed=1
   while IFS= read -r -d '' p; do
     [ "$failed" = 0 ] || break
-    [ "${p#"$PROOF/"}" = prove.lock ] && continue
+    case "${p#"$PROOF/"}" in
+      prove.lock) continue ;;
+      migration)
+        # Only the known files, one by one; then the directory if empty. Anything that arrived meanwhile stays.
+        while IFS= read -r -d '' m; do
+          migration_known "${m#"$p/"}" && [ -f "$m" ] && [ ! -L "$m" ] && rm -f -- "$m" || echo "kept $m"
+        done < <(find "$p" -mindepth 1 -maxdepth 1 -print0)
+        rmdir -- "$p" 2> /dev/null || echo "kept $p (not empty)"
+        continue ;;
+    esac
     sudo -n rm -rf --one-file-system -- "$p" || failed=1
   done < <(find "$PROOF" -mindepth 1 -maxdepth 1 -print0)
 fi

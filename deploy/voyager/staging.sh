@@ -45,8 +45,13 @@ if [ -n "${PROOF_GENERATION:-}" ]; then
   proof_dir "$STAGING/secrets" && proof_dir "$STAGING/src" && pg_dir "$STAGING/postgres" ||
     fail "S1 could not prepare owned staging directories"
 else
+  [ ! -e "$STAGING/.docker-resources" ] ||
+    fail "S1 $STAGING belongs to the proof rehearsal: run deploy/voyager/proof-reset.sh first"
   mkdir -p "$STAGING/secrets"
-  if [ -d "$STAGING/postgres" ] && [ ! -L "$STAGING/postgres" ]; then chmod 755 "$STAGING/postgres"; fi
+  # postgres (uid 999) must be able to enter its bind-mount directory; Docker creates a missing one as root 0755.
+  if [ ! -e "$STAGING/postgres" ]; then mkdir -m 755 "$STAGING/postgres"
+  elif [ -O "$STAGING/postgres" ] && [ ! -L "$STAGING/postgres" ]; then chmod 755 "$STAGING/postgres"
+  elif [ "$(stat -c %a "$STAGING/postgres")" != 755 ]; then fail "S1 $STAGING/postgres must be mode 755"; fi
 fi
 chmod 700 "$STAGING" "$STAGING/secrets"
 [ -d "$STAGING/src/.git" ] || git clone -q "$REPO_URL" "$STAGING/src"
