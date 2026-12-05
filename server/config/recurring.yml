@@ -18,7 +18,7 @@ production:
     schedule: every 10 minutes
   # Ongoing synchronisation (HistoryImport::Sync): starts the sync, catch-up or weekly count
   # comparison that is due for each user. How often each is due: config.x.history_sync.
-  # Does nothing while history storage is off.
+  # Does nothing unless history storage and LASTFM_SYNC_AUTOMATIC are both on.
   history_sync:
     class: SyncScheduleJob
     queue: default

@@ -28,6 +28,20 @@ module Listening
   #    (`listenbrainz_listened_at`) never links by itself: a play of the same track nearby goes to a
   #    person too.
   #
+  # 3. The same scrobble stamp (Last.fm <-> Navidrome). Navidrome sends one scrobble, with one
+  #    timestamp, to every scrobbler it is linked to (navidrome v0.65.0 core/scrobbler/play_tracker.go;
+  #    adapters/lastfm/client.go), so a Navidrome listen reaches Runout as `listened_at` and Last.fm as
+  #    the scrobble's timestamp, in the same Unix second. A Navidrome report (`navidrome_scrobble_time`)
+  #    and a Last.fm report in the same second with the same artist and title (normalised; the
+  #    catalogue isn't consulted): exactly one such candidate is
+  #    linked; several go to a person. Two genuine plays of one track can't share a second. Anything
+  #    looser keeps rule 2 (a Navidrome stamp's meaning is unknown, so it never links by time alone).
+  #
+  # Last.fm reports (`lastfm_start`, synchronisation's reverse rule, docs/spotify-plan.md §5) meet the
+  # same rules, unchanged: Last.fm's stamp is the start of the play, to the second. Last.fm plays are
+  # committed oldest first, and a play another Last.fm report already attests is never a candidate,
+  # so genuine repeats each find their own play or become their own play.
+  #
   # Identity, per candidate:
   # - same: the same catalogue track, or the same artist and title once normalised (case, Unicode,
   #   spacing; CatalogName.normalize). The album is ignored: providers name editions differently.
@@ -44,6 +58,7 @@ module Listening
     SLACK = 30.seconds
     THRESHOLD = 240 # seconds: a scrobble needs half the track or four minutes, whichever is less
     EXACT = 1.second # how far apart two providers' stamps of one Spotify play can be
+    SCROBBLE_STAMP_KINDS = %w[navidrome_scrobble_time].freeze # stamps also sent to Last.fm, to the second (rule 3)
     LONGEST_TRACK = 1.hour # bounds the candidate query; the precise spans are applied in Ruby
     START_KINDS = %w[lastfm_start listen_started_at].freeze
     END_KINDS = %w[spotify_played_at].freeze
@@ -68,9 +83,12 @@ module Listening
 
     def self.known?(kind) = kind.nil? || START_KINDS.include?(kind) || END_KINDS.include?(kind)
 
-    def initialize(user_id:, provider:)
+    # `exclude`: play ids to treat as already attested by this provider (a dry run's own earlier
+    # decisions, HistoryImport::CatchUpPreview). Nil in every writing path.
+    def initialize(user_id:, provider:, exclude: nil)
       @user_id = user_id
       @provider = provider
+      @exclude = exclude
     end
 
     # Where another provider's start of this play is expected.
@@ -88,12 +106,20 @@ module Listening
         return Decision.new(action: :review, scrobble_id: nil, evidence: evidence.merge(reason: "several_same_external_events"))
       end
 
+      stamped = same_scrobble_stamp(event, variant)
+      if stamped.any?
+        evidence = { rule: "same_scrobble_stamp", kind: event.timestamp_kind, candidates: stamped }
+        return Decision.new(action: :link, scrobble_id: stamped.first[:scrobble_id], evidence: evidence.merge(reason: "same_scrobble_stamp")) if stamped.size == 1
+
+        return Decision.new(action: :review, scrobble_id: nil, evidence: evidence.merge(reason: "several_same_scrobble_stamps"))
+      end
+
       usual = window(event)
       near = near_window(event)
       known = self.class.known?(event.timestamp_kind)
       track_root = root_track(variant.track_id)
       rated = candidates(near).filter_map do |c|
-        next unless meet?(c.near_span, near)
+        next if excluded?(c.scrobble_id) || !meet?(c.near_span, near)
 
         [ c, identity(c, variant, track_root), known && c.known? && meet?(c.start_span, usual) ? :usual : :near ]
       end
@@ -121,6 +147,37 @@ module Listening
     # Two spans meet once one is widened by SLACK on both sides.
     def meet?(a, b) = a.begin <= b.end + SLACK && a.end >= b.begin - SLACK
 
+    def excluded?(scrobble_id) = @exclude&.include?(scrobble_id)
+
+    # Rule 3: a Last.fm report and a Navidrome report stamped in the same second, with the same
+    # identity, whose play this provider doesn't attest yet. Last.fm's side is its own play (`lastfm`
+    # source) or a Last.fm observation linked to another source's play.
+    def same_scrobble_stamp(event, variant)
+      second = Time.at(event.reported_at.to_i).utc
+      seconds = second...(second + 1)
+      found =
+        if @provider == "lastfm"
+          ListeningObservation.where(user_id: @user_id, provider: "navidrome", timestamp_kind: SCROBBLE_STAMP_KINDS, reported_at: seconds)
+                              .where.not(scrobble_id: nil).includes(:name_variant).to_a
+                              .map { |o| [ o.scrobble_id, "navidrome", o.reported_at, o.name_variant ] }
+        elsif SCROBBLE_STAMP_KINDS.include?(event.timestamp_kind)
+          own = Scrobble.from_lastfm.where(user_id: @user_id, played_at: second).includes(:name_variant).to_a
+                        .map { |s| [ s.id, "lastfm", s.played_at, s.name_variant ] }
+          linked = ListeningObservation.where(user_id: @user_id, provider: "lastfm", link_state: "linked", reported_at: seconds)
+                                       .includes(:name_variant).to_a.map { |o| [ o.scrobble_id, "lastfm", o.reported_at, o.name_variant ] }
+          own + linked
+        else
+          []
+        end
+      return [] if found.empty?
+
+      present = Scrobble.present.where(user_id: @user_id, id: found.map(&:first)).pluck(:id).to_set
+      attested = ListeningObservation.where(scrobble_id: present.to_a, provider: @provider).pluck(:scrobble_id).to_set
+      found.select { |id, _, _, v| present.include?(id) && !attested.include?(id) && !excluded?(id) && same_names?(v, variant) }
+           .map { |id, source, at, _| { scrobble_id: id, source: source, reported_at: at.utc.iso8601(3), identity: "same_scrobble_stamp" } }
+           .uniq { |c| c[:scrobble_id] }
+    end
+
     # Rule 1: another provider's observation of the same Spotify play, not yet attested by this one.
     def same_external_event(event)
       return [] if event.provider_track_id.blank?
@@ -131,7 +188,7 @@ module Listening
                           .where("NOT EXISTS (SELECT 1 FROM listening_observations o WHERE o.scrobble_id = listening_observations.scrobble_id AND o.provider = ?)", @provider)
                           .order(:reported_at).pluck(:scrobble_id, :provider, :reported_at)
                           .map { |id, provider, at| { scrobble_id: id, source: provider, reported_at: at.utc.iso8601(3), identity: "same_external_event" } }
-                          .uniq { |c| c[:scrobble_id] }
+                          .uniq { |c| c[:scrobble_id] }.reject { |c| excluded?(c[:scrobble_id]) }
     end
 
     # Stored plays of other sources whose own stamp could belong to this report, with the stamp's
@@ -154,6 +211,12 @@ module Listening
       return :same if CatalogName.normalize(candidate.track_name) == CatalogName.normalize(variant.track_name)
 
       core(candidate.track_name) == core(variant.track_name) ? :similar : :none
+    end
+
+    # The same artist and title once normalised (CatalogName.normalize); no catalogue links involved.
+    def same_names?(a, b)
+      CatalogName.normalize(a.artist_name) == CatalogName.normalize(b.artist_name) &&
+        CatalogName.normalize(a.track_name) == CatalogName.normalize(b.track_name)
     end
 
     def core(title)

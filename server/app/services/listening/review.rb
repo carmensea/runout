@@ -38,7 +38,11 @@ module Listening
       end
     end
 
-    def possible_retry?(observation) = observation.match_evidence["reason"] == "possible_retagged_retry"
+    # Also a Last.fm report that changed after it was linked (HistoryImport::LastfmLinker): the same
+    # report, edited on Last.fm.
+    RETRY_REASONS = %w[possible_retagged_retry changed_lastfm_report].freeze
+
+    def possible_retry?(observation) = RETRY_REASONS.include?(observation.match_evidence["reason"])
 
     def separate!(observation, by:, at: nil, **details)
       decide(observation, by, at: at, **details) do |o|

@@ -200,6 +200,15 @@ export function fakeSourcesApi(initial: ListeningSources = makeSources(), review
       calls.push('backfillListenbrainz');
       current = { ...current, listenbrainz: { ...current.listenbrainz, backfill: { state: 'running', fetched: 0, total: 12000, before: '2026-10-07T10:00:00Z', startedAt: '2026-11-06T12:00:00Z', finishedAt: null } } };
     },
+    syncLastfm: async () => {
+      calls.push('syncLastfm');
+      const sync = current.lastfm.sync;
+      if (sync) {
+        const run = { id: 7, kind: 'sync' as const, state: 'planning' as const, startedAt: '2026-12-05T12:00:00Z', finishedAt: null, from: sync.syncedThrough, to: null, added: 0, linked: {}, error: null };
+        current = { ...current, lastfm: { ...current.lastfm, sync: { ...sync, canStart: false, activeRun: run } } };
+      }
+      return current;
+    },
   };
 }
 

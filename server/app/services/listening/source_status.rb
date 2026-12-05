@@ -12,11 +12,19 @@ module Listening
       lb = user.listening_sources.where(provider: "listenbrainz").order(Arel.sql("state = 'disconnected'"), updated_at: :desc).first
       nd = user.listening_sources.find_by(provider: "navidrome")
       {
-        lastfm: { role: "archive", connected: user.lastfm_identity.present?, username: user.lastfm_identity&.username },
+        lastfm: lastfm(user),
         spotify: spotify(source),
         listenbrainz: listenbrainz(lb),
         navidrome: navidrome(nd)
       }
+    end
+
+    # `sync` only for an account "Sync from Last.fm" is switched on for (HistoryImport::ManualSync).
+    def lastfm(user)
+      base = { role: "archive", connected: user.lastfm_identity.present?, username: user.lastfm_identity&.username,
+               pendingReview: ListeningObservation.where(user_id: user.id, provider: "lastfm", link_state: "pending_review").count }
+      sync = HistoryImport::ManualSync.status(user)
+      sync ? base.merge(sync: sync) : base
     end
 
     # Navidrome pushes listens (docs/navidrome-plan.md §1): when it last did, what it added, what is

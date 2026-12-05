@@ -113,16 +113,19 @@ module HistoryImport
 
           check_range_is_empty(window)
           variant_ids = store_variants(rows)
-          added = store_scrobbles(window, rows, variant_ids)
-          stored = Scrobble.from_lastfm.where(user_id: window.user_id).played_between(window.window_from, window.window_to).count
-          raise "stored #{stored} plays, expected #{rows.size}" unless added == rows.size && stored == rows.size
+          linker = LastfmLinker.new(user_id: window.user_id, range: range, fetch: @fetch, now: now)
+          added = store_scrobbles(window, rows, variant_ids, linker)
+          observed = linker.tally.sum { |k, n| k == :added ? 0 : n }
+          stored = Scrobble.from_lastfm.where(user_id: window.user_id).played_between(window.window_from, window.window_to).count +
+                   LastfmEntries.observations(window.user_id).where(reported_at: window.window_from...window.window_to).count
+          raise "stored #{stored} Last.fm plays and reports, expected #{rows.size}" unless added + observed == rows.size && stored == rows.size
 
-          summary = { added: added }
+          summary = linker.tally.merge(added: added)
         end
 
         verified = window.whole_window_checked?
         window.window_to = range.end if range.end > window.window_to
-        present = Scrobble.from_lastfm.present.where(user_id: window.user_id).played_between(window.window_from, window.window_to).count
+        present = LastfmEntries.present_count(window.user_id, window.window_from, window.window_to)
         window.assign_attributes(state: "committed", committed_at: window.committed_at || now, committed_count: present,
                                  last_checked_at: now, last_check_fetch_id: @fetch.id, last_check_summary: summary,
                                  check_from: nil, check_to: nil, claim_token: nil, lease_expires_at: nil, last_error_message: nil, retry_at: nil,
@@ -159,7 +162,7 @@ module HistoryImport
     end
 
     def check_range_is_empty(window)
-      return unless Scrobble.from_lastfm.where(user_id: window.user_id).played_between(window.window_from, window.window_to).exists?
+      return unless LastfmEntries.any?(window.user_id, window.window_from, window.window_to)
 
       raise Inconsistent, "plays are already stored in a range that was never committed"
     end
@@ -183,10 +186,12 @@ module HistoryImport
     end
 
     # Slots follow the snapshot's positions, after any held by other sources' plays in that second.
-    def store_scrobbles(window, rows, variant_ids)
+    # Plays another source already recorded are linked or held instead (LastfmLinker), oldest first.
+    def store_scrobbles(window, rows, variant_ids, linker)
       other = Scrobble.where(user_id: window.user_id).where.not(source: "lastfm").played_between(window.window_from, window.window_to)
                       .group(:played_at).maximum(:seq).transform_keys(&:to_i)
-      records = rows.map do |row|
+      new_rows = rows.select { |row| linker.place!(row, variant_ids.fetch(row.variant_hash)) == :create }
+      records = new_rows.map do |row|
         { user_id: window.user_id, played_at: row.played_at, seq: row.position + (other.key?(row.played_at.to_i) ? other[row.played_at.to_i] + 1 : 0),
           name_variant_id: variant_ids.fetch(row.variant_hash), first_seen_fetch_id: @fetch.id }
       end

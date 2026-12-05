@@ -60,13 +60,19 @@ module HistoryImport
                                        .order(:id).group_by { |d| d.played_at.to_i }
       staged = @rows.group_by { |row| row.played_at.to_i }
       stored_by_second = stored.group_by { |s| s.played_at.to_i }
-      refuse_mass_disappearance!(staged, stored_by_second)
-      (staged.keys | stored_by_second.keys).sort.each { |t| reconcile_second(t, staged.fetch(t, []), stored_by_second.fetch(t, [])) }
+      observed = LastfmEntries.observed(@window.user_id, @range.begin, @range.end)
+      observed_by_second = observed.group_by { |o| o.played_at.to_i }
+      @linker = LastfmLinker.new(user_id: @window.user_id, range: @range, fetch: @fetch, now: @now)
+      refuse_mass_disappearance!(staged, stored_by_second, observed_by_second)
+      (staged.keys | stored_by_second.keys | observed_by_second.keys).sort.each do |t|
+        reconcile_second(t, staged.fetch(t, []), stored_by_second.fetch(t, []), observed_by_second.fetch(t, []))
+      end
 
       inserted = @inserts.each_slice(WindowCommitter::BATCH).flat_map { |batch| Scrobble.insert_all!(batch, returning: %w[id]).rows.flatten }
       ActiveSupport::Notifications.instrument(EVENT, window_id: @window.id, fetch_id: @fetch.id, intended: @inserts, inserted_ids: inserted)
-      verify!(stored, staged, inserted)
+      verify!(stored, observed, staged, inserted)
 
+      @linker.tally.except(:added).each { |k, n| @summary[k] += n }
       @summary[:added] = @inserts.size
       @summary.to_h
     end
@@ -103,7 +109,9 @@ module HistoryImport
     #   are kept, and nothing is added twice;
     # - a disputed second is exactly as it was;
     # - every stored play the snapshot lacks has an open or dismissed removal record.
-    def verify!(before, staged, inserted_ids)
+    #   Last.fm's observations count as its plays here; each one stored before is still there, and the
+    #   only new ones are those this check recorded (LastfmLinker).
+    def verify!(before, observed_before, staged, inserted_ids)
       fail!("inserted #{inserted_ids.size} plays, meant to insert #{@inserts.size}") unless inserted_ids.size == @inserts.size
 
       after = stored_plays
@@ -114,8 +122,14 @@ module HistoryImport
       fail!("a stored play changed or disappeared") unless unchanged
       fail!("plays appeared that this check didn't insert") unless (now_by_id.keys - before.map(&:id)).sort == inserted_ids.sort
 
-      had = before.group_by { |s| s.played_at.to_i }
-      has = after.group_by { |s| s.played_at.to_i }
+      observed_after = LastfmEntries.observed(@window.user_id, @range.begin, @range.end)
+      kept = observed_after.map(&:observation_id)
+      fail!("a Last.fm observation disappeared") unless (observed_before.map(&:observation_id) - kept).empty?
+      recorded = @linker.tally.sum { |k, n| k == :added ? 0 : n }
+      fail!("Last.fm observations appeared that this check didn't record") unless kept.size - observed_before.size == recorded
+
+      had = (before + observed_before).group_by { |s| s.played_at.to_i }
+      has = (after + observed_after).group_by { |s| s.played_at.to_i }
       (staged.keys | has.keys).each do |t|
         was = had.fetch(t, []).map { |s| play(s) }.tally
         now = has.fetch(t, []).map { |s| play(s) }.tally
@@ -139,11 +153,12 @@ module HistoryImport
     def fail!(message) = raise(WindowCommitter::Inconsistent.new("reconciliation check failed: #{message}", reason: "reconciliation_check"))
 
     # Counted before anything is written: present plays the snapshot has no identical play for.
-    def refuse_mass_disappearance!(staged, stored_by_second)
-      present = stored_by_second.values.flatten.count { |s| s.removed_at.nil? }
+    def refuse_mass_disappearance!(staged, stored_by_second, observed_by_second = {})
+      reported = stored_by_second.merge(observed_by_second) { |_, plays, observed| plays + observed }
+      present = reported.values.flatten.count { |s| s.removed_at.nil? }
       return if present < MASS_DISAPPEARANCE_MIN
 
-      missing = stored_by_second.sum do |t, plays|
+      missing = reported.sum do |t, plays|
         fetched = staged.fetch(t, []).map { |row| play(row) }.tally
         plays.select { |s| s.removed_at.nil? }.map { |s| play(s) }.tally.sum { |h, n| [ n - fetched.fetch(h, 0), 0 ].max }
       end
@@ -153,14 +168,23 @@ module HistoryImport
                                               "(an incomplete answer?)", reason: "incomplete_answer")
     end
 
-    def reconcile_second(t, staged, stored)
+    # Last.fm's reports kept as observations (LastfmEntries) pair with fetched plays like stored plays,
+    # after them. One that the snapshot lacks is left alone: it attests another source's play, which
+    # Last.fm can't remove or dispute. A fetched play with no pair goes through LastfmLinker: inserted,
+    # or linked to another source's play, or held; held too when its second has a Last.fm observation
+    # the snapshot no longer reports as it was (a report edited on Last.fm).
+    def reconcile_second(t, staged, stored, observed = [])
       pools = Hash.new { |h, k| h[k] = [] }
       # Present plays are matched before removed ones, each in slot order.
       stored.sort_by { |s| [ s.removed_at ? 1 : 0, s.seq ] }.each { |s| pools[play(s)] << s }
+      observed.each { |o| pools[play(o)] << o }
       matched = []
       unmatched_staged = []
       staged.each { |row| (s = pools[play(row)].shift) ? matched << s : unmatched_staged << row }
-      unmatched_present = pools.values.flatten.select { |s| s.removed_at.nil? }
+      leftover = pools.values.flatten
+      unmatched_observed = leftover.select { |s| s.is_a?(LastfmEntries::Observed) }
+      unmatched_present = (leftover - unmatched_observed).select { |s| s.removed_at.nil? }
+      matched_observed, matched = matched.partition { |s| s.is_a?(LastfmEntries::Observed) }
       open = @disputes.fetch(t, []).find { |d| d.state == "open" }
 
       if unmatched_staged.any? && unmatched_present.any?
@@ -171,12 +195,17 @@ module HistoryImport
 
       supersede!(open, "the second is no longer ambiguous") if open
       @summary[:matched] += matched.size
+      @summary[:matched_observed] += matched_observed.size if matched_observed.any?
+      @summary[:observed_missing] += unmatched_observed.size if unmatched_observed.any?
       matched.each { |s| s.removed_at ? reappeared!(s) : seen!(s) }
       taken = [ stored.map(&:seq).max, @other_slots[t] ].compact.max
       next_seq = taken ? taken + 1 : 0
-      unmatched_staged.each_with_index do |row, i|
-        @inserts << { user_id: @window.user_id, played_at: row.played_at, seq: next_seq + i,
-                      name_variant_id: @variant_ids.fetch(row.variant_hash), first_seen_fetch_id: @fetch.id }
+      unmatched_staged.each do |row|
+        variant_id = @variant_ids.fetch(row.variant_hash)
+        next unless @linker.place!(row, variant_id, changed_from: unmatched_observed) == :create
+
+        @inserts << { user_id: @window.user_id, played_at: row.played_at, seq: next_seq, name_variant_id: variant_id, first_seen_fetch_id: @fetch.id }
+        next_seq += 1
       end
       unmatched_present.each { |s| missing!(s) }
     end

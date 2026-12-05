@@ -30,6 +30,9 @@ module HistoryImport
 
     def config = Rails.configuration.x.history_sync
 
+    # The recurring tick may start runs (LASTFM_SYNC_AUTOMATIC; storage must be on as well).
+    def automatic? = %w[true 1].include?(Rails.configuration.x.lastfm_sync_automatic.to_s.strip.downcase)
+
     def interval(kind)
       { "sync" => config[:sync_every], "catch_up" => config[:catch_up_every], "reconcile" => config[:reconcile_every] }.fetch(kind)
     end

@@ -561,10 +561,37 @@ export interface ReviewDecisionResult {
   item: ReviewItem | null;
 }
 
+/** One Last.fm sync run as "Sync from Last.fm" shows it. `linked`: Last.fm plays found already stored, by source, and `held` for review. */
+export interface LastfmSyncRun {
+  id: number;
+  kind: 'sync' | 'catch_up' | 'reconcile';
+  state: 'planning' | 'running' | 'paused' | 'needs_review' | 'completed' | 'failed' | 'cancelled';
+  startedAt: string | null;
+  finishedAt: string | null;
+  from: string | null;
+  to: string | null;
+  added: number;
+  linked: Partial<Record<'spotify' | 'navidrome' | 'listenbrainz' | 'held', number>>;
+  error: string | null;
+}
+
+/**
+ * "Sync from Last.fm" (docs/spotify-plan.md §5): present only for an account the server switched it on
+ * for. `reason` says why it can't start (storage_disabled, not_imported, paused, not_linked, not_allowed, busy).
+ */
+export interface LastfmSync {
+  storageEnabled: boolean;
+  canStart: boolean;
+  reason: string | null;
+  syncedThrough: string | null;
+  activeRun: LastfmSyncRun | null;
+  lastRun: LastfmSyncRun | null;
+}
+
 /** GET /api/listening-sources (docs/spotify-plan.md §7). Never contains credentials. */
 export interface ListeningSources {
   /** Last.fm: the historical archive. */
-  lastfm: { role: 'archive'; connected: boolean; username: string | null };
+  lastfm: { role: 'archive'; connected: boolean; username: string | null; pendingReview?: number; sync?: LastfmSync };
   spotify: SpotifySource;
   listenbrainz: ListenbrainzSource;
   /** Navidrome pushes plays to Runout (docs/navidrome-plan.md §1); absent from older servers. */
@@ -640,7 +667,7 @@ export type ListeningProvider = 'spotify' | 'listenbrainz' | 'navidrome';
 
 export interface ListeningReviewItem {
   id: number;
-  provider: ListeningProvider;
+  provider: 'lastfm' | ListeningProvider;
   reportedAt: string;
   durationMs: number | null;
   /** `possible_retagged_retry`: the same source, second and length as a play it already reported, but other tags. */
