@@ -74,11 +74,13 @@ SWITCHES_OFF=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED NAVIDROME
 # Before any write: the disposable root is a real directory of boss's, mode 0700 (created so if absent).
 # Everything prove.sh and the profile name resolves under it (lib.sh checks the profile's paths).
 migration_paths=()
-if [ "${1:-}" != teardown ]; then migration_paths=("$PMIG"/* "$PMIG"/.[!.]*); fi
+if [ "${1:-}" != teardown ]; then
+  migration_paths=("$PMIG"/* "$PMIG"/.[!.]* "$PMIG/rehearsal.result" "$TARGET.tmp")
+fi
 instance_paths "$PROOF" "$STATE" "$RESULTS" "$KEYS_ENV" "$PV/.docker-resources" "$OFF/.docker-resources" "$PROOF"/* "$PROOF"/.[!.]* "$PV"/* "$PV"/.[!.]* "$PV/secrets"/* \
   "${migration_paths[@]}" "$OFF"/* "$OFF/secrets"/* "$PROOF/audit"/* "$PROOF/audit/secrets"/* \
-  "$PMIG" "$PMIG/rehearsal.result" "$PROOF/prove.lock" "$PROOF/teardown.pending" \
-  "$PV/.proof-navidrome" "$TARGET.tmp" "$PROOF/project.journal.tmp" || exit 2
+  "$PMIG" "$PROOF/prove.lock" "$PROOF/teardown.pending" \
+  "$PV/.proof-navidrome" "$PROOF/project.journal.tmp" || exit 2
 instance_paths "$STAGING" "$STAGING/secrets" "$SMOKE_SEED" "$SMOKE_SEED.tmp" || exit 2
 if [ ! -e "$PROOF" ] && [ ! -L "$PROOF" ]; then mkdir -m 700 "$PROOF" || { echo "REFUSED: could not create $PROOF" >&2; exit 2; }; fi
 [ -d "$PROOF" ] && [ ! -L "$PROOF" ] && [ "$(stat -c '%U %a' "$PROOF")" = "$(id -un) 700" ] ||
@@ -163,7 +165,7 @@ declare -A MSG=(
   [e_second_run]="a second rollback.sh and archive verification change nothing"
   [e_mark]="a harmless variable set and read back; Spotify stays false"
   [f_declined]="teardown declined: resources left (see the console)"
-  [f_project]="the disposable Railway project deleted (its recorded ID, name re-confirmed)"
+  [f_project]="delete the disposable Railway project in the Railway dashboard (see the console)"
   [f_instances]="the disposable Voyager instances and their databases removed"
   [f_files]="dumps, exports, fingerprints, keys and token files removed"
   [f_staging]="staging stopped or kept healthy and paused as requested"
@@ -1203,33 +1205,16 @@ resources_left() {
   [ "${KEEP_STAGING:-0}" = 1 ] || { [ -n "$(rcs ps -q 2> /dev/null)" ] && echo "  staging (running)"; }
 }
 
-proof_delete_project() {
+proof_manual_project() {
   local journal_status name id environment link
-  if [ ! -f "$PROOF/project.journal" ]; then
-    [ -z "$(state_get proof_project)" ]
-    return
-  fi
-  project_record && initialize_target || { bad f_project "project journal needs reconciliation"; return 1; }
-  delete_proof_project() {
-    local status
-    proof_project_matches || return 1
-    if [ "$(state_get railway_delete_pending)" = "$id" ]; then
-      status=$(railway_linked status --project "$id" --json 2>&1) && return 1
-      status=${status#Error: }
-      status=${status%.}
-      [[ "$status" == "Project $id not found" || "$status" == "Project with ID $id not found" ]]
-      return
-    fi
-    state_set railway_delete_pending "$id" && railway_status > /dev/null &&
-      railway_linked delete --project "$id" --yes
-  }
-  if in_proof delete_proof_project 2>&1 | logged && [ "${PIPESTATUS[0]}" = 0 ]; then
-    remove_proof_path "$PROOF/project.journal" && state_set railway_delete_pending "" || return 1
-    ok f_project
+  if project_record; then
+    log "Delete the Railway project $name (ID $id) in the Railway dashboard (Project → Settings → Danger)"
+  elif [ -e "$PROOF/project.journal" ] || [ -n "$(state_get proof_project)" ]; then
+    log "Reconcile the proof project record in the Railway dashboard."
   else
-    bad f_project "delete $name ($id) in the Railway dashboard, then run prove.sh teardown again"
-    return 1
+    return 0
   fi
+  record f_project MANUAL
 }
 
 removed() { local p; for p in "$@"; do [ ! -e "$p" ] && [ ! -L "$p" ] || return 1; done; }
@@ -1238,15 +1223,6 @@ removed() { local p; for p in "$@"; do [ ! -e "$p" ] && [ ! -L "$p" ] || return 
 generated_proof_entry() {
   local path=$1 kind=$2 relative pg
   case "$path" in
-    "$PMIG"/*)
-      relative=${path#"$PMIG/"}
-      [ "$kind" = f ] || return 1
-      case "$relative" in
-        target.conf|target.conf.tmp|rehearsal.result|offline.fp|stdin-probe.bin|stdout-probe.bin|final.dump|final-source.fp|final.manifest|\
-        cutover.state|cutover.state.lock|railway.fp|voyager.fp|credentials.json|railway-after.fp|voyager.counts|railway.counts|railway-again.counts) return 0 ;;
-      esac
-      [[ "$relative" =~ ^(rollback-[[:alnum:]]{8}\.ndjson|cutover\.state\.(aborted-|rolled-back-)[0-9]{8}T[0-9]{6}Z|cutover\.state\.tmp\.[[:alnum:]]{8})$ ]]
-      ;;
     "$PV"/postgres/*|"$OFF"/postgres/*)
       pg=${path#*/postgres/}
       case "$kind:$pg" in
@@ -1292,7 +1268,7 @@ generated_proof_entry() {
 }
 
 remove_proof_path() {
-  local tree=$1 entry path kind parent deferred default_branch= failed=0
+  local tree=$1 entry path kind parent default_branch= failed=0
   local -a command=() inventory=() files=() dirs=()
   local -A release_entries=() keep_dirs=() journaled=()
   removed "$tree" && return 0
@@ -1325,22 +1301,18 @@ remove_proof_path() {
   mapfile -d '' -t inventory < <("${command[@]}" find "$tree" -xdev -depth -printf '%y %p\0' && printf '\0')
   [ "${#inventory[@]}" -gt 0 ] && [ -z "${inventory[-1]}" ] || return 1
   unset 'inventory[-1]'
-  deferred=$(state_get r_deferred)
   for entry in "${inventory[@]}"; do
     kind=${entry%% *} path=${entry#* }
     if [[ "$path" == "$tree" || -n "${journaled[$path]:-}" ]]; then
       proof_path_owned "$path" || return 1
-    elif ! generated_proof_entry "$path" "$kind"; then
+    elif [ "$tree" = "$PMIG" ] || ! generated_proof_entry "$path" "$kind"; then
       log "Keeping entry in $tree: ${path#"$tree/"}"
       parent=${path%/*}
       while [[ "$parent" == "$tree" || "$parent" == "$tree/"* ]]; do
         keep_dirs["$parent"]=1
         parent=${parent%/*}
       done
-      if [[ "$tree" != "$PMIG" || "$deferred" != 1 ||
-        ( "$path" != "$PMIG/proof.dump" && "$path" != "$PMIG/proof.manifest" ) || "$kind" != f ]]; then
-        failed=1
-      fi
+      [ "$tree" = "$PMIG" ] || failed=1
       continue
     fi
     if [ "$kind" = d ]; then
@@ -1349,14 +1321,14 @@ remove_proof_path() {
       files+=("$path")
     fi
   done
-  [[ "$failed" = 0 || "$tree" == "$PMIG" ]] || return 1
+  [ "$failed" = 0 ] || return 1
   if [ "${#files[@]}" -gt 0 ]; then
     printf '%s\0' "${files[@]}" | xargs -0 "${command[@]}" rm -f -- || return 1
   fi
   if [ "${#dirs[@]}" -gt 0 ]; then
     printf '%s\0' "${dirs[@]}" | xargs -0 "${command[@]}" rmdir -- || return 1
   fi
-  [ "$failed" = 0 ]
+  return 0
 }
 
 remove_proof_instance() {
@@ -1372,7 +1344,7 @@ remove_proof_instance() {
 teardown() {
   local answer okall=0 f
   echo
-  echo "Teardown deletes:"
+  echo "Resources before teardown:"
   resources_left
   read -r -p "Type 'tear down' to go on (anything else keeps everything): " answer
   if [ "$answer" != "tear down" ]; then
@@ -1391,7 +1363,7 @@ teardown() {
   for f in phase_d phase_e r_restored done_railway_seed done_final_dump done_events events_epoch; do
     state_set "$f" "" || return 1
   done
-  proof_delete_project || okall=1
+  proof_manual_project
   if remove_proof_instance runout-proof "$PV" &&
     { [ "$(state_get r_deferred)" = 1 ] && ! proof_path_journaled "$OFF" > /dev/null ||
       remove_proof_instance runout-proof-offline "$OFF"; }; then
@@ -1407,8 +1379,9 @@ teardown() {
         remove_proof_path "$SMOKE_SEED"; }; }; then
       state_set phase_a "" && state_set phase_b "" || okall=1
       proof_dir "$PMIG" || okall=1
-      if [ -n "$preserve_rehearsal" ]; then
-        printf '%s\n' result=PASS "proof run: offline completion recorded" > "$PMIG/rehearsal.result" || okall=1
+      if [ -n "$preserve_rehearsal" ] && removed "$PMIG/rehearsal.result"; then
+        (set -o noclobber; printf '%s\n' result=PASS "proof run: offline completion recorded" > "$PMIG/rehearsal.result") &&
+          proof_path_record "$PMIG/rehearsal.result" || okall=1
       fi
       [ "$okall" = 1 ] || ok f_files
     else
@@ -1462,6 +1435,9 @@ report() {
       echo "Status: INCOMPLETE: phase r (the owner's real backup, offline) is deferred; the proof is not complete until it passes"
     fi
     echo
+    echo "Known limitations"
+    echo "b_frozen: the final-resend no-duplicate check cannot distinguish a delayed earlier request from the final resend."
+    echo
     echo "Each line: check, result, fixed description, values (numbers only). The latest result of each check."
     echo
     # Only ids from the fixed table, statuses from a fixed set and numbers reach the report.
@@ -1471,7 +1447,7 @@ report() {
         if [ -e "$PROOF/teardown.pending" ]; then
           case "$id" in a_*|b_*|d_*|e_*|r_*|phase_[abder]) continue ;; esac
         fi
-        case "$status" in PASS | FAIL | SKIP) ;; *) continue ;; esac
+        case "$status" in PASS | FAIL | SKIP | MANUAL) ;; *) continue ;; esac
         [[ "$nums" =~ ^[0-9?,]*$ ]] || nums=""
         printf '%-18s %-5s %s%s\n' "$id" "$status" "${MSG[$id]}" "${nums:+ [$nums]}"
       done
