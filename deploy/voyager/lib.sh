@@ -80,6 +80,36 @@ railway_runner() { railway ssh --service runout -- bin/rails runner "$1" 2> /dev
 # Production's Rails runner on Voyager, last line only.
 voyager_runner() { rc exec -T app bin/rails runner "$1" 2> /dev/null | sed '/^\s*$/d' | tail -n 1; }
 
+# One migration script at a time: an exclusive lock beside the state file, held until the script ends.
+lock_state() {
+  exec 9>> "$STATE.lock"
+  flock -n 9 || { echo "Another migration script holds $STATE.lock; wait for it to finish." >&2; exit 1; }
+}
+
+# A query on production's database, one value; non-zero exit if it can't be read.
+db_value() { rc exec -T db psql -U runout -d runout -X -A -t -v ON_ERROR_STOP=1 -c "$1"; }
+
+# Spotify polls and Navidrome submissions Voyager recorded since a time; empty if the database can't
+# be read (then nobody may assume Voyager recorded nothing).
+voyager_recorded_since() {
+  local polls subs
+  polls=$(db_value "select count(*) from listening_polls where started_at > '$1'") || return 1
+  subs=$(db_value "select count(*) from listen_submissions where received_at > '$1'") || return 1
+  echo $((polls + subs))
+}
+
+# Migration status read and parsed: fails if it can't be read, or if any migration is down.
+# migrations_all_up <command...>
+migrations_all_up() {
+  local out
+  out=$("$@" 2> /dev/null) || return 1
+  grep -Eq '^\s+up\s' <<< "$out" || return 1
+  ! grep -Eq '^\s+down\s' <<< "$out"
+}
+
+# Prints the differing lines of two fingerprints (counts, times, hashes), never failing the script.
+show_diff() { diff "$1" "$2" | sed 's/^/    /' | head -n "${3:-40}" || true; }
+
 # Checks a directory is boss's own and closed to others.
 check_private() {
   local dir=$1 mode owner

@@ -1,23 +1,23 @@
 module Listening
-  # Every listening event this database recorded since a moment, for every user and every source, as a
-  # portable file: the rollback from Voyager to Railway (docs/voyager-migration.md §7, R2). Read-only.
-  # Holds no credentials and no tokens.
+  # Every listening event this database recorded or changed since a moment, for every user and every
+  # source, as a portable file: the rollback from Voyager to Railway (docs/voyager-migration.md §7, R2).
+  # Read-only. Holds no credentials and no tokens.
   #
-  # "Recorded since" means written here at or after `since`: plays (scrobbles, any source, Last.fm
-  # included) created since then, observations received or updated since then, their review decisions,
-  # polls, gaps and the raw Navidrome submissions. A play is carried with its time, source, name variant
-  # (exact strings and MBIDs) and removal; an observation with everything it was reported with and how
-  # it was linked. Plays an observation attests that are older than `since` are referred to by their
-  # identity, (user, played_at, seq) plus source and variant, which a pg_dump restore keeps.
+  # Carried, each with the digest of its fingerprint line (DeltaFingerprint), computed here:
+  # - plays (scrobbles, any source, Last.fm included) created since then, or removed since then;
+  # - observations (reports, every provider: Spotify, Navidrome, ListenBrainz, Last.fm) received or
+  #   changed since then (a review decided, later values, seen again), with the play they attest by its
+  #   identity (user, time, slot, source, variant), which a pg_dump restore keeps for older plays;
+  # - review decisions on observations made since then, with their actor;
+  # - polls started, gaps detected or resolved, and raw Navidrome submissions received or changed since then;
+  # - the users all of these mention, with their sign-in identities (provider and uid, never
+  #   credentials), and the sources.
+  # Rows written since then in other tables are counted in the header (`uncarried`), never dropped silently.
   #
-  # Users are carried with their UUID and their sign-in identities' (provider, uid), never credentials,
-  # so the merge can match each user on the other side and refuse a mismatch (DeltaMerge).
-  #
-  # One JSON object per line. The last line counts the lines, hashes them, and carries a fingerprint of
-  # the events (DeltaFingerprint) computed from this database.
+  # One JSON object per line. The last line counts the lines, hashes them, and carries the aggregate
+  # fingerprint and counts by type.
   class DeltaExport
-    FORMAT = "delta-1".freeze
-    # Rows the rollback carries, or doesn't need (bookkeeping, sessions, the job queue).
+    FORMAT = "delta-2".freeze
     CARRIED = %w[scrobbles listening_observations name_variants listening_polls listening_gaps listen_submissions
                  listening_sources users identities].freeze
     NOT_NEEDED = %w[sessions sign_in_links ar_internal_metadata schema_migrations api_request_slots].freeze
@@ -28,15 +28,19 @@ module Listening
       @since = since
     end
 
-    def plays = Scrobble.where(created_at: @since..).includes(:name_variant).order(:played_at, :seq)
+    def plays = Scrobble.where(created_at: @since..).or(Scrobble.where(removed_at: @since..)).includes(:name_variant).order(:played_at, :seq)
 
     def observations
       ListeningObservation.where(received_at: @since..).or(ListeningObservation.where(updated_at: @since..))
                           .includes(:name_variant, :listening_source, scrobble: :name_variant).order(:received_at, :id)
     end
 
-    def decisions
-      ReviewDecision.where(subject_type: "ListeningObservation", created_at: @since..).order(:created_at, :id)
+    def decisions = ReviewDecision.where(subject_type: "ListeningObservation", created_at: @since..).order(:created_at, :id)
+    def polls = ListeningPoll.where(created_at: @since..).includes(:listening_source).order(:started_at, :id)
+    def gaps = ListeningGap.where(created_at: @since..).or(ListeningGap.where(updated_at: @since..)).includes(:listening_source, :listening_poll).order(:gap_from, :id)
+
+    def submissions
+      ListenSubmission.where(received_at: @since..).or(ListenSubmission.where(updated_at: @since..)).includes(:listening_source).order(:received_at, :id)
     end
 
     def write(io)
@@ -49,43 +53,48 @@ module Listening
         io.puts line
       end
 
-      plays_list = plays.to_a
-      observation_list = observations.to_a
-      decision_list = decisions.to_a
+      play_list, observation_list, decision_list = plays.to_a, observations.to_a, decisions.to_a
+      poll_list, gap_list, submission_list = polls.to_a, gaps.to_a, submissions.to_a
       subjects = ListeningObservation.where(id: decision_list.map(&:subject_id)).includes(:listening_source).index_by(&:id)
-      polls = ListeningPoll.where(created_at: @since..).includes(:listening_source).order(:started_at)
-      gaps = ListeningGap.where(created_at: @since..).includes(:listening_source, :listening_poll).order(:gap_from)
-      submissions = ListenSubmission.where(received_at: @since..).or(ListenSubmission.where(updated_at: @since..))
-                                    .includes(:listening_source).order(:received_at, :id)
-      user_ids = (plays_list.map(&:user_id) + observation_list.map(&:user_id) + decision_list.map(&:user_id) +
-                  polls.map(&:user_id) + gaps.map(&:user_id) + submissions.map(&:user_id) + User.where(created_at: @since..).pluck(:id)).uniq
-      source_ids = (observation_list.map(&:listening_source_id) + polls.map(&:listening_source_id) + gaps.map(&:listening_source_id) +
-                    submissions.map(&:listening_source_id) + subjects.values.map(&:listening_source_id)).uniq
-      sources = ListeningSource.where(id: source_ids).order(:id).to_a
-      providers = (plays_list.map(&:source) + sources.map(&:provider)).uniq.sort
+      sources = ListeningSource.where(id: (observation_list + poll_list + gap_list + submission_list + subjects.values).map(&:listening_source_id).uniq).order(:id).to_a
+      user_ids = (play_list + observation_list + decision_list + sources).map(&:user_id) + decision_list.map(&:decided_by_id) +
+                 User.where(created_at: @since..).pluck(:id)
+      users = DeltaFingerprint.user_keys(user_ids)
+      fp = DeltaFingerprint::Lines.new(users)
+      providers = (play_list.map(&:source) + sources.map(&:provider)).uniq.sort
+      digests = Hash.new { |h, k| h[k] = [] }
+      sign = ->(type, line) { DeltaFingerprint.digest(line).tap { digests[type] << _1 } }
 
       emit.call(type: "header", format: FORMAT, since: DeltaFingerprint.time(@since), exported_at: DeltaFingerprint.time(Time.current),
                 database: ApplicationRecord.connection.current_database, database_identity: DeltaFingerprint.database_identity,
                 providers: providers, uncarried: uncarried)
-      User.where(id: user_ids).includes(:identities).order(:created_at, :id).each { |u| emit.call(user(u)) }
+      User.where(id: users.keys).includes(:identities).order(:created_at, :id).each { |u| emit.call(user(u)) }
       sources.each { |s| emit.call(source(s)) }
-      plays_list.each { |p| emit.call(type: "play", **DeltaFingerprint.play_identity(p), removed_at: DeltaFingerprint.time(p.removed_at), seq: p.seq, created_at: DeltaFingerprint.time(p.created_at), variant: variant(p.name_variant)) }
-      observation_list.each { |o| emit.call(observation(o)) }
+      play_list.each do |p|
+        emit.call(type: "play", **DeltaFingerprint.play_identity(p), removed_at: DeltaFingerprint.time(p.removed_at),
+                  created_at: DeltaFingerprint.time(p.created_at), variant: variant(p.name_variant), fp: sign.("play", fp.play(p)))
+      end
+      observation_list.each { |o| emit.call(observation(o).merge(fp: sign.("observation", fp.observation(o)))) }
       decision_list.each do |d|
         subject = subjects.fetch(d.subject_id)
         emit.call(type: "decision", subject: DeltaFingerprint.observation_key(subject), action: d.action, source: d.source,
-                  decided_by_id: d.decided_by_id, details: d.details, created_at: DeltaFingerprint.time(d.created_at))
+                  decided_by_id: d.decided_by_id, details: d.details, created_at: DeltaFingerprint.time(d.created_at), fp: sign.("decision", fp.decision(subject, d)))
       end
-      polls.each { |p| emit.call(type: "poll", source: source_key(p.listening_source), row: p.attributes.except("id", "listening_source_id")) }
-      gaps.each do |g|
-        emit.call(type: "gap", source: source_key(g.listening_source), poll_started_at: DeltaFingerprint.time(g.listening_poll&.started_at),
-                  row: g.attributes.except("id", "listening_source_id", "listening_poll_id"))
+      poll_list.each do |p|
+        emit.call(type: "poll", source: DeltaFingerprint.source_key(p.listening_source), row: p.attributes.except("id", "listening_source_id"), fp: sign.("poll", fp.poll(p)))
       end
-      submissions.each { |s| emit.call(type: "submission", source: source_key(s.listening_source), row: s.attributes.except("id", "listening_source_id")) }
+      gap_list.each do |g|
+        emit.call(type: "gap", source: DeltaFingerprint.source_key(g.listening_source), poll_started_at: DeltaFingerprint.time(g.listening_poll&.started_at),
+                  row: g.attributes.except("id", "listening_source_id", "listening_poll_id"), fp: sign.("gap", fp.gap(g)))
+      end
+      submission_list.each do |s|
+        emit.call(type: "submission", source: DeltaFingerprint.source_key(s.listening_source), row: s.attributes.except("id", "listening_source_id"),
+                  fp: sign.("submission", fp.submission(s)))
+      end
 
-      fingerprint = DeltaFingerprint.from_database(plays: plays_list, observations: observation_list, decisions: decision_list.map { |d| [ subjects.fetch(d.subject_id), d ] })
-      io.puts({ type: "end", lines: lines, sha256: digest.hexdigest, counts: fingerprint[:counts], fingerprint: fingerprint[:sha256] }.to_json)
-      fingerprint
+      result = DeltaFingerprint.aggregate(%w[play observation decision poll gap submission].index_with { digests[_1] })
+      io.puts({ type: "end", lines: lines, sha256: digest.hexdigest, counts: result[:counts], fingerprint: result[:sha256] }.to_json)
+      result
     end
 
     # Rows written since `since` in tables this file doesn't carry, by table: listed, never silently dropped.
@@ -96,8 +105,11 @@ module Listening
          where table_schema = 'public' and column_name = 'created_at' order by 1
       SQL
       (tables - CARRIED - NOT_NEEDED).filter_map do |table|
-        count = connection.select_value("select count(*) from #{connection.quote_table_name(table)} where created_at >= #{connection.quote(@since)}").to_i
-        count = ReviewDecision.where(created_at: @since..).where.not(subject_type: "ListeningObservation").count if table == "review_decisions"
+        count = if table == "review_decisions"
+          ReviewDecision.where(created_at: @since..).where.not(subject_type: "ListeningObservation").count
+        else
+          connection.select_value("select count(*) from #{connection.quote_table_name(table)} where created_at >= #{connection.quote(@since)}").to_i
+        end
         [ table, count ] if count.positive?
       end.to_h
     end
@@ -111,12 +123,10 @@ module Listening
     end
 
     def source(s)
-      { type: "source", provider: s.provider, account: s.external_account_id, user_id: s.user_id, display_name: s.display_name, state: s.state,
+      { type: "source", **DeltaFingerprint.source_key(s), user_id: s.user_id, display_name: s.display_name, state: s.state,
         connected_at: DeltaFingerprint.time(s.connected_at), covered_from: DeltaFingerprint.time(s.covered_from),
         high_water_at: DeltaFingerprint.time(s.high_water_at), last_new_play_at: DeltaFingerprint.time(s.last_new_play_at) }
     end
-
-    def source_key(s) = { provider: s.provider, account: s.external_account_id }
 
     def variant(v) = NameVariant::IDENTITY_FIELDS.index_with { |field| v.public_send(field) }
 
@@ -127,7 +137,7 @@ module Listening
         isrc: o.isrc, context: o.context, link_state: o.link_state, linked_by: o.linked_by, match_evidence: o.match_evidence,
         received_at: DeltaFingerprint.time(o.received_at), last_seen_at: DeltaFingerprint.time(o.last_seen_at), times_seen: o.times_seen,
         later_values: o.later_values, created_at: DeltaFingerprint.time(o.created_at), updated_at: DeltaFingerprint.time(o.updated_at),
-        play: o.scrobble && DeltaFingerprint.play_identity(o.scrobble).merge(seq: o.scrobble.seq) }
+        play: o.scrobble && DeltaFingerprint.play_identity(o.scrobble) }
     end
   end
 end

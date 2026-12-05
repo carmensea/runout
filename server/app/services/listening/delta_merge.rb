@@ -1,29 +1,36 @@
 module Listening
   # Merges a DeltaExport file into this database: the rollback from Voyager to Railway
   # (docs/voyager-migration.md §7, R2). Both databases descend from the same restore, so the file's
-  # decisions are carried as they were made, not decided again: a play keeps its time, source and name
-  # variant; an observation keeps its timestamps, evidence, seen count and the play it attests.
+  # decisions are carried as they were made, not decided again.
   #
-  # - Every user is matched by a stable key: the UUID, which a pg_dump restore keeps, cross-checked
-  #   against the sign-in identities (provider, uid). A UUID whose identities belong to another user
-  #   here is refused. A user missing here is found by identity, or created with the same UUID and its
-  #   identities, without credentials (they sign in again).
-  # - A source is matched by (provider, account) and must belong to the same user. One missing here
-  #   (Navidrome, typically) is created disconnected, with no credentials and no token.
-  # - Already here means the same: a play is found through an observation of it, or by user, time,
-  #   source and variant among plays written since the export's start; an observation by (source,
-  #   event ID). Found rows are never rewritten. Only seen counts move forward, and a report still
-  #   waiting for review here takes the decision made there.
-  # - Anything that disagrees is a conflict: listed, never forced.
+  # - Users are matched by UUID (a pg_dump restore keeps them), cross-checked against their sign-in
+  #   identities (provider, uid): a UUID whose identity belongs to another user here is refused; a user
+  #   whose UUID is missing but whose identity matches is mapped; a user missing altogether is created
+  #   with the same UUID and identities, without credentials (they sign in again).
+  # - Sources are matched by (provider, account), or by (user, provider) for per-user sources (Last.fm,
+  #   Navidrome); they must belong to the same user. A missing one is created without credentials or
+  #   token (Last.fm's connected, as Runout creates it; others disconnected).
+  # - Plays are found through the file's observations of them first, then by their exact identity: user,
+  #   time, slot (`seq`), source and variant. Observations by (source, event ID).
+  # - Rows found here are never overwritten with something else. What changed there since the freeze on
+  #   a row this database hasn't touched since is carried: a removal, a review decided, later values, a
+  #   gap resolved, a submission's processing state. Seen counts only move forward. Anything else that
+  #   disagrees is a conflict, listed with its key.
   #
-  # All in one transaction, which commits only if the verification that follows the merge passes: every
-  # carried event found once, counts equal, and the fingerprint (DeltaFingerprint) computed here equals
-  # the exporting database's. A dry run does everything, reports, and rolls back. Repeating adds nothing.
+  # One transaction (a savepoint when nested), committed only when verification passes: every record
+  # of the file found here, its fingerprint line equal to the file's. Conflicts block the commit unless
+  # accepted by the digest of their exact list (`accept_conflicts:`, from the dry run), and then only
+  # if every verification difference is one of those conflicts. A dry run does everything, reports, and
+  # rolls back. Repeating adds nothing.
   class DeltaMerge
     class Refused < StandardError; end
 
+    Problem = Data.define(:key, :reason) { def to_s = "#{key}: #{reason}" }
     Verification = Data.define(:ok, :expected, :found, :problems)
-    Report = Data.define(:tally, :conflicts, :uncarried, :verification, :committed)
+    Report = Data.define(:tally, :conflicts, :conflict_digest, :uncarried, :verification, :committed, :accepted) do
+      # Nothing would be written: a second pass over a merged file.
+      def unchanged? = tally.none? { |key, count| count.positive? && !key.to_s.end_with?("_present") }
+    end
 
     def initialize(path_or_io) = @input = path_or_io
 
@@ -37,29 +44,30 @@ module Listening
 
       @tally = Hash.new(0)
       @conflicts = []
-      verification = nil
-      committed = false
-      ApplicationRecord.transaction do
+      report = nil
+      ApplicationRecord.transaction(requires_new: true) do
         merge!(records)
         verification = verify(records)
-        accepted = @conflicts.any? && accept_conflicts.to_s == @conflicts.size.to_s
+        digest = self.class.digest(@conflicts)
+        conflict_keys = @conflicts.map(&:key)
+        accepted = @conflicts.any? && accept_conflicts.to_s == digest && verification.problems.all? { conflict_keys.include?(_1.key) }
         committed = !dry_run && ((verification.ok && @conflicts.empty?) || accepted)
+        report = Report.new(tally: @tally.sort.to_h, conflicts: @conflicts, conflict_digest: (digest if @conflicts.any?),
+                            uncarried: records.fetch("header").first["uncarried"], verification: verification, committed: committed, accepted: accepted)
         raise ActiveRecord::Rollback unless committed
       end
-      Report.new(tally: @tally.sort.to_h, conflicts: @conflicts, uncarried: records.fetch("header").first["uncarried"],
-                 verification: verification, committed: committed)
+      report
     end
 
-    # Read-only: is everything in the file here, the same? For checking again after a merge.
-    def verify!(confirm_database:)
-      records = prepare!(confirm_database)
-      @tally = Hash.new(0)
-      @conflicts = []
-      @read_only = true
-      map_users!(records)
-      map_sources!(records)
-      verify(records, @conflicts)
+    # Checks a merged file again: the merge run once more and rolled back. Verified when it would change
+    # nothing, and every record is here and equal, or differs only by the accepted conflicts.
+    def verify!(confirm_database:, accept_conflicts: nil)
+      report = run!(confirm_database: confirm_database, dry_run: true, accept_conflicts: accept_conflicts)
+      ok = report.unchanged? && ((report.verification.ok && report.conflicts.empty?) || report.accepted)
+      [ ok, report ]
     end
+
+    def self.digest(conflicts) = Digest::SHA256.hexdigest(conflicts.map(&:to_s).sort.join("\n"))[0, 16]
 
     private
 
@@ -68,15 +76,13 @@ module Listening
       raise Refused, "#{database} is protected: merge into a copy" if ArchiveMerge::PROTECTED_DATABASES.include?(database)
       raise Refused, "CONFIRM_DATABASE must name #{database}" unless confirm_database == database
 
-      records = read!
-      header = records.fetch("header").first
+      @records ||= read!
+      header = @records.fetch("header").first
       here = DeltaFingerprint.database_identity
-      if here && header["database_identity"] == here && header["database"] == database
-        raise Refused, "this is the database the file was exported from"
-      end
+      raise Refused, "this is the database the file was exported from" if here && header["database_identity"] == here && header["database"] == database
 
       @since = Time.iso8601(header.fetch("since"))
-      records
+      @records
     end
 
     def read!
@@ -96,9 +102,12 @@ module Listening
       raise Refused, "the file is truncated or altered"
     end
 
+    def conflict(key, reason) = @conflicts << Problem.new(key: key, reason: reason)
+    def untouched_here?(row) = row.updated_at < @since
+
     def merge!(records)
       map_users!(records)
-      map_sources!(records)
+      map_sources!(records, create: true)
       @users.values.uniq.sort.each do |id|
         ApplicationRecord.connection.execute(ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(hashtext(?))", format(Recorder::LOCK, id) ]))
       end
@@ -127,9 +136,7 @@ module Listening
           raise Refused, "user #{row["id"]}: their sign-in identities belong to several users here"
         elsif owners.one?
           @users[row["id"]] = owners.first
-          @tally[:users_matched_by_identity] += 1
-        elsif @read_only
-          @conflicts << "user #{row["id"]}: not here"
+          @tally[:users_matched_by_identity_present] += 1
         else
           create_user!(row)
         end
@@ -148,92 +155,95 @@ module Listening
 
     def user(id) = @users.fetch(id) { raise Refused, "the file refers to user #{id} without carrying them" }
 
-    def map_sources!(records)
+    def map_sources!(records, create:)
       @sources = {}
       records.fetch("source", []).each do |row|
-        key = [ row["provider"], row["account"] ]
-        source = ListeningSource.find_by(provider: row["provider"], external_account_id: row["account"])
+        owner = user(row["user_id"])
+        per_user = DeltaFingerprint::PER_USER_SOURCES[row["provider"]]
+        source = if per_user then ListeningSource.find_by(provider: row["provider"], user_id: owner)
+        else ListeningSource.find_by(provider: row["provider"], external_account_id: row["account"])
+        end
         if source
-          raise Refused, "#{row["provider"]} source #{source.id} belongs to another user here" unless source.user_id == user(row["user_id"])
-        elsif @read_only
-          next @conflicts << "#{row["provider"]} source for user #{row["user_id"]}: not here"
-        else
-          now = Time.current
-          source = ListeningSource.create!(user_id: user(row["user_id"]), provider: row["provider"], external_account_id: row["account"],
-                                           display_name: row["display_name"], state: "disconnected", connected_at: row["connected_at"], disconnected_at: now)
+          raise Refused, "#{row["provider"]} source #{source.id} belongs to another user here" unless source.user_id == owner
+        elsif create
+          lastfm = row["provider"] == "lastfm"
+          source = ListeningSource.create!(user_id: owner, provider: row["provider"], external_account_id: per_user ? per_user.(owner) : row["account"],
+                                           display_name: row["display_name"], state: lastfm ? "connected" : "disconnected",
+                                           connected_at: row["connected_at"], disconnected_at: (Time.current unless lastfm))
           @tally[:sources_created] += 1
         end
-        @sources[key] = source
+        @sources[[ row["provider"], row["account"] ]] = source
       end
     end
 
     def source(key) = @sources.fetch([ key["provider"], key["account"] ]) { raise Refused, "the file refers to a source it doesn't carry" }
 
-    # --- finding what is already here (shared by merge and verify) ---
+    # --- finding what is already here (shared by merge and verification) ---
 
     def target_observation(key)
       source = @sources[[ key["provider"], key["account"] ]] or return
       ListeningObservation.find_by(listening_source_id: source.id, source_event_id: key["source_event_id"])
     end
 
-    def same_play?(scrobble, row)
-      scrobble.user_id == @users[row["user_id"]] && scrobble.source == row["source"] &&
-        DeltaFingerprint.time(scrobble.played_at) == row["played_at"] && scrobble.name_variant.variant_hash.unpack1("H*") == row["variant_hash"]
+    def play_key(row) = row.values_at("user_id", "source", "played_at", "seq", "variant_hash")
+    def play_label(row) = "play #{row["source"]} #{row["played_at"]} seq #{row["seq"]}"
+    def observation_label(row) = "observation #{row["provider"]} #{row["source_event_id"]}"
+
+    def same_play?(scrobble, row, seq: true)
+      scrobble.user_id == @users[row["user_id"]] && scrobble.source == row["source"] && DeltaFingerprint.time(scrobble.played_at) == row["played_at"] &&
+        DeltaFingerprint.hex(scrobble.name_variant) == row["variant_hash"] && (!seq || scrobble.seq == row["seq"])
     end
 
-    def play_key(row) = row.values_at("user_id", "source", "played_at", "variant_hash", "seq")
-
-    # A play the file carries: through an observation of it already here, or among plays written here
-    # since the export's start with the same user, source, time and variant, not taken by another.
-    def locate_play(row, records, taken)
+    # Through the file's observations of it first (their play here), then by exact identity, slot included.
+    def locate_play(row, records)
       return unless @users[row["user_id"]]
 
-      attesting = records.fetch("observation", []).select { |o| o["play"] && play_key(o["play"]) == play_key(row) }
-      attesting.each do |o|
+      @attesting ||= records.fetch("observation", []).select { _1["play"] }.group_by { play_key(_1["play"]) }
+      @attesting.fetch(play_key(row), []).each do |o|
         scrobble = target_observation(o)&.scrobble
-        return scrobble if scrobble && same_play?(scrobble, row) && !taken.include?(scrobble.id)
+        return scrobble if scrobble && same_play?(scrobble, row, seq: false)
       end
-      Scrobble.joins(:name_variant).where(user_id: user(row["user_id"]), source: row["source"], played_at: Time.iso8601(row["played_at"]),
-                                          created_at: @since.., name_variants: { variant_hash: [ row["variant_hash"] ].pack("H*") })
-              .where.not(id: taken.to_a).order(:seq).first
+      at_slot(row)
     end
 
-    # A play written before the export's start: same slot, source and variant as there.
-    def older_play(ref)
+    def at_slot(ref)
       return unless @users[ref["user_id"]]
 
-      at = Time.iso8601(ref["played_at"])
-      exact = Scrobble.find_by(user_id: user(ref["user_id"]), played_at: at, seq: ref["seq"])
-      return exact if exact && same_play?(exact, ref)
-
-      candidates = Scrobble.joins(:name_variant).where(user_id: user(ref["user_id"]), source: ref["source"], played_at: at,
-                                                       name_variants: { variant_hash: [ ref["variant_hash"] ].pack("H*") }).limit(2).to_a
-      candidates.first if candidates.one?
+      scrobble = Scrobble.find_by(user_id: @users[ref["user_id"]], played_at: Time.iso8601(ref["played_at"]), seq: ref["seq"])
+      scrobble if scrobble && same_play?(scrobble, ref)
     end
 
-    def target_play(ref)
-      return unless ref
-
-      @plays&.fetch(play_key(ref), nil) || older_play(ref)
-    end
+    def target_play(ref) = ref && (@plays[play_key(ref)] || at_slot(ref))
 
     # --- merging ---
 
     def merge_play(row, records)
-      existing = locate_play(row, records, @plays.values.to_set(&:id))
+      label = play_label(row)
+      existing = locate_play(row, records)
       if existing
-        @tally[:plays_present] += 1
-        @conflicts << "play #{row["source"]} #{row["played_at"]}: removed #{row["removed_at"] ? "there" : "here"} only" if DeltaFingerprint.time(existing.removed_at) != row["removed_at"]
-        return @plays[play_key(row)] = existing
+        @plays[play_key(row)] = existing
+        conflict(label, "stored here at seq #{existing.seq}") if existing.seq != row["seq"]
+        theirs = row["removed_at"]
+        ours = DeltaFingerprint.time(existing.removed_at)
+        if ours == theirs then @tally[:plays_present] += 1
+        elsif ours.nil?
+          ListeningStorage.writing_for(row["source"]) { existing.update_columns(removed_at: Time.iso8601(theirs)) }
+          @tally[:plays_removed_carried] += 1
+        else conflict(label, theirs ? "removed at another time here" : "removed here only")
+        end
+        return
       end
 
       ListeningStorage.writing_for(row["source"]) do
-        variant = variant_for(row["variant"])
         at = Time.iso8601(row["played_at"])
-        taken = Scrobble.where(user_id: user(row["user_id"]), played_at: at)
-        seq = taken.exists?(seq: row["seq"]) ? taken.maximum(:seq) + 1 : row["seq"]
-        @plays[play_key(row)] = Scrobble.create!(user_id: user(row["user_id"]), played_at: at, seq: seq, name_variant: variant, source: row["source"],
-                                                 removed_at: row["removed_at"], created_at: row["created_at"])
+        slots = Scrobble.where(user_id: user(row["user_id"]), played_at: at)
+        seq = row["seq"]
+        if slots.exists?(seq: seq)
+          seq = slots.maximum(:seq) + 1
+          conflict(label, "slot taken here by another play; stored at seq #{seq}")
+        end
+        @plays[play_key(row)] = Scrobble.create!(user_id: user(row["user_id"]), played_at: at, seq: seq, name_variant: variant_for(row["variant"]),
+                                                 source: row["source"], removed_at: row["removed_at"], created_at: row["created_at"])
       end
       @tally[:plays_created] += 1
     end
@@ -248,16 +258,18 @@ module Listening
       variant.reload
     end
 
+    REPORTED = %w[reported_at_raw timestamp_kind duration_ms provider_track_id provider_album_id provider_artist_ids isrc context].freeze
+
     def merge_observation(row)
-      label = "#{row["provider"]} #{row["source_event_id"]}"
+      label = observation_label(row)
       play = target_play(row["play"])
-      return @conflicts << "#{label}: the play it attests isn't here" if row["play"] && !play
+      return conflict(label, "the play it attests isn't here") if row["play"] && !play
 
       existing = target_observation(row)
       ListeningStorage.writing_for(row["provider"]) do
         if existing then update_observation(existing, row, play, label)
         elsif play && ListeningObservation.exists?(scrobble_id: play.id, provider: row["provider"])
-          @conflicts << "#{label}: its play is already attested by another #{row["provider"]} report here"
+          conflict(label, "its play is already attested by another #{row["provider"]} report here")
         else
           create_observation(row, play)
         end
@@ -265,82 +277,128 @@ module Listening
     end
 
     def create_observation(row, play)
-      source = source(row)
       ListeningObservation.create!(
-        user_id: user(row["user_id"]), listening_source: source, provider: row["provider"], source_event_id: row["source_event_id"],
-        reported_at: row["reported_at"], reported_at_raw: row["reported_at_raw"], timestamp_kind: row["timestamp_kind"],
-        duration_ms: row["duration_ms"], name_variant: variant_for(row["variant"]), provider_track_id: row["provider_track_id"],
-        provider_album_id: row["provider_album_id"], provider_artist_ids: row["provider_artist_ids"], isrc: row["isrc"], context: row["context"],
-        scrobble: play, link_state: row["link_state"], linked_by: row["linked_by"], match_evidence: row["match_evidence"],
-        received_at: row["received_at"], last_seen_at: row["last_seen_at"], times_seen: row["times_seen"], later_values: row["later_values"],
-        created_at: row["created_at"], updated_at: row["updated_at"]
+        user_id: user(row["user_id"]), listening_source: source(row), provider: row["provider"], source_event_id: row["source_event_id"],
+        reported_at: row["reported_at"], name_variant: variant_for(row["variant"]), scrobble: play, link_state: row["link_state"], linked_by: row["linked_by"],
+        match_evidence: row["match_evidence"], received_at: row["received_at"], last_seen_at: row["last_seen_at"], times_seen: row["times_seen"],
+        later_values: row["later_values"], created_at: row["created_at"], updated_at: row["updated_at"], **row.slice(*REPORTED)
       )
       @tally[:observations_created] += 1
     end
 
     def update_observation(existing, row, play, label)
-      if existing.link_state == row["link_state"] && existing.scrobble_id == play&.id
-        seen = { times_seen: [ existing.times_seen, row["times_seen"] ].max, last_seen_at: [ existing.last_seen_at, Time.iso8601(row["last_seen_at"]) ].max }
-        seen[:later_values] = row["later_values"] if existing.later_values.nil? && row["later_values"]
-        existing.assign_attributes(seen)
-        @tally[existing.changed? ? :observations_seen_again : :observations_present] += 1
-        existing.save! if existing.changed?
-      elsif existing.link_state == "pending_review" && row["link_state"] != "pending_review"
+      fields = row["variant"].symbolize_keys
+      same_report = existing.name_variant.variant_hash == NameVariant.hash_for(fields.merge(album_name: fields[:album_name] || "")) &&
+                    REPORTED.all? { |field| DeltaFingerprint.canonical(existing.public_send(field)) == DeltaFingerprint.canonical(row[field]) }
+      return conflict(label, "reported differently here") unless same_report
+
+      decided_there = existing.link_state == "pending_review" && row["link_state"] != "pending_review"
+      if existing.link_state == row["link_state"] && existing.scrobble_id == play&.id &&
+         DeltaFingerprint.canonical(existing.match_evidence) == DeltaFingerprint.canonical(row["match_evidence"]) && existing.linked_by == row["linked_by"]
+        carry_seen(existing, row, label)
+      elsif decided_there && untouched_here?(existing)
         if play && ListeningObservation.where.not(id: existing.id).exists?(scrobble_id: play.id, provider: row["provider"])
-          return @conflicts << "#{label}: decided there, but its play is already attested by another #{row["provider"]} report here"
+          return conflict(label, "decided there, but its play is already attested by another #{row["provider"]} report here")
         end
 
-        existing.update!(link_state: row["link_state"], linked_by: row["linked_by"], scrobble: play, match_evidence: row["match_evidence"])
+        existing.update!(link_state: row["link_state"], linked_by: row["linked_by"], scrobble: play, match_evidence: row["match_evidence"],
+                         later_values: row["later_values"], times_seen: [ existing.times_seen, row["times_seen"] ].max)
         @tally[:reviews_carried] += 1
       else
-        @conflicts << "#{label}: #{row["link_state"]} there, #{existing.link_state} here"
+        conflict(label, "#{row["link_state"]} there, #{existing.link_state} here")
       end
+    end
+
+    # Seen counts move forward; later values changed there are carried if this row is untouched since.
+    def carry_seen(existing, row, label)
+      existing.assign_attributes(times_seen: [ existing.times_seen, row["times_seen"] ].max,
+                                 last_seen_at: [ existing.last_seen_at, Time.iso8601(row["last_seen_at"]) ].max)
+      if DeltaFingerprint.canonical(existing.later_values) != DeltaFingerprint.canonical(row["later_values"])
+        if untouched_here?(existing) then existing.later_values = row["later_values"]
+        else conflict(label, "later values differ, and changed here too")
+        end
+      end
+      if existing.changed?
+        existing.save!
+        @tally[:observations_updated] += 1
+      else
+        @tally[:observations_present] += 1
+      end
+    end
+
+    def target_decision(row, observation)
+      observation && ReviewDecision.find_by(subject_type: "ListeningObservation", subject_id: observation.id, action: row["action"],
+                                            created_at: Time.iso8601(row["created_at"]))
     end
 
     def merge_decision(row)
       observation = target_observation(row["subject"])
-      return @conflicts << "decision on #{row["subject"]["source_event_id"]}: its report isn't here" unless observation
-
-      created = Time.iso8601(row["created_at"])
-      scope = ReviewDecision.where(subject_type: "ListeningObservation", subject_id: observation.id, action: row["action"], created_at: created)
-      return @tally[:decisions_present] += 1 if scope.exists?
+      return conflict("decision on #{row["subject"]["source_event_id"]}", "its report isn't here") unless observation
+      return @tally[:decisions_present] += 1 if target_decision(row, observation)
 
       by = row["decided_by_id"] && @users.fetch(row["decided_by_id"], row["decided_by_id"])
       ListeningStorage.writing_for(row["subject"]["provider"]) do
         ReviewDecision.create!(user_id: observation.user_id, subject_type: "ListeningObservation", subject_id: observation.id, action: row["action"],
-                               source: row["source"], decided_by_id: (by if User.exists?(by)), details: row["details"], created_at: created)
+                               source: row["source"], decided_by_id: (by if User.exists?(by)), details: row["details"], created_at: row["created_at"])
       end
       @tally[:decisions_created] += 1
     end
 
-    def merge_poll(record)
-      source = source(record["source"])
-      row = record["row"]
-      return @tally[:polls_present] += 1 if source.polls.exists?(started_at: row["started_at"])
+    def target_poll(record) = source(record["source"]).polls.find_by(started_at: record["row"]["started_at"])
+    def target_gap(record) = source(record["source"]).gaps.find_by(gap_from: record["row"]["gap_from"], gap_to: record["row"]["gap_to"])
 
-      source.polls.create!(row.merge("user_id" => source.user_id))
+    def target_submission(record)
+      source(record["source"]).submissions.find_by(received_at: record["row"]["received_at"], body: record["row"]["body"])
+    end
+
+    def merge_poll(record)
+      return @tally[:polls_present] += 1 if target_poll(record)
+
+      source = source(record["source"])
+      source.polls.create!(record["row"].merge("user_id" => source.user_id))
       @tally[:polls_created] += 1
     end
 
     def merge_gap(record)
-      source = source(record["source"])
       row = record["row"]
-      return @tally[:gaps_present] += 1 if source.gaps.exists?(gap_from: row["gap_from"], gap_to: row["gap_to"])
+      if (gap = target_gap(record))
+        same = DeltaFingerprint.time(gap.resolved_at) == row["resolved_at"] && gap.resolution == row["resolution"]
+        if same then @tally[:gaps_present] += 1
+        elsif untouched_here?(gap)
+          gap.update!(resolved_at: row["resolved_at"], resolution: row["resolution"])
+          @tally[:gaps_resolution_carried] += 1
+        else conflict("gap #{row["gap_from"]}", "resolved differently here")
+        end
+        return
+      end
 
+      source = source(record["source"])
       poll = record["poll_started_at"] && source.polls.find_by(started_at: record["poll_started_at"])
       source.gaps.create!(row.merge("user_id" => source.user_id, "listening_poll_id" => poll&.id))
       @tally[:gaps_created] += 1
     end
 
-    # The raw request bodies Navidrome sent, kept as they are (state included). Railway never receives
-    # Navidrome itself; these keep the record complete.
-    def merge_submission(record)
-      source = source(record["source"])
-      row = record["row"]
-      return @tally[:submissions_present] += 1 if source.submissions.exists?(received_at: row["received_at"], body: row["body"])
+    # The raw request bodies Navidrome sent, with their processing state.
+    SUBMISSION_STATE = %w[state attempts next_attempt_at last_error recorded processed_at listens_count].freeze
 
-      ListeningStorage.writing_for(source.provider) { source.submissions.create!(row.merge("user_id" => source.user_id)) }
-      @tally[:submissions_created] += 1
+    def merge_submission(record)
+      row = record["row"]
+      source = source(record["source"])
+      ListeningStorage.writing_for(source.provider) do
+        if (submission = target_submission(record))
+          same = submission.state == row["state"] && DeltaFingerprint.canonical(submission.recorded) == DeltaFingerprint.canonical(row["recorded"]) &&
+                 submission.listens_count == row["listens_count"]
+          if same then @tally[:submissions_present] += 1
+          elsif untouched_here?(submission)
+            submission.update!(row.slice(*SUBMISSION_STATE))
+            @tally[:submissions_state_carried] += 1
+          else conflict("submission #{row["received_at"]}", "#{row["state"]} there, #{submission.state} here, and changed here too")
+          end
+        else
+          source.submissions.create!(row.merge("user_id" => source.user_id))
+          @tally[:submissions_created] += 1
+        end
+      end
     end
 
     def merge_source_state(row)
@@ -354,33 +412,44 @@ module Listening
 
     # --- verification ---
 
-    # Conflicts the merge listed are reported with the report; here only what is missing or differs.
-    def verify(records, problems = [])
-      expected = records.fetch("end").first
-      problems = problems.dup
-      taken = Set.new
-      missing = ->(line) { problems << line and nil }
-      plays = records.fetch("play", []).filter_map do |row|
-        found = locate_play(row, records, taken)
-        next missing.("play #{row["source"]} #{row["played_at"]}: not here") unless found
+    # Every record of the file found here, and its fingerprint line equal to the file's digest.
+    def verify(records)
+      users = DeltaFingerprint.user_keys(@users.values)
+      lines = DeltaFingerprint::Lines.new(users)
+      # The file names users by their UUID there; the lines name them by identity, the same on both sides.
+      problems = []
+      digests = Hash.new { |h, k| h[k] = [] }
+      check = lambda do |type, row, label, found, line|
+        return problems << Problem.new(key: label, reason: "not here") unless found
 
-        taken << found.id
-        found
+        digest = DeltaFingerprint.digest(line.call(found))
+        digests[type] << digest
+        problems << Problem.new(key: label, reason: "differs here") unless digest == row["fp"]
       end
-      observations = records.fetch("observation", []).filter_map do |row|
-        target_observation(row) || missing.("#{row["provider"]} #{row["source_event_id"]}: not here")
+
+      taken = {}
+      records.fetch("play", []).each do |row|
+        found = locate_play(row, records)
+        found = nil if found && taken[found.id]
+        taken[found.id] = true if found
+        check.("play", row, play_label(row), found, ->(p) { lines.play(p) })
       end
-      decisions = records.fetch("decision", []).filter_map do |row|
+      records.fetch("observation", []).each do |row|
+        check.("observation", row, observation_label(row), target_observation(row), ->(o) { lines.observation(o) })
+      end
+      records.fetch("decision", []).each do |row|
         observation = target_observation(row["subject"])
-        decision = observation && ReviewDecision.find_by(subject_type: "ListeningObservation", subject_id: observation.id, action: row["action"],
-                                                         created_at: Time.iso8601(row["created_at"]))
-        decision ? [ observation, decision ] : missing.("decision on #{row["subject"]["source_event_id"]}: not here")
+        check.("decision", row, "decision on #{row["subject"]["source_event_id"]}", target_decision(row, observation), ->(d) { lines.decision(observation, d) })
       end
-      found = DeltaFingerprint.from_database(plays: plays, observations: observations, decisions: decisions)
-      problems << "counts differ" unless found[:counts] == expected["counts"]
-      problems << "fingerprint differs" unless found[:sha256] == expected["fingerprint"]
-      Verification.new(ok: problems.empty?, expected: { counts: expected["counts"], fingerprint: expected["fingerprint"] },
-                       found: found.transform_keys { _1 == :sha256 ? :fingerprint : _1 }, problems: problems.uniq)
+      records.fetch("poll", []).each { |r| check.("poll", r, "poll #{r["row"]["started_at"]}", target_poll(r), ->(p) { lines.poll(p) }) }
+      records.fetch("gap", []).each { |r| check.("gap", r, "gap #{r["row"]["gap_from"]}", target_gap(r), ->(g) { lines.gap(g) }) }
+      records.fetch("submission", []).each { |r| check.("submission", r, "submission #{r["row"]["received_at"]}", target_submission(r), ->(s) { lines.submission(s) }) }
+
+      expected = records.fetch("end").first
+      found = DeltaFingerprint.aggregate(%w[play observation decision poll gap submission].index_with { digests[_1] })
+      Verification.new(ok: problems.empty? && found[:sha256] == expected["fingerprint"] && found[:counts] == expected["counts"],
+                       expected: { counts: expected["counts"], fingerprint: expected["fingerprint"] },
+                       found: { counts: found[:counts], fingerprint: found[:sha256] }, problems: problems)
     end
   end
 end

@@ -1,8 +1,8 @@
 require "test_helper"
 
-# The rollback from Voyager to Railway (docs/voyager-migration.md §7, R2), with two synthetic users.
-# Both "databases" live in the test database: everything recorded after the cutover is exported, then
-# removed (what is left is Railway, frozen at the cutover), then merged back.
+# The rollback from Voyager to Railway (docs/voyager-migration.md §7, R2), with synthetic users. Both
+# "databases" live in the test database: everything Voyager recorded or changed after the freeze is
+# exported, then undone (what is left is Railway, frozen at the cutover), then merged back.
 class Listening::DeltaMergeTest < ActiveSupport::TestCase
   include HistoryHelpers
 
@@ -21,7 +21,11 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
     @bob.identities.create!(provider: "lastfm", uid: "bob")
     @alice_spotify = spotify_source(@alice, "alice-spotify")
     @bob_spotify = spotify_source(@bob, "bob-spotify")
+    @navidrome = ListeningSource.create!(user: @alice, provider: "navidrome", external_account_id: "navidrome:#{@alice.id}", display_name: "Voyager",
+                                         connected_at: BEFORE, ingest_token_digest: "digest-secret")
+    @pending = @navidrome.submissions.create!(user: @alice, body: '{"listen_type":"single","n":1}', listens_count: 1, state: "pending", received_at: BEFORE)
     @bob_lastfm_play = scrobble(@bob, at: BEFORE - 1.hour, variant: variant(track: "Old", artist: "Band", album: "LP"))
+    @to_remove = scrobble(@alice, at: BEFORE - 3.hours, variant: variant(track: "Gone", artist: "Band", album: "LP"))
     @old_report = record(@alice_spotify, spotify_event(BEFORE - 2.hours, "Before")).observation
   end
 
@@ -32,7 +36,7 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
   end
 
   def spotify_source(user, account)
-    ListeningSource.create!(user: user, provider: "spotify", external_account_id: account, display_name: account, connected_at: BEFORE,
+    ListeningSource.create!(user: user, provider: "spotify", external_account_id: account, display_name: account, connected_at: Time.current,
                             credentials: { "refresh_token" => "SECRET-#{account}" })
   end
 
@@ -51,13 +55,17 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
                          mbids: { artist_mbid: nil, track_mbid: "b5d1c1a2-0000-4000-8000-000000000001", album_mbid: nil })
   end
 
+  def lastfm_event(at, track, artist: "Band", album: "LP")
+    Listening::Event.new(provider: "lastfm", source_event_id: "#{at.to_i}:#{track}:0", reported_at: at, reported_at_raw: at.to_i.to_s,
+                         timestamp_kind: "lastfm_start", duration_ms: nil, artist_name: artist, track_name: track, album_name: album,
+                         provider_track_id: nil, provider_album_id: nil, provider_artist_ids: [], isrc: nil, context: nil)
+  end
+
   def record(source, event) = Listening::Recorder.new(source, now: -> { Time.current }).record!(event)
 
-  # What Voyager records after the cutover, for both users and every source.
+  # What Voyager records or changes after the freeze, for every user and every source.
   def voyager_after_cutover!
     travel_to AFTER
-    @navidrome = ListeningSource.create!(user: @alice, provider: "navidrome", external_account_id: "navidrome:#{@alice.id}", display_name: "Voyager",
-                                         connected_at: AFTER, ingest_token_digest: "digest-secret")
     record(@alice_spotify, spotify_event(CUTOVER - 10.minutes, "Missed during the freeze"))
     record(@alice_spotify, spotify_event(CUTOVER + 30.minutes, "Voyager"))
     record(@alice_spotify, spotify_event(BEFORE - 2.hours, "Before")) # seen again
@@ -65,7 +73,10 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
     record(@bob_spotify, spotify_event(CUTOVER + 50.minutes, "Bob's"))
     @linked = record(@bob_spotify, spotify_event(@bob_lastfm_play.played_at + 200, "Old")).observation # attests Bob's older Last.fm play
     @lastfm_new = scrobble(@bob, at: CUTOVER + 5.minutes, variant: variant(track: "Synced", artist: "Band", album: "LP"))
-    @navidrome.submissions.create!(user: @alice, body: '{"listen_type":"single"}', listens_count: 1, state: "processed", received_at: AFTER)
+    # Last.fm synchronisation's reverse rule: Bob's Last.fm report of his Spotify play, kept as an observation.
+    @lastfm_report = record(HistoryImport::LastfmEntries.source_for!(@bob.id), lastfm_event(CUTOVER + 50.minutes - 180, "Bob's")).observation
+    @to_remove.update_columns(removed_at: AFTER)
+    @pending.update!(state: "processed", attempts: 1, processed_at: AFTER, recorded: { "created" => 1 })
     poll = @bob_spotify.polls.create!(user_id: @bob.id, trigger: "schedule", started_at: AFTER, finished_at: AFTER + 1, outcome: "ok")
     @bob_spotify.gaps.create!(user_id: @bob.id, listening_poll: poll, gap_from: AFTER - 1.hour, gap_to: AFTER, detected_at: AFTER)
     @carol = history_user("Carol")
@@ -85,13 +96,15 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
     Listening::DeltaFingerprint.singleton_class.alias_method(:database_identity, :real_identity)
   end
 
-  # Railway: the cutover snapshot. Nothing written after the cutover.
+  # Railway: the cutover snapshot. Nothing written or changed after the freeze.
   def back_to_railway!
     ReviewDecision.where(created_at: CUTOVER..).delete_all
     ListeningObservation.where(received_at: CUTOVER..).delete_all
     @old_report.reload.update_columns(times_seen: 1, last_seen_at: BEFORE, updated_at: BEFORE)
     Scrobble.where(created_at: CUTOVER..).delete_all
-    ListenSubmission.delete_all
+    @to_remove.update_columns(removed_at: nil)
+    ListenSubmission.where(received_at: CUTOVER..).delete_all
+    @pending.update_columns(state: "pending", attempts: 0, processed_at: nil, recorded: {}, updated_at: BEFORE)
     ListeningGap.delete_all
     ListeningPoll.delete_all
     ListeningSource.where(created_at: CUTOVER..).delete_all
@@ -100,42 +113,71 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
   end
 
   def merge!(**options) = with_identity("railway") { Listening::DeltaMerge.new(@file.path).run!(confirm_database: database, **options) }
-  def verify! = with_identity("railway") { Listening::DeltaMerge.new(@file.path).verify!(confirm_database: database) }
+  def verify!(**options) = with_identity("railway") { Listening::DeltaMerge.new(@file.path).verify!(confirm_database: database, **options) }
   def database = ApplicationRecord.connection.current_database
+  def reports = ListeningObservation.where(received_at: CUTOVER..).order(:source_event_id).map { _1.attributes.slice(*REPORT_FIELDS) }
 
-  test "every user's events since the cutover arrive once, with their times, sources and reports, and the fingerprint matches" do
+  REPORT_FIELDS = %w[user_id provider source_event_id reported_at_raw received_at link_state times_seen match_evidence context].freeze
+
+  test "every user's events since the freeze arrive once, with their times, sources and reports, and verify" do
     voyager_after_cutover!
     exported = export!
-    expected = Scrobble.where(created_at: CUTOVER..).order(:played_at).map { |p| [ p.user_id, p.source, p.played_at, p.name_variant.variant_hash ] }
-    reports = ListeningObservation.where(received_at: CUTOVER..).order(:source_event_id)
-                                  .map { |o| o.attributes.slice("user_id", "source_event_id", "reported_at_raw", "received_at", "link_state", "times_seen", "match_evidence") }
+    plays = Scrobble.where(created_at: CUTOVER..).order(:played_at).map { |p| [ p.user_id, p.source, p.played_at, p.seq, p.name_variant.variant_hash ] }
+    before = reports
     back_to_railway!
-    assert_equal 0, Scrobble.where(created_at: CUTOVER..).count
 
     report = merge!
 
-    assert report.committed, report.verification.problems.inspect
-    assert report.verification.ok
+    assert report.committed, report.verification.problems.map(&:to_s).inspect
+    assert_empty report.conflicts
     assert_equal exported[:sha256], report.verification.found[:fingerprint]
-    assert_equal expected, Scrobble.where(created_at: CUTOVER..).order(:played_at).map { |p| [ p.user_id, p.source, p.played_at, p.name_variant.variant_hash ] }
-    assert_equal reports, ListeningObservation.where(received_at: CUTOVER..).order(:source_event_id)
-                                              .map { |o| o.attributes.slice("user_id", "source_event_id", "reported_at_raw", "received_at", "link_state", "times_seen", "match_evidence") }
+    assert_equal plays, Scrobble.where(created_at: CUTOVER..).order(:played_at).map { |p| [ p.user_id, p.source, p.played_at, p.seq, p.name_variant.variant_hash ] }
+    assert_equal before, reports
     assert_equal 2, @old_report.reload.times_seen
     assert_equal({ "lastfm" => 1, "navidrome" => 1, "spotify" => 4 }, Scrobble.where(created_at: CUTOVER..).group(:source).count)
     assert_equal @bob_lastfm_play.id, ListeningObservation.find_by!(source_event_id: @linked.source_event_id).scrobble_id
-    assert_equal 1, ListeningPoll.count
+    assert_equal [ 1, 1, 1 ], [ ListeningPoll.count, ListeningGap.count, ListenSubmission.count ]
     assert_equal ListeningPoll.sole, ListeningGap.sole.listening_poll
-    assert_equal 1, ListenSubmission.count
 
     navidrome = ListeningSource.find_by!(provider: "navidrome")
-    assert_equal [ @alice.id, "disconnected", nil, nil ], [ navidrome.user_id, navidrome.state, navidrome.ingest_token_digest, navidrome.credentials ]
+    assert_equal [ @alice.id, "digest-secret" ], [ navidrome.user_id, navidrome.ingest_token_digest ]
     carol = User.joins(:identities).find_by!(identities: { uid: "carol" })
     assert_nil carol.identities.sole.credentials
-    assert_equal 1, Scrobble.where(user: carol).count
+    assert_equal [ "disconnected", nil ], ListeningSource.find_by!(user: carol).then { [ _1.state, _1.credentials ] }
     assert_equal({ users_created: 1, sources_created: 2, plays_created: 6 }, report.tally.slice(:users_created, :sources_created, :plays_created))
   end
 
-  test "repeating the merge adds nothing and still verifies" do
+  test "a Last.fm report synchronised on Voyager after the freeze carries back, linked to the same play" do
+    voyager_after_cutover!
+    assert_equal "linked", @lastfm_report.link_state
+    export!
+    back_to_railway!
+
+    assert merge!.committed
+
+    source = ListeningSource.find_by!(provider: "lastfm", user: @bob)
+    assert_equal [ @bob.id.to_s, "connected", nil ], [ source.external_account_id, source.state, source.credentials ]
+    carried = ListeningObservation.find_by!(listening_source: source)
+    assert_equal [ "linked", "lastfm_start" ], [ carried.link_state, carried.timestamp_kind ]
+    assert_equal [ "spotify", CUTOVER + 50.minutes ], [ carried.scrobble.source, carried.scrobble.played_at ]
+  end
+
+  test "changes on Voyager to rows older than the freeze carry: a removal, a submission processed, a report seen again" do
+    voyager_after_cutover!
+    export!
+    back_to_railway!
+
+    report = merge!
+
+    assert report.committed
+    assert_equal AFTER, @to_remove.reload.removed_at
+    assert_equal [ "processed", 1, { "created" => 1 } ], @pending.reload.then { [ _1.state, _1.attempts, _1.recorded ] }
+    assert_equal 2, @old_report.reload.times_seen
+    assert_equal 1, report.tally[:plays_removed_carried]
+    assert_equal 1, report.tally[:submissions_state_carried]
+  end
+
+  test "repeating the merge adds nothing, and the check verifies" do
     voyager_after_cutover!
     export!
     back_to_railway!
@@ -144,21 +186,43 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
     report = assert_no_difference([ "Scrobble.count", "ListeningObservation.count", "ListeningPoll.count", "User.count", "ListenSubmission.count" ]) { merge! }
 
     assert report.committed
-    assert_equal 0, report.tally.select { |key, _| key.to_s.end_with?("_created") }.values.sum
-    assert verify!.ok
+    assert report.unchanged?, report.tally.inspect
+    ok, = verify!
+    assert ok
   end
 
-  test "a dry run reports and writes nothing" do
+  test "a dry run reports and writes nothing, even inside an outer transaction" do
     voyager_after_cutover!
     export!
     back_to_railway!
 
-    report = assert_no_difference([ "Scrobble.count", "ListeningObservation.count", "User.count", "ListeningSource.count" ]) { merge!(dry_run: true) }
+    report = assert_no_difference([ "Scrobble.count", "ListeningObservation.count", "User.count", "ListeningSource.count" ]) do
+      ApplicationRecord.transaction { merge!(dry_run: true) }
+    end
 
     assert report.verification.ok
     assert_not report.committed
     assert_equal 6, report.tally[:plays_created]
-    assert_not verify!.ok
+    assert_nil @to_remove.reload.removed_at
+    ok, = verify!
+    assert_not ok
+  end
+
+  test "plays sharing a user, source, second and variant are matched by slot, never swapped" do
+    travel_to AFTER
+    at = CUTOVER + 20.minutes
+    same = variant(track: "Twice", artist: "Band", album: "LP")
+    first = scrobble(@alice, at: at, seq: 0, variant: same)
+    second = scrobble(@alice, at: at, seq: 1, variant: same)
+    export!
+    first.delete # Railway has only the second
+
+    report = merge!
+
+    assert report.committed, report.verification.problems.map(&:to_s).inspect
+    assert_equal [ 0, 1 ], Scrobble.where(user: @alice, played_at: at).order(:seq).pluck(:seq)
+    assert Scrobble.exists?(second.id)
+    assert_equal({ plays_created: 1, plays_present: 1 }, report.tally.slice(:plays_created, :plays_present))
   end
 
   test "Railway's own poller got there first: its plays count as present, nothing doubles" do
@@ -170,8 +234,9 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
 
     report = merge!
 
-    assert report.committed, report.verification.problems.inspect
-    assert_equal 1, Scrobble.joins(:observations).where(listening_observations: { source_event_id: spotify_event(CUTOVER + 50.minutes, "Bob's").source_event_id }).count
+    assert report.committed, report.verification.problems.map(&:to_s).inspect
+    event_id = spotify_event(CUTOVER + 50.minutes, "Bob's").source_event_id
+    assert_equal 1, Scrobble.joins(:observations).where(listening_observations: { source_event_id: event_id }).count
     assert_equal 5, report.tally[:plays_created]
   end
 
@@ -181,16 +246,15 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
     back_to_railway!
     other_bob = history_user("Bob elsewhere")
     Identity.where(uid: "bob").update_all(user_id: other_bob.id)
-    ListeningSource.where(user: @bob).update_all(user_id: other_bob.id)
-    Scrobble.where(user: @bob).update_all(user_id: other_bob.id)
-    ListeningObservation.where(user: @bob).update_all(user_id: other_bob.id)
+    [ ListeningSource, Scrobble, ListeningObservation ].each { _1.where(user: @bob).update_all(user_id: other_bob.id) }
     @bob.delete
 
     report = merge!
 
-    assert report.committed, report.verification.problems.inspect
-    assert_equal 1, report.tally[:users_matched_by_identity]
+    assert report.committed, report.verification.problems.map(&:to_s).inspect
+    assert_equal 1, report.tally[:users_matched_by_identity_present]
     assert_equal 2, Scrobble.where(user: other_bob, created_at: CUTOVER..).count
+    assert_equal other_bob.id.to_s, ListeningSource.find_by!(provider: "lastfm").external_account_id
   end
 
   test "refuses a user whose identity belongs to someone else here, and a source of another user" do
@@ -208,42 +272,79 @@ class Listening::DeltaMergeTest < ActiveSupport::TestCase
     assert_raises(Listening::DeltaMerge::Refused) { merge! }
   end
 
-  test "a disagreement is a conflict: nothing is forced, nothing commits unless that many are accepted" do
+  test "a disagreement is a conflict: nothing is forced, and only the dry run's exact list can be accepted" do
     voyager_after_cutover!
     export!
     back_to_railway!
     travel_to AFTER + 1.hour
-    # Here, Bob's report of his old Last.fm play was already held for review and decided differently.
+    # Here, Bob's report of his old Last.fm play was already recorded and decided differently.
     record(@bob_spotify, spotify_event(@bob_lastfm_play.played_at + 200, "Old"))
     ListeningObservation.find_by!(source_event_id: @linked.source_event_id).update_columns(link_state: "duplicate", scrobble_id: nil)
 
-    report = assert_no_difference("Scrobble.count") { merge! }
-    assert_not report.committed
-    assert_match(/linked there, duplicate here/, report.conflicts.sole)
+    dry = merge!(dry_run: true)
+    assert_match(/linked there, duplicate here/, dry.conflicts.sole.to_s)
+    assert dry.conflict_digest
 
-    report = merge!(accept_conflicts: 1)
+    assert_no_difference("Scrobble.count") { assert_not merge!.committed }
+    assert_not merge!(accept_conflicts: "0000000000000000").committed
+
+    report = merge!(accept_conflicts: dry.conflict_digest)
     assert report.committed
+    assert report.accepted
     assert_equal "duplicate", ListeningObservation.find_by!(source_event_id: @linked.source_event_id).link_state
+    ok, = verify!(accept_conflicts: dry.conflict_digest)
+    assert ok
   end
 
-  test "a report still waiting for review here takes the decision made there" do
+  test "accepting conflicts never waives a difference that isn't one of them" do
+    voyager_after_cutover!
+    export!
+    back_to_railway!
+    travel_to AFTER + 1.hour
+    record(@bob_spotify, spotify_event(@bob_lastfm_play.played_at + 200, "Old"))
+    ListeningObservation.find_by!(source_event_id: @linked.source_event_id).update_columns(link_state: "duplicate", scrobble_id: nil)
+    # Unrelated: Railway holds Bob's poll with another outcome. The merge finds it present; verification doesn't.
+    @bob_spotify.polls.create!(user_id: @bob.id, trigger: "schedule", started_at: AFTER, finished_at: AFTER + 1, outcome: "failed")
+    dry = merge!(dry_run: true)
+
+    report = merge!(accept_conflicts: dry.conflict_digest)
+
+    assert_not report.committed
+    assert(report.verification.problems.any? { _1.key.start_with?("poll") })
+  end
+
+  test "a report that differs here in its evidence or provider data is a conflict, not verified" do
+    voyager_after_cutover!
+    export!
+    back_to_railway!
+    @old_report.reload.update_columns(context: { "type" => "elsewhere" })
+
+    report = merge!
+
+    assert_not report.committed
+    assert_match(/reported differently here/, report.conflicts.sole.to_s)
+  end
+
+  test "a report still waiting for review here takes the decision made there, with its actor" do
     travel_to BEFORE + 1.hour
     pending = record(@alice_spotify, spotify_event(BEFORE + 30.minutes, "Undecided")).observation
     pending.update_columns(link_state: "pending_review", scrobble_id: nil)
+    reviewer = history_user("Reviewer")
     travel_to AFTER
-    Listening::Review.separate!(pending.reload, by: @alice)
+    Listening::Review.separate!(pending.reload, by: reviewer)
     decided = pending.reload.attributes.slice("link_state", "linked_by")
     export!
     ReviewDecision.where(created_at: CUTOVER..).delete_all
-    Scrobble.where(created_at: CUTOVER..).each { |s| ListeningObservation.where(scrobble_id: s.id).update_all(scrobble_id: nil, link_state: "pending_review") }
+    ListeningObservation.where(id: pending.id).update_all(scrobble_id: nil, link_state: "pending_review", linked_by: nil, updated_at: BEFORE + 1.hour)
     Scrobble.where(created_at: CUTOVER..).delete_all
 
     report = merge!
 
-    assert report.committed, report.verification.problems.inspect
+    assert report.committed, report.verification.problems.map(&:to_s).inspect
     assert_equal 1, report.tally[:reviews_carried]
     assert_equal decided, pending.reload.attributes.slice("link_state", "linked_by")
-    assert_equal 1, ReviewDecision.where(subject_id: pending.id).count
+    assert_equal reviewer.id, ReviewDecision.find_by!(subject_id: pending.id).decided_by_id
+    assert_includes File.read(@file.path), reviewer.id
   end
 
   test "the export holds no credentials or tokens" do

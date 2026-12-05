@@ -8,6 +8,10 @@
 #
 #   docker compose -f compose.yaml -f public-tunnel.yml --env-file instance.env up -d app tunnel
 #
+# Needs TUNNEL_UID and TUNNEL_GID in instance.env (boss's IDs): the container runs as boss, so it can read
+# the two boss-owned 0600 files below without loosening their modes. Still unprivileged: no capabilities,
+# read-only root, no new privileges, and none of Voyager's sockets or directories mounted.
+#
 # Needs, in /srv/services/runout (boss, 0600):
 #   cloudflared.yml          from cloudflared.example.yml: the ingress rules (one hostname, the
 #                            ListenBrainz API blocked, everything else 404)
@@ -29,7 +33,7 @@ services:
     read_only: true
     cap_drop: [ ALL ]
     security_opt: [ "no-new-privileges:true" ]
-    user: "65532:65532"
+    user: "${TUNNEL_UID:?}:${TUNNEL_GID:?}"
     volumes:
       - ${RUNOUT_DIR:?}/cloudflared.yml:/etc/cloudflared/config.yml:ro
       - ${RUNOUT_DIR:?}/secrets/cloudflared.json:/etc/cloudflared/credentials.json:ro

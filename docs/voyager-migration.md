@@ -18,13 +18,14 @@ themselves at the first failed check.
 
 | Gate | What it authorises | What it does not |
 |---|---|---|
-| **A. Migration** | Staging (§3), including pointing Navidrome at staging and then at production; the rehearsal with a real backup (§4); the cutover C1–C9 (§5), including freezing Railway's writers, restoring the final dump on Voyager, moving Spotify polling (every account's) and Navidrome to Voyager, and Voyager's backups (§6); step **P**, serving `runout.idlewinny.com` publicly from Voyager through the tunnel (§2.5), if the owner sets `PUBLIC=1`; and the rollback R1/R2 (§7), including carrying every event Voyager recorded into Railway's database and switching the domain back. | Last.fm history import or sync; enrichment; ListenBrainz ingestion; catalogue decisions; deleting anything on Railway. |
+| **A. Migration** | Staging (§3), including pointing Navidrome at staging and then at production; the rehearsal with a real backup (§4); step **A0**, updating Railway to the reviewed commit after a fresh backup and then disconnecting its auto-deploy (§5); the cutover C1–C9 (§5), including freezing Railway's writers, restoring the final dump on Voyager, moving Spotify polling (every account's) and Navidrome to Voyager, and Voyager's backups (§6); step **P**, serving `runout.idlewinny.com` publicly from Voyager through the tunnel (§2.5), if the owner sets `PUBLIC=1`; and the rollback R1/R2 (§7), including carrying every event Voyager recorded into Railway's database and switching the domain back. | Last.fm history import or sync; enrichment; ListenBrainz ingestion; catalogue decisions; deleting anything on Railway. |
 | **B. Last.fm historical import** | The owner-only "Sync from Last.fm" (branch `lastfm-catchup`) on Voyager, for the owner's own Last.fm account, with `LASTFM_HISTORY_STORAGE_ENABLED` on only as that feature needs; and, if R2 ever runs afterwards, carrying those plays to Railway. Prerequisites in §10.1; **not** tied to the 7-day observation. | Another account's Last.fm history; writes to Last.fm; recurring sync beyond what the feature's approval says. |
-| **C. Railway retirement** | After 7 days of observation (C10) with no rollback: disconnecting Railway's auto-deploy (do it earlier if anything is to be merged to main, §10.2), pausing and then deleting Railway's services, its `railway` and `runout` databases and `ROLLBACK_*` keys, and its custom domain. | Anything on Voyager. |
+| **C. Railway retirement** | After 7 days of observation (C10) with no rollback: pausing and then deleting Railway's services, its `railway` and `runout` databases and `ROLLBACK_*` keys, and its custom domain. | Anything on Voyager. |
 
 Automatic stops stay in force inside every gate: a failed verification stops the script and says why
-(§9). Before C7 a stop also restores Railway's previous switches automatically; from C7 on it changes
-nothing and prints the rollback command.
+(§9). Before C7 a stop also restores Railway's previous switches automatically, but only once Voyager's
+app is confirmed stopped without Spotify credentials and its database shows nothing recorded since the
+freeze; from C7 on it changes nothing and prints the rollback command.
 
 **Labels.** [PREP] changes nothing on Railway and nothing anyone uses, and can be repeated or abandoned.
 [CUTOVER] changes production (Gate A, in the order of §5). [ROLLBACK] returns production to Railway (§7).
@@ -259,16 +260,24 @@ behaviour:
    since every record points where it did. `dig NS idlewinny.com` shows Cloudflare's when it's done.
 2. **[PREP] Create the tunnel** on your own machine: `cloudflared tunnel login`, `cloudflared tunnel create
    runout` (prints its UUID, writes the credentials JSON). Copy the JSON to
-   `/srv/services/runout/secrets/cloudflared.json` (0600). Don't create the DNS route yet.
+   `/srv/services/runout/secrets/cloudflared.json` (boss, 0600). Don't create the DNS route yet.
 3. **[PREP] Put the files in place** (inactive until P): copy `public-tunnel.example.yml` to
    `/srv/services/runout/public-tunnel.yml` (pin `cloudflare/cloudflared` to a release) and
-   `cloudflared.example.yml` to `/srv/services/runout/cloudflared.yml` (the UUID). `rc config --quiet`
-   checks them. The tunnel service has a Compose profile, so nothing starts it except step P.
-4. **[CUTOVER] Step P**, after C9 when `PUBLIC=1` (or `cutover.sh public`): the script makes the domain
-   canonical in `runout.env` (Tailscale address kept in `APP_ORIGINS`), restores Railway's passkey switch,
-   starts the app and the tunnel, and asks you to change the `runout` record in Cloudflare to the tunnel
-   (`<UUID>.cfargotunnel.com`, proxied). It waits until the domain answers through Cloudflare, then checks
-   `/up` is 200, `/api/listenbrainz/1/validate-token` is 404, and another `Host` isn't served. Finally it
+   `cloudflared.example.yml` to `/srv/services/runout/cloudflared.yml` (the UUID; boss, 0600), and set
+   `TUNNEL_UID`/`TUNNEL_GID` in `instance.env` to boss's IDs (`id -u`, `id -g`): `cloudflared` runs as boss,
+   so it can read those two 0600 files (its image's default user, 65532, could not), still without
+   capabilities, on a read-only root, with nothing else mounted. `rc config --quiet` checks them. The tunnel
+   service has a Compose profile, so nothing starts it except step P.
+4. **[CUTOVER] Step P**, after C9 when `PUBLIC=1` (or `cutover.sh public`). It first asks for the branch
+   of C9's backup as `fetch-backup.sh check` reported it on your machine, and refuses unless it is the one
+   C9 pushed: nothing is public before Voyager's backups are proven. It checks the ingress rules with
+   `cloudflared tunnel ingress rule` (the ListenBrainz paths and another hostname map to 404, the app's
+   paths to the app), makes the domain canonical in `runout.env` (Tailscale address kept in
+   `APP_ORIGINS`), restores Railway's passkey switch, starts the app and the tunnel, and asks you to change
+   the `runout` record in Cloudflare to the tunnel (`<UUID>.cfargotunnel.com`, proxied) and type
+   `switched`, which it records (`dns_switched`) before any further check, so a rollback knows the domain
+   moved. It waits until the domain answers through Cloudflare, then checks through the tunnel: `/up` is
+   200, `GET validate-token` and `POST submit-listens` are 404, and another `Host` isn't served. Finally it
    compares Railway's fingerprint with C5's and lists anything written on Railway since the dump.
 
 **Path filtering.** Navidrome reaches the ListenBrainz-compatible API over the internal `runout-net` under
@@ -279,6 +288,10 @@ it is blocked twice: at the tunnel (`^/api/listenbrainz(/|$)` answers 404 before
 the app (`ListenbrainzApiController#refuse_browser_hosts`, production only: a request under any
 `APP_ORIGIN`/`APP_ORIGINS` host, the public domain included, answers 404 before the token is read).
 Navidrome never uses those hosts, so it is unaffected. `/up` stays public; it says only "up".
+The ingress is not a path allowlist: the SPA's client-side routes (any path) and `/api` both need the app,
+so an allowlist would be the whole hostname less the ListenBrainz API, which is what the rules are. What is
+public behind them is decided by Rails exactly as on Railway, where the same app is public today
+(per-controller authentication, same-origin checks, host authorization, rate limits).
 
 **Origins, cookies and DNS.** After P: `APP_ORIGIN=https://runout.idlewinny.com` (canonical: Last.fm
 callback, Spotify redirect, host authorization, passkey relying party) and
@@ -380,6 +393,24 @@ every account, so it is deleted when done. Two invocations plus cleanup:
 
 ## 5. Cutover [CUTOVER, Gate A]
 
+**A0. Railway on the reviewed commit, first** (after §4's rehearsal has proven the migrations on a restored
+real copy, and days or hours before C1). Railway must run the reviewed commit before C1, so that the
+rollback tool (`archive:merge_since`, which carries Navidrome and Last.fm data back) exists there, and so
+the dump at C2 has the same schema Voyager runs. In order:
+
+1. Take a Railway backup immediately before (run the backup service's cron from Railway's dashboard) and
+   check it on your machine: `fetch-backup.sh check`. Note its branch.
+2. Merge the reviewed commit to `main`; Railway deploys it and applies its migrations (forward only).
+3. `cutover.sh a0` on Voyager: asks for that backup's branch, then checks Railway runs the SHA in
+   `cutover.conf` and has `archive:merge_since`, that `db:migrate:status` reads and shows nothing down, that
+   the domain answers `/up`, and that every active Spotify source on Railway polls `ok` after the update.
+4. **Disconnect Railway's auto-deploy from `main`** right away (service `runout`, Settings, Source), so
+   nothing else reaches the fallback; `a0` waits for you to type `disconnected`.
+
+`freeze` refuses until A0 is recorded. *Stop:* any check above; then Railway keeps running the reviewed
+commit, unfrozen, and nothing on Voyager has changed. If the deploy itself fails, restore from the backup
+of step 1 only with the owner's approval.
+
 **Three invocations:** `cutover.sh freeze` on Voyager; `fetch-backup.sh final` on your machine;
 `cutover.sh finish` on Voyager. Then one action of yours at step P (the DNS record), if `PUBLIC=1`, and
 the Navidrome change at C8. Each check below is built in; the first that fails stops the script (§9).
@@ -397,7 +428,7 @@ Suggested timing: C1 at 09:40 UTC, so the scheduled 10:00 UTC backup is the fina
 
 **C0. Preconditions** (`freeze` checks them): §2 done, `cutover.conf` filled; staging and rehearsal
 passed; files, modes and image in place; no `spotify.env` yet and every switch off in `runout.env`; the
-agent not in the `docker` group; Railway runs the reviewed SHA and has `archive:merge_since`. Yours: D1–D6
+agent not in the `docker` group; A0 recorded, and Railway still runs the reviewed SHA with `archive:merge_since`. Yours: D1–D6
 decided; Railway's latest backup and the watchdog green; the backup private key at hand; other users told
 about the window.
 
@@ -427,12 +458,13 @@ mismatch.
   removed), observations by provider and state, polls, gaps, loved songs, memories and sessions. Then the
   row total equals the manifest's, and `pg_amcheck` is clean. *Stop:* any difference (only counts, times
   and hashes are shown).
-- **C6. Start Voyager with every ingestion switch off.** `/up`, no migration down (pending ones are applied
-  forward by `deploy:release`), `deploy:verify_credentials` (every account's Last.fm session key and
-  Spotify refresh token decrypts), and no poll since the freeze.
+- **C6. Start Voyager with every ingestion switch off.** `/up`, migration status readable with none down
+  (pending ones are applied forward by `deploy:release`), `deploy:verify_credentials` (every account's
+  Last.fm session key and Spotify refresh token decrypts), and no poll or submission since the freeze.
 - **C7. Move Spotify polling to Voyager, for every account.** Railway's variable and running container both
   have Spotify off; Voyager has as many active Spotify sources as Railway had. Then `spotify.env` is put in
-  place and the app restarted. *Checks, within 15 minutes:* **each** active Spotify source has an `ok`
+  place and the app restarted (its start time is recorded once; a retry keeps it, so polls and gaps are
+  always measured from the first attempt). *Checks, within 15 minutes:* **each** active Spotify source has an `ok`
   poll since C7; no new gap on any source (a gap means more than 50 plays on that account since C1;
   recorded, never invented); no duplicate observation or play. **From here a stop no longer restores
   Railway automatically.** Afterwards, record the change in `CLAUDE.md` (the Spotify approval moves from
@@ -443,18 +475,21 @@ mismatch.
   `ND_LISTENBRAINZ_BASEURL: "http://runout:3000/api/listenbrainz/1/"`, `docker compose up -d` there, and
   paste the new token in its UI. Buffered plays arrive within 4 minutes (`navidrome:status[<user>]`).
 - **C9. Backups from Voyager** (§6): the backup role and `backup.env` from Railway's backup service
-  variables, the first backup run by hand (it must report `OK`, which includes its own restore check), and
-  the daily timer. Then pause Railway's backup cron (D4) once you have seen the branch arrive.
-- **P. The public domain** (if `PUBLIC=1`; §2.5, step 4). *Stop:* the domain doesn't reach the tunnel within
+  variables (the role's password reaches `psql` on standard input, never on a command line), the first
+  backup run by hand (it must report `OK`, which includes its own restore check; its branch is recorded),
+  and the daily timer. Then check it on your machine (`fetch-backup.sh check`; step P asks for the result)
+  and pause Railway's backup cron (D4).
+- **P. The public domain** (if `PUBLIC=1`; §2.5, step 4). *Stop:* C9's backup not confirmed verified, the
+  ingress rules would forward the ListenBrainz API or another hostname, the domain doesn't reach the tunnel within
   30 minutes, `/up` isn't 200 publicly, the ListenBrainz API answers publicly, or another hostname is
   served. No automatic rollback (after C7); the record can simply be set back to Railway's target while you
-  look.
+  look. Once you have typed `switched`, `rollback.sh` always includes switching the record back.
 
 **C10. Observation, 7 days.** Railway stays up with its switches off, as the fallback. Daily: the backup
 branch arrives; Settings shows recent Spotify polls `ok` for each account (or
 `rc exec app bin/rails runner 'puts ListeningSource.spotify.map { |s| [s.user_id, s.state, s.polls.order(:started_at).last&.outcome] }.inspect'`);
-`navidrome:status` shows no failures. **Don't merge anything to `main` until Railway's auto-deploy is
-disconnected** (§10.2): a merge redeploys Railway with new code and migrations, changing the fallback.
+`navidrome:status` shows no failures. Railway's auto-deploy has been disconnected since A0, so merges to
+`main` no longer reach the fallback.
 
 ## 6. Encrypted backups and restore testing on Voyager
 
@@ -485,10 +520,16 @@ Railway's backup service without being shown; the first run; `runout-backup.time
 Railway's code, database, variables and custom domain are untouched throughout; only its switches change
 at C1 (and its DNS record at P).
 
-**R1. Before C7** (Voyager never polled). The same as a stop before C7: Voyager's app stops, Railway's
-switches go back to the recorded values, and the script waits until each active Spotify source on Railway
+Starting it records `rollback_started`; from then on `cutover.sh freeze`, `finish`, `public` and `a0`
+refuse, and a stop inside cutover.sh no longer restores anything on its own. After a finished rollback,
+`cutover.sh archive-state` (asks first) sets that attempt's state aside so a new cutover can start. Only
+one migration script runs at a time (`flock` on `cutover.state.lock`).
+
+**R1. Before C7** (Voyager never polled). The same as a stop before C7: Voyager's app stops (checked), its
+database must show nothing recorded since the freeze, Railway's switches go back to the recorded values and
+are read back, and the script waits until each active Spotify source on Railway
 has an `ok` poll. Railway catches up from each account's last 50 Spotify plays. Nothing to merge, no DNS
-change (P comes after C7). Navidrome keeps buffering (staging is paused): leave it, or switch its
+change (P comes after C9). Navidrome keeps buffering (staging is paused): leave it, or switch its
 ListenBrainz scrobbling off.
 
 **R2. After C7.** Voyager has recorded events Railway doesn't have: Spotify plays of every account,
@@ -498,20 +539,28 @@ Navidrome plays, and, after Gate B, Last.fm plays. They are carried to Railway b
    every Navidrome source paused (Navidrome buffers and retries); the public tunnel stopped, so no user
    writes on Voyager after the export. Then 6 minutes with no poll and no submission. *Stop* otherwise.
 2. **Export** (read-only): `archive:export_since SINCE=<the freeze time>` writes every user's events
-   recorded on Voyager since then to `migration/rollback-<stamp>.ndjson` (a new file; it refuses to
+   recorded or changed on Voyager since then to `migration/rollback-<stamp>.ndjson` (a new file; it refuses to
    overwrite one).
 3. **Dry run on Railway:** `archive:merge_since DRY_RUN=1`, over `railway ssh` (the file on stdin), with
    only that process's switches on for the providers in the file. It does the whole merge in a transaction,
    verifies it, reports the tally, the conflicts and what the export doesn't carry, and rolls back. *Stop* if
-   it isn't clean: nothing has been written to Railway. If the conflicts it lists are acceptable (each stays
-   as Railway has it, listed for a person), `ACCEPT_CONFLICTS=<n> rollback.sh` commits with exactly those.
-4. **Merge:** the same, committed. It commits only if its own verification passes: every carried play and
-   observation found once, counts equal, and the fingerprint computed on Railway equals Voyager's.
-5. **Verify again**, independently and read-only: `archive:verify_since` prints `VERIFIED`.
+   it isn't clean: nothing has been written to Railway. The conflicts it lists come with a digest of their
+   exact list. If they are acceptable (each stays as Railway has it, listed for a person),
+   `ACCEPT_CONFLICTS=<digest> rollback.sh` commits with exactly those: a different list, or any
+   verification difference that isn't one of those conflicts (a count, the fingerprint, another record),
+   still stops it.
+4. **Merge:** the same, committed. It commits only if its own verification passes: every carried record
+   (play, observation, decision, poll, gap, submission) found here and its fingerprint line equal to the
+   one Voyager computed, counts by type equal, and the aggregate fingerprint equal; or, with an accepted
+   digest, differences only in those conflicts.
+5. **Verify again**, read-only: `archive:verify_since` runs the merge once more and rolls it back; it must
+   change nothing and verify. It prints `VERIFIED`, or `VERIFIED WITH ACCEPTED CONFLICTS <digest>`, which
+   `rollback.sh` accepts only for the digest it was given.
 6. **Railway's switches back on** (the recorded values); each active Spotify source has an `ok` poll
    within 20 minutes. Railway's poller re-reads each account's last 50 Spotify plays; those already merged
    are recognised by their event ID, so nothing doubles.
-7. **The domain back to Railway** (if P ran): you change the `runout` record in Cloudflare to Railway's
+7. **The domain back to Railway** (whenever you confirmed switching it at P, even if a later P check
+   failed): you change the `runout` record in Cloudflare to Railway's
    CNAME target, DNS only (§2.5); the script waits until the domain answers without Cloudflare (allow 5 to
    10 minutes). Users on the domain then reach Railway; passkeys and sessions there still work.
 
@@ -521,22 +570,34 @@ and `test/tasks/archive_delta_tasks_test.rb`). It generalises the 2026-11-04 Spo
 (`archive:export_spotify`/`merge_spotify`, docs/railway-deployment.md §6), which assume one Spotify source
 and would refuse with two accounts.
 
-- **What it carries, for every user and every source** (Spotify, Navidrome, ListenBrainz, Last.fm): plays
-  written since the freeze, with their time, source, name variant (exact strings and MBIDs) and removal;
-  observations received or updated since then, with everything they were reported with, their original
-  `received_at`, seen count, later values, evidence and the play they attest (a new one, or an older one by
-  its identity); review decisions on them, with their dates; polls; gaps; the raw Navidrome submissions;
-  sources missing on Railway (created disconnected, without credentials or token); users missing on
-  Railway (created with the same UUID and their sign-in identities, without credentials).
+- **What it carries, for every user and every source** (Spotify, Navidrome, ListenBrainz, and Last.fm:
+  the `lastfm` source and observation provider of the Last.fm sync, migration 20261205000001): plays
+  written since the freeze, with their time, slot (`seq`), source, name variant (exact strings and MBIDs)
+  and removal, and older plays removed since then; observations received or updated since then, with
+  everything they were reported with, their original `received_at`, seen count, later values, evidence and
+  the play they attest (a new one, or an older one by its identity); review decisions on them, with their
+  dates and actor; polls; gaps detected or resolved; the raw Navidrome submissions received or changed
+  (state, attempts, what they recorded); sources missing on Railway (Last.fm's created connected as Runout
+  creates it, others disconnected; never credentials or token); users missing on Railway, deciders included
+  (created with the same UUID and their sign-in identities, without credentials).
+- **Changes on Voyager to rows older than the freeze** are carried when Railway hasn't touched that row
+  since the freeze: a play's removal, a review decided, later values, a gap resolved, a submission's
+  processing state. When both sides changed it, it is a conflict.
 - **Matching users** by a stable key: the UUID, which the restore keeps, cross-checked against the sign-in
   identities (provider and uid). A UUID whose identity belongs to another user on Railway is refused; a user
   whose UUID differs but whose identity matches is mapped to Railway's user. A source must belong to the
   same user on both sides.
-- **No duplicates.** A play already on Railway is found through an observation of it, or by user, source,
-  time and variant among plays written since the freeze; an observation by (source, event ID). Found rows
-  are never rewritten; seen counts only move forward; a report still waiting for review on Railway takes
-  the decision made on Voyager. Anything that disagrees is a conflict, listed, never forced. Repeating the
-  merge adds nothing.
+- **No duplicates.** A play already on Railway is found through the file's observations of it first, then
+  by its exact identity: user, time, slot, source and variant (two plays in the same second with the same
+  names are told apart by their slot, never swapped). An observation by (source, event ID). Found rows are
+  never rewritten with something else; seen counts only move forward. An observation that differs in what
+  was reported (provider IDs, context, timestamps, names) or in evidence is a conflict, listed, never
+  forced. Repeating the merge adds nothing.
+- **Fingerprint.** Each record carries the digest of a canonical line, computed on Voyager: for a play its
+  user (by sign-in identity), source, time, slot, variant and removal; for an observation every reported
+  field, evidence, link state, later values and the play it attests; for a decision its action, source,
+  actor and details; for polls, gaps and raw submissions their state (a submission by a hash of its body).
+  The merge recomputes each line from Railway's row and compares them one by one, then the aggregate.
 - **Not carried, but listed** in the export header and the report: rows written since the freeze in other
   tables (catalogue entries the matcher creates again, metadata, Last.fm import bookkeeping, memories,
   reviews of catalogue items). Sessions and the job queue aren't needed.
@@ -587,13 +648,18 @@ print a secret, and check with `bash -n` (shellcheck wasn't available where they
 | `staging.sh <SHA>` | Voyager | §3, S1–S6 | skips what exists; `runout-staging/state` |
 | `fetch-backup.sh rehearsal\|final\|check` | your machine | §4 step 1; C2–C3; Gate B's backup check | stateless; deletes the plaintext on exit |
 | `rehearsal.sh [cleanup]` | Voyager | §4 | `cleanup`, then again |
-| `cutover.sh freeze\|finish\|public\|status\|reset-db` | Voyager | §5 C0–C9 and P | `cutover.state`: done steps are skipped |
+| `cutover.sh a0\|freeze\|finish\|public\|status\|reset-db\|archive-state` | Voyager | §5 A0, C0–C9 and P | `cutover.state`: done steps are skipped |
 | `rollback.sh` | Voyager | §7 R1/R2 | `cutover.state` |
 | `lib.sh` | (sourced) | shared helpers | |
 
 **Gate A's owner invocations:** `staging.sh` (1, plus your Navidrome change), `fetch-backup.sh rehearsal`
-and `rehearsal.sh` (2, plus `cleanup`), then the cutover itself: `cutover.sh freeze`, `fetch-backup.sh
-final`, `cutover.sh finish` (**3**), plus your two outside actions (Navidrome at C8, the DNS record at P).
+and `rehearsal.sh` (2, plus `cleanup`), A0 (your backup and merge, then `cutover.sh a0`), then the cutover
+itself: `cutover.sh freeze`, `fetch-backup.sh final`, `cutover.sh finish` (**3**), plus your outside
+actions (Navidrome at C8, `fetch-backup.sh check` after C9, the DNS record at P).
+
+**One at a time, one direction.** `cutover.sh` and `rollback.sh` take an exclusive lock
+(`cutover.state.lock`) for their whole run. Once `rollback.sh` has started, the forward commands refuse
+until `cutover.sh archive-state`.
 
 **Stop conditions.** Every check named in §3–§7 stops its script with `STOPPED: <reason>`. In particular:
 Railway not on the reviewed SHA; Railway still polling after the freeze; no backup after the freeze; any
@@ -604,10 +670,15 @@ backup; the domain not reaching the tunnel, the ListenBrainz API public, or anot
 Voyager still recording after the stop, an unclean dry run, a merge that didn't commit, or a failed
 verification.
 
-**Automatic restore.** A stop after C1 and before C7 (`started_C7` not recorded) restores Railway's
-recorded switches, stops Voyager's app, and sets the attempt's state aside (`cutover.state.aborted-<time>`);
-a new attempt starts with `freeze` (and `reset-db`, which empties the disposable copy). A stop from C7 on
-changes nothing and prints `rollback.sh`.
+**Automatic restore.** A stop after C1 and before C7 is complete (`done_C7` not recorded, no rollback
+started) restores, each step checked: `spotify.env` moved back if present; Voyager's app stopped and
+confirmed not running; Voyager's database read and showing no poll or submission since the freeze (if C4
+restored it); then Railway's recorded switches set and read back. Only then does it print `Restored` and set
+the attempt's state aside (`cutover.state.aborted-<time>`); a new attempt starts with `freeze` (and
+`reset-db`, which empties the disposable copy). If any step fails, or Voyager did record something (a C7
+retry that polled before stopping), it says `NOT RESTORED`, changes nothing more, and points to
+`rollback.sh`, which carries those events. A stop once C7 is complete changes nothing and prints
+`rollback.sh`.
 
 ## 10. After the cutover: Gates B and C
 
@@ -622,8 +693,8 @@ Independent of the 7-day observation. Its prerequisites:
    and decrypted and matched on your machine with `fetch-backup.sh check`.
 3. **Import tests pass:** the `lastfm-catchup` branch's tests and the full backend suite, including the
    reverse matching rule (a Last.fm play matching a stored Spotify play is linked, not inserted;
-   docs/spotify-plan.md §5), reviewed and merged, and deployed to Voyager by tag. **Railway's auto-deploy
-   must be disconnected before that merge** (§10.2, step 1).
+   docs/spotify-plan.md §5), reviewed and merged, and deployed to Voyager by tag. Railway's auto-deploy is
+   disconnected since A0, so the merge doesn't reach the fallback.
 4. **Storage terms resolved** (docs/lastfm-permission-email.md). The owner's position: Runout is private and
    noncommercial, and the owner has Last.fm Pro; the import is of the owner's own Last.fm history only. The
    owner has described Runout as single-user; with another active account now on it, reconcile that wording
@@ -637,11 +708,8 @@ runs afterwards, the imported Last.fm plays are among the events it carries (the
 
 After C10's 7 days with no rollback:
 
-1. **Disconnect Railway's auto-deploy from `main`** (Railway dashboard: service `runout`, Settings, Source:
-   disconnect the repository, or turn off automatic deploys). Do this **before anything is merged to
-   `main`**, which may be earlier than day 7 (Gate B's code, for one): a merge to `main` redeploys Railway
-   with new code and runs its migrations on the fallback database. Until then, merge nothing to `main`.
-   Railway keeps running the reviewed SHA, which carries the rollback tool.
+1. **Confirm Railway's auto-deploy is still disconnected** (done at A0; Railway dashboard: service
+   `runout`, Settings, Source). Railway keeps running the reviewed SHA, which carries the rollback tool.
 2. Pause Railway's backup cron, if not done at D4. Its last backup (the cutover snapshot) stays under the
    monthly retention.
 3. Optionally, one last encrypted dump of Railway's `runout` and `railway` databases, kept outside Railway.
@@ -674,7 +742,7 @@ Each is low likelihood in this setup and accepted, not impossible. None loses a 
    server/app/controllers/listenbrainz_api_controller.rb:52-53). Navidrome sends one listen per request.
    **A client clock more than an hour ahead** gets a final 400 (mapping.rb:14, 67), which Navidrome doesn't
    retry; Navidrome runs on the same host as Runout, so their clocks agree.
-5. **Cross-source time spans depend on each source's timestamp meaning** (server/app/services/listening/cross_source.rb:61-66),
+5. **Cross-source time spans depend on each source's timestamp meaning** (server/app/services/listening/cross_source.rb:63-64, 76-82),
    so the same listen reported by two sources can occasionally become two plays, or go to review, rather
-   than be linked (cross_source.rb:109-115). This is the conservative direction: timestamps alone never merge
+   than be linked (cross_source.rb:135-141). This is the conservative direction: timestamps alone never merge
    two plays.

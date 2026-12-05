@@ -76,7 +76,7 @@ rcr up -d app
 wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3002/up || fail "the app did not answer /up within 5 minutes"
 T2=$(date +%s)
 pass "app up $((T2 - T1)) s after the restore"
-rcr exec -T app bin/rails db:migrate:status 2> /dev/null | grep -Eq '^\s+down' && fail "a migration is still down"
+migrations_all_up rcr exec -T app bin/rails db:migrate:status || fail "migration status unreadable, or a migration is still down"
 rcr exec -T app bin/rails deploy:verify_credentials > /dev/null 2>&1 || fail "credentials don't decrypt with production's keys"
 pass "migrations applied; every stored credential decrypts (all users)"
 log "Waiting 6 minutes to confirm nothing polls"

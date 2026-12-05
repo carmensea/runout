@@ -1,17 +1,22 @@
 # The rollback from Voyager to Railway (docs/voyager-migration.md §7, R2): every user's listening events,
-# all sources, recorded since a moment. FILE=- reads or writes the standard streams, for `railway ssh`
-# and `docker compose exec -T`; reports then go to standard error. Nothing printed holds a name, a
-# credential or a token: counts, times, event IDs and hashes only.
+# all sources, recorded or changed since a moment. FILE=- reads or writes the standard streams, for
+# `railway ssh` and `docker compose exec -T`; reports then go to standard error. Nothing printed holds a
+# name, a credential or a token: counts, times, event IDs and hashes only.
 namespace :archive do
   delta_input = ->(path) { path == "-" ? $stdin : path }
   say = ->(path, line) { path == "-" ? warn(line) : puts(line) }
-  verification = lambda do |path, v|
+  report_lines = lambda do |path, report|
+    v = report.verification
+    say.(path, "Tally: #{report.tally.to_json}")
+    say.(path, "Not carried by the export: #{report.uncarried.to_json}")
+    say.(path, "Conflicts (left as they are here, for a person): #{report.conflicts.size}#{" digest #{report.conflict_digest}" if report.conflict_digest}")
+    report.conflicts.each { |c| say.(path, "  conflict: #{c}") }
     say.(path, "Expected #{v.expected[:counts].to_json} #{v.expected[:fingerprint]}")
     say.(path, "Found    #{v.found[:counts].to_json} #{v.found[:fingerprint]}")
-    v.problems.each { |line| say.(path, "  problem: #{line}") }
+    v.problems.each { |p| say.(path, "  problem: #{p}") }
   end
 
-  desc "Read-only: write every user's listening events recorded since SINCE (ISO 8601) to FILE (a new file, or - for stdout)"
+  desc "Read-only: write every user's listening events recorded or changed since SINCE (ISO 8601) to FILE (a new file, or - for stdout)"
   task export_since: :environment do
     since = Time.iso8601(ENV.fetch("SINCE"))
     path = ENV.fetch("FILE")
@@ -28,35 +33,36 @@ namespace :archive do
   end
 
   desc "Merge a delta FILE (or - for stdin) into this database. CONFIRM_DATABASE=<its name>; DRY_RUN=1 reports and rolls back; " \
-       "ACCEPT_CONFLICTS=<n> commits despite exactly n listed conflicts"
+       "ACCEPT_CONFLICTS=<digest from the dry run> commits despite exactly those conflicts"
   task merge_since: :environment do
     path = ENV.fetch("FILE")
     dry_run = ENV["DRY_RUN"] == "1"
     report = Listening::DeltaMerge.new(delta_input.(path))
                                   .run!(confirm_database: ENV["CONFIRM_DATABASE"], dry_run: dry_run, accept_conflicts: ENV["ACCEPT_CONFLICTS"])
-    v = report.verification
-    say.(path, "Tally: #{report.tally.to_json}")
-    say.(path, "Not carried by the export: #{report.uncarried.to_json}")
-    say.(path, "Conflicts (left for a person, nothing forced): #{report.conflicts.size}")
-    report.conflicts.each { |line| say.(path, "  conflict: #{line}") }
-    verification.(path, v)
+    report_lines.(path, report)
+    clean = report.verification.ok && report.conflicts.empty?
     if dry_run
-      say.(path, v.ok && report.conflicts.empty? ? "RESULT: DRY RUN OK (rolled back)" : "RESULT: DRY RUN NOT CLEAN (rolled back)")
-      exit(v.ok && report.conflicts.empty? ? 0 : 1)
+      say.(path, clean ? "RESULT: DRY RUN OK (rolled back)" : "RESULT: DRY RUN NOT CLEAN (rolled back)#{" ACCEPTABLE AS #{report.conflict_digest}" if report.accepted}")
+      exit(clean ? 0 : 1)
     end
-    say.(path, report.committed ? "RESULT: COMMITTED#{v.ok ? " AND VERIFIED" : " WITH ACCEPTED CONFLICTS"}" : "RESULT: NOT COMMITTED (rolled back)")
+    say.(path, report.committed ? "RESULT: COMMITTED #{clean ? "AND VERIFIED" : "WITH ACCEPTED CONFLICTS #{report.conflict_digest}"}" : "RESULT: NOT COMMITTED (rolled back)")
     exit(report.committed ? 0 : 1)
   rescue Listening::DeltaMerge::Refused => e
     abort "RESULT: REFUSED: #{e.message}"
   end
 
-  desc "Read-only: check that every event in a delta FILE (or - for stdin) is in this database, by counts and fingerprint. CONFIRM_DATABASE=<its name>"
+  desc "Check a merged delta FILE (or - for stdin): the merge run again and rolled back must change nothing and verify. " \
+       "CONFIRM_DATABASE=<its name>; ACCEPT_CONFLICTS=<digest> if the merge accepted conflicts. Needs the same switches as the merge"
   task verify_since: :environment do
     path = ENV.fetch("FILE")
-    v = Listening::DeltaMerge.new(delta_input.(path)).verify!(confirm_database: ENV["CONFIRM_DATABASE"])
-    verification.(path, v)
-    say.(path, v.ok ? "VERIFIED" : "NOT VERIFIED")
-    exit(v.ok ? 0 : 1)
+    ok, report = Listening::DeltaMerge.new(delta_input.(path)).verify!(confirm_database: ENV["CONFIRM_DATABASE"], accept_conflicts: ENV["ACCEPT_CONFLICTS"])
+    report_lines.(path, report)
+    result = if !ok then "NOT VERIFIED"
+    elsif report.conflicts.any? then "VERIFIED WITH ACCEPTED CONFLICTS #{report.conflict_digest}"
+    else "VERIFIED"
+    end
+    say.(path, result)
+    exit(ok ? 0 : 1)
   rescue Listening::DeltaMerge::Refused => e
     abort "REFUSED: #{e.message}"
   end

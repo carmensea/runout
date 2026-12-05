@@ -13,8 +13,12 @@
 # Stops at the first failed check, saying where it stands. Voyager's database is never changed or
 # deleted: it stays the record to retry from.
 #
-#   ACCEPT_CONFLICTS=<n> rollback.sh    commits a merge whose dry run listed exactly n conflicts (each one
-#                                       stays as Railway has it, listed for a person)
+# Once started, cutover.sh's forward commands refuse (until `cutover.sh archive-state` after it finishes).
+# One migration script at a time (a lock on the state file).
+#
+#   ACCEPT_CONFLICTS=<digest> rollback.sh   commits a merge whose dry run listed exactly the conflicts
+#       with that digest (each stays as Railway has it, listed for a person). Any other difference,
+#       count or fingerprint failure still stops it.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=deploy/voyager/lib.sh
@@ -26,6 +30,9 @@ STATE=$PROD/cutover.state
 . "$PROD/cutover.conf"
 PUBLIC_HOST=${PUBLIC_HOST:-runout.idlewinny.com}
 SWITCHES=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED METADATA_ENRICHMENT_ENABLED)
+ACCEPT_CONFLICTS=${ACCEPT_CONFLICTS:-}
+[ -z "$ACCEPT_CONFLICTS" ] || [[ "$ACCEPT_CONFLICTS" =~ ^[0-9a-f]{16}$ ]] || { echo "ACCEPT_CONFLICTS must be the 16-hex digest a dry run printed." >&2; exit 2; }
+lock_state
 
 on_exit() {
   local status=$?
@@ -49,21 +56,39 @@ railway_switches_on() {
     [ -n "$value" ] && args+=("$name=$value")
   done
   [ ${#args[@]} -gt 0 ] || fail "no recorded Railway switches in $STATE"
-  railway variable set --service runout "${args[@]}"
+  railway variable set --service runout "${args[@]}" > /dev/null || fail "railway variable set failed"
+  for name in "${SWITCHES[@]}"; do
+    value=$(state_get "railway_$name")
+    [ -z "$value" ] || [ "$(railway_var runout "$name")" = "$value" ] || fail "Railway's $name doesn't read back as $value"
+  done
   local since
   since=$(now_utc)
   if [ "$(state_get railway_SPOTIFY_INGESTION_ENABLED)" = "true" ]; then
-    local check="s = ListeningSource.spotify.where(state: \"connected\", paused_at: nil); t = Time.iso8601(\"$since\"); ok = s.count { |x| x.polls.where(\"started_at > ?\", t).order(:started_at).last&.outcome == \"ok\" }; puts \"#{ok}/#{s.count}\""
-    wait_for 1200 30 "an ok Railway poll per active source" sh -c "out=\$(railway ssh --service runout -- bin/rails runner '$check' 2> /dev/null | tail -n 1); echo \"    \$out\"; case \"\$out\" in */*) [ \"\${out%/*}\" = \"\${out#*/}\" ] ;; *) false ;; esac" ||
+    wait_for 1200 30 "an ok Railway poll per active source" railway_all_polled_ok "$since" ||
       fail "Railway's switches are on, but not every active Spotify source had an ok poll within 20 minutes"
   fi
   mark_done R_switches
-  pass "Railway's switches restored ($(printf '%s ' "${args[@]}")); every active Spotify source polled ok"
+  pass "Railway's switches restored and read back ($(printf '%s ' "${args[@]}")); every active Spotify source polled ok"
+}
+
+# Railway's active Spotify sources all polled ok since a time ("ok/total" logged).
+railway_all_polled_ok() {
+  local out
+  out=$(railway_runner "s = ListeningSource.spotify.where(state: \"connected\", paused_at: nil); t = Time.iso8601(\"$1\"); ok = s.count { |x| x.polls.where(\"started_at > ?\", t).order(:started_at).last&.outcome == \"ok\" }; puts \"#{ok}/#{s.count}\"")
+  log "    $out"
+  case "$out" in */*) [ "${out%/*}" = "${out#*/}" ] ;; *) false ;; esac
 }
 
 r1() {
-  log "R1: Voyager never polled. Restoring Railway's switches."
-  rc stop app > /dev/null 2>&1 || true
+  log "R1: Voyager never polled. Stopping its app, then restoring Railway's switches."
+  if [ -f "$PROD/spotify.env" ]; then mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending" || fail "could not move spotify.env back"; fi
+  rc stop app > /dev/null 2>&1 || fail "could not stop Voyager's app"
+  if rc ps --status running --services 2> /dev/null | grep -qx app; then fail "Voyager's app is still running"; fi
+  if [ -n "$(state_get started_C4)" ]; then
+    local recorded
+    recorded=$(voyager_recorded_since "$(state_get frozen_at)") || fail "can't read Voyager's database to confirm it recorded nothing"
+    [ "$recorded" = "0" ] || fail "Voyager recorded $recorded polls or submissions without reaching C7: carry them first (§7)"
+  fi
   railway_switches_on
   state_set rolled_back "$(now_utc) R1"
 }
@@ -72,21 +97,21 @@ stop_voyager_writers() {
   done_step R_stopped && return
   local since
   since=$(now_utc)
-  [ -f "$PROD/spotify.env" ] && mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending"
+  if [ -f "$PROD/spotify.env" ]; then mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending" || fail "could not move spotify.env back"; fi
   state_set voyager_LASTFM_HISTORY_STORAGE_ENABLED "$(sed -n 's/^LASTFM_HISTORY_STORAGE_ENABLED=//p' "$PROD/runout.env")"
   sed -i 's/^LASTFM_HISTORY_STORAGE_ENABLED=true/LASTFM_HISTORY_STORAGE_ENABLED=false/' "$PROD/runout.env"
   if [ -f "$PROD/public-tunnel.yml" ]; then
-    docker compose -f "$PROD/compose.yaml" -f "$PROD/public-tunnel.yml" --env-file "$PROD/instance.env" stop tunnel > /dev/null 2>&1 || true
+    docker compose -f "$PROD/compose.yaml" -f "$PROD/public-tunnel.yml" --env-file "$PROD/instance.env" stop tunnel > /dev/null 2>&1 || fail "could not stop the public tunnel"
   fi
-  rc up -d app
+  rc up -d app || fail "could not restart Voyager's app without its writers"
   wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3000/up || fail "Voyager's app did not come back"
-  voyager_runner 'puts ListeningSource.where(provider: "navidrome").update_all(paused_at: Time.current)' > /dev/null
+  [[ "$(voyager_runner 'puts ListeningSource.where(provider: "navidrome").update_all(paused_at: Time.current)')" =~ ^[0-9]+$ ]] ||
+    fail "could not pause Navidrome's source"
   log "Voyager's writers stopped: no Spotify credentials, Navidrome paused (it buffers), Last.fm storage off, tunnel down. Checking for 6 minutes."
   sleep 360
-  local polls subs
-  polls=$(voyager_runner "puts ListeningPoll.where(\"started_at > ?\", Time.iso8601(\"$since\") + 60).count")
-  subs=$(voyager_runner "puts ListenSubmission.where(\"received_at > ?\", Time.iso8601(\"$since\") + 60).count")
-  [ "$polls" = "0" ] && [ "$subs" = "0" ] || fail "Voyager still records ($polls polls, $subs submissions since the stop)"
+  local recorded
+  recorded=$(voyager_recorded_since "$(date -u -d "$since + 60 seconds" +%Y-%m-%dT%H:%M:%SZ)") || fail "can't read Voyager's database"
+  [ "$recorded" = "0" ] || fail "Voyager still records ($recorded polls or submissions since the stop)"
   mark_done R_stopped
   pass "Voyager records nothing new"
 }
@@ -115,23 +140,31 @@ header = json.loads(open(sys.argv[1]).readline())
 print(" ".join(names.get(p, p.upper() + "_INGESTION_ENABLED") + "=true" for p in header["providers"]))' "$1"
 }
 
-merge_into_railway() {
-  local file envs out
-  file=$(state_get rollback_file)
+# Runs an archive task on Railway with the file on stdin. Output (counts, times, hashes) in $out.
+railway_archive() {
+  local file=$1 envs
+  shift
   envs=$(railway_merge_env "$file")
+  # shellcheck disable=SC2086  # envs is a list of NAME=true words
+  out=$(railway ssh --service runout -- env $envs ${ACCEPT_CONFLICTS:+ACCEPT_CONFLICTS=$ACCEPT_CONFLICTS} CONFIRM_DATABASE=runout bin/rails "$@" FILE=- < "$file" 2>&1) || true
+  grep -E '^(Tally|Not carried|Conflicts|  conflict|Expected|Found|  problem|RESULT|VERIFIED|NOT VERIFIED|REFUSED)' <<< "$out" | sed 's/^/    /' || true
+}
+
+merge_into_railway() {
+  local file digest
+  file=$(state_get rollback_file)
   railway ssh --service runout -- bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
 
   if ! done_step R_dry_run; then
-    # shellcheck disable=SC2086  # envs is a list of NAME=true words
-    out=$(railway ssh --service runout -- env $envs DRY_RUN=1 CONFIRM_DATABASE=runout bin/rails archive:merge_since FILE=- < "$file" 2>&1) || true
-    echo "$out" | grep -E '^(Tally|Not carried|Conflicts|  conflict|Expected|Found|  problem|RESULT)' | sed 's/^/    /'
-    if ! echo "$out" | grep -q "RESULT: DRY RUN OK"; then
-      local n
-      n=$(echo "$out" | sed -n 's/^Conflicts (left for a person, nothing forced): //p')
-      if [ -n "${ACCEPT_CONFLICTS:-}" ] && [ "$ACCEPT_CONFLICTS" = "$n" ]; then
-        log "Dry run listed $n conflicts; accepted by ACCEPT_CONFLICTS=$n"
+    railway_archive "$file" archive:merge_since DRY_RUN=1
+    if ! grep -qx "RESULT: DRY RUN OK (rolled back)" <<< "$out"; then
+      digest=$(sed -n 's/^Conflicts.* digest \([0-9a-f]\{16\}\)$/\1/p' <<< "$out")
+      if [ -n "$ACCEPT_CONFLICTS" ] && grep -qx "RESULT: DRY RUN NOT CLEAN (rolled back) ACCEPTABLE AS $ACCEPT_CONFLICTS" <<< "$out"; then
+        log "Dry run: exactly the conflicts with digest $ACCEPT_CONFLICTS, and no other difference; accepted"
+      elif [ -n "$digest" ]; then
+        fail "the dry run is not clean. Nothing was written to Railway. If the only differences are the conflicts listed above, leave exactly those as Railway has them with: ACCEPT_CONFLICTS=$digest $0 (other differences still stop it)"
       else
-        fail "the dry run is not clean. Nothing was written to Railway. Read the lines above; to commit with exactly those ${n:-?} conflicts left for a person: ACCEPT_CONFLICTS=${n:-n} $0"
+        fail "the dry run is not clean (differences that no conflict explains, or a refusal). Nothing was written to Railway."
       fi
     fi
     mark_done R_dry_run
@@ -139,28 +172,27 @@ merge_into_railway() {
   fi
 
   if ! done_step R_merge; then
-    # shellcheck disable=SC2086
-    out=$(railway ssh --service runout -- env $envs ${ACCEPT_CONFLICTS:+ACCEPT_CONFLICTS=$ACCEPT_CONFLICTS} CONFIRM_DATABASE=runout bin/rails archive:merge_since FILE=- < "$file" 2>&1) || true
-    echo "$out" | grep -E '^(Tally|Conflicts|  conflict|Expected|Found|  problem|RESULT)' | sed 's/^/    /'
-    echo "$out" | grep -q "RESULT: COMMITTED" || fail "the merge did not commit (Railway unchanged: it runs in one transaction)"
+    railway_archive "$file" archive:merge_since
+    grep -qx "RESULT: COMMITTED AND VERIFIED" <<< "$out" ||
+      { [ -n "$ACCEPT_CONFLICTS" ] && grep -qx "RESULT: COMMITTED WITH ACCEPTED CONFLICTS $ACCEPT_CONFLICTS" <<< "$out"; } ||
+      fail "the merge did not commit (Railway unchanged: it runs in one transaction)"
     mark_done R_merge
-    pass "merged into Railway: $(echo "$out" | grep -o 'RESULT: .*')"
+    pass "merged into Railway: $(grep -o 'RESULT: .*' <<< "$out")"
   fi
 
   if ! done_step R_verify; then
-    out=$(railway ssh --service runout -- env CONFIRM_DATABASE=runout bin/rails archive:verify_since FILE=- < "$file" 2>&1) || true
-    echo "$out" | grep -E '^(Expected|Found|  problem|VERIFIED|NOT VERIFIED)' | sed 's/^/    /'
-    if ! echo "$out" | grep -qx "VERIFIED"; then
-      [ -n "${ACCEPT_CONFLICTS:-}" ] || fail "Railway does not verify against the export"
-      log "Not verified, as expected with accepted conflicts; the differences are the conflicts listed above."
-    fi
+    railway_archive "$file" archive:verify_since
+    grep -qx "VERIFIED" <<< "$out" ||
+      { [ -n "$ACCEPT_CONFLICTS" ] && grep -qx "VERIFIED WITH ACCEPTED CONFLICTS $ACCEPT_CONFLICTS" <<< "$out"; } ||
+      fail "Railway does not verify against the export"
     mark_done R_verify
-    pass "Railway verified independently: counts and fingerprint of every carried event"
+    pass "Railway verified independently: every carried event here and equal, counts and fingerprint"
   fi
 }
 
+# Whenever the owner confirmed switching DNS to the tunnel (step P), even if a later P check failed.
 dns_back() {
-  done_step P || return 0
+  { [ -n "$(state_get dns_switched)" ] || done_step P; } || return 0
   done_step R_dns && return
   cat << EOF
   The domain points at Voyager's tunnel. Switch it back now: in Cloudflare DNS, the record runout → the Railway
@@ -172,8 +204,10 @@ EOF
   pass "$PUBLIC_HOST served by Railway again"
 }
 
+[ -n "$(state_get rollback_started)" ] || state_set rollback_started "$(now_utc)"
 if [ -z "$(state_get started_C7)" ]; then
   r1
+  dns_back
 else
   log "R2: Voyager has recorded events since $(state_get started_C7). Carrying them to Railway first."
   stop_voyager_writers

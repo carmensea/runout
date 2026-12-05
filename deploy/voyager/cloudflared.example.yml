@@ -3,6 +3,15 @@
 #
 # A locally managed tunnel: the rules live in this file, reviewed in the repository, not in Cloudflare's
 # dashboard. Rules are matched top to bottom.
+#
+# Why not an allowlist of paths: the SPA's client-side routes (any path) and /api must both reach the app,
+# so an allowlist would be the whole hostname less the ListenBrainz API, which is what this is. What is
+# public behind it is decided by Rails exactly as on Railway, where the same app is public today: its
+# per-controller authentication, same-origin checks, host authorization and rate limits. The one route set
+# that isn't public on Railway's terms, the ListenBrainz API (internal to Voyager's network), is refused
+# twice (here, and by the app under any browser host). cutover.sh public checks these rules with
+# `cloudflared tunnel ingress rule` before the tunnel starts, then through the tunnel: the ListenBrainz
+# paths (GET and POST) and another Host answer 404.
 tunnel: CHANGE_ME_tunnel_uuid
 credentials-file: /etc/cloudflared/credentials.json
 no-autoupdate: true
