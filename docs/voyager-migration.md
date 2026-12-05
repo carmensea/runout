@@ -469,6 +469,10 @@ It never changes DNS, merges anything, touches the production Railway project, w
 3. On Voyager, run `~/runout-prove/deploy/voyager/prove.sh`. Enter your sudo password at the start.
    At the end, type `tear down` to clean up the proof instances and journaled migration files.
    Anything else keeps them and exits nonzero. Run `prove.sh teardown` to retry cleanup.
+   To start over (for example at a new commit, since a run proves the commit it started with), run
+   `deploy/voyager/proof-reset.sh`: it removes the rehearsal's labelled Docker resources, staging's directory
+   and the known files of `/srv/services/runout-proof` (keeping `prove.lock`), refuses and lists anything it
+   doesn't recognise, and prints the Railway proof project to delete in the dashboard.
    `KEEP_STAGING=1` leaves staging running for Navidrome. The run takes about 1 to 1.5 hours and
    uses a lock so it can resume without overlapping another invocation.
 4. Hand the report, `/tmp/runout-proof/report-<stamp>.txt` (0644), to the development agent.

@@ -525,7 +525,7 @@ for line in sys.stdin:
 pin_images() {
   local id
   # Phase a builds the image; a later run for phase r can also build it from this clean checkout.
-  local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || local_docker build -q -t "runout:$SHA" "$(git -C "$HERE" rev-parse --show-toplevel)" > /dev/null ||
+  local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || git -C "$HERE" archive "$SHA" | local_docker build -q -t "runout:$SHA" - > /dev/null ||
     { log "FAIL  images: runout:$SHA is missing and could not be built"; return 1; }
   local_docker image inspect postgres:18 > /dev/null 2>&1 || local_docker pull -q postgres:18 > /dev/null || { log "FAIL  images: could not pull postgres:18"; return 1; }
   id=$(local_docker image inspect -f '{{.Id}}' "runout:$SHA") && [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] && state_set img_app "$id" || return 1
@@ -636,7 +636,7 @@ phase_r() {
 
   instance_paths "$PROOF" "$OFF" "$OFF"/{secrets,postgres,compose.yaml,runout.env} "$OFF/secrets/db_password" ||
     no r_compose "unsafe offline paths"
-  proof_dir "$OFF" && proof_dir "$OFF/secrets" && proof_dir "$OFF/postgres" || no r_compose "could not prepare owned offline directories"
+  proof_dir "$OFF" && proof_dir "$OFF/secrets" && pg_dir "$OFF/postgres" || no r_compose "could not prepare owned offline directories"
   if [ -e "$OFF/runout.env" ]; then disposable_env "$OFF" offline || no r_config "unsafe existing offline environment"; fi
   [ -s "$OFF/secrets/db_password" ] || openssl rand -hex 32 | tr -d '\n' > "$OFF/secrets/db_password"
   pw=$(cat "$OFF/secrets/db_password")
@@ -939,13 +939,14 @@ proof_deploy() {
     no d_deploy "proof checkout is not clean at the release"
   remove_proof_path "$payload" && proof_dir "$payload" ||
     no d_deploy "could not create a fresh upload directory"
-  git -C "$SRC" archive "$SHA" | tar -xf - -C "$payload" ||
+  # umask 022: the image runs as a non-root user, which must be able to read and execute the copied files.
+  git -C "$SRC" archive "$SHA" | (umask 022 && tar -xf - -C "$payload") ||
     no d_deploy "could not extract the reviewed release"
   local_path "$payload" "$payload/server/REVISION" &&
-    printf '%s\n' "$SHA" > "$payload/server/REVISION" || no d_deploy "could not write the proof revision"
+    (umask 022 && printf '%s\n' "$SHA" > "$payload/server/REVISION") || no d_deploy "could not write the proof revision"
   local dockerfile=$payload/Dockerfile.proof-merge
   local_path "$payload" "$dockerfile" &&
-    { cat "$payload/Dockerfile" && printf '\nCMD ["sleep", "infinity"]\n'; } > "$dockerfile" ||
+    (umask 022 && { cat "$payload/Dockerfile" && printf '\nCMD ["sleep", "infinity"]\n'; } > "$dockerfile") ||
     no d_deploy "could not prepare the maintenance image"
   for service in "$RAILWAY_APP_SERVICE" "$RAILWAY_MERGE_SERVICE"; do
     deployed() { [ "$(railway_release_revision "$service")" = "$SHA" ]; }
@@ -985,7 +986,7 @@ proof_voyager_instance() {
   local pw v out
   instance_paths "$PROOF" "$PV" "$PV"/{compose.yaml,archive_fingerprint.sql,run-backup.sh,instance.env,runout.env,spotify.env,secrets} \
     "$PV/secrets/db_password" "$KEYS_ENV" || no d_instance "unsafe instance path"
-  proof_dir "$PV" && proof_dir "$PV/secrets" && proof_dir "$PV/postgres" && proof_path_owned "$SRC" && validate_proof_keys || no d_instance "unsafe instance paths or proof keys"
+  proof_dir "$PV" && proof_dir "$PV/secrets" && pg_dir "$PV/postgres" && proof_path_owned "$SRC" && validate_proof_keys || no d_instance "unsafe instance paths or proof keys"
   if [ -e "$PV/runout.env" ]; then disposable_env "$PV" proof || no d_instance "unsafe existing environment"; fi
   instance_paths "$PROOF" "$SRC/deploy/voyager"/{compose.yaml,archive_fingerprint.sql,run-backup.sh} ||
     no d_instance "unsafe release files"
@@ -1344,7 +1345,7 @@ remove_proof_instance() {
 }
 
 teardown() {
-  local answer okall=0 f
+  local answer okall=0 f staging_failed=0
   echo
   echo "Resources before teardown:"
   resources_left
@@ -1402,11 +1403,12 @@ teardown() {
   if [ "${KEEP_STAGING:-0}" = 1 ]; then
     if recover_staging &&
       [[ "$(staging_runner 'puts ListeningSource.where(provider: "navidrome").update_all(paused_at: Time.current)')" =~ ^[0-9]+$ ]] &&
-      staging_up; then ok f_staging; else bad f_staging "could not recover healthy staging"; okall=1; fi
+      staging_up; then ok f_staging; else bad f_staging "could not recover healthy staging"; staging_failed=1; fi
   elif [ -f "$STAGING/compose.yaml" ]; then
-    if recover_staging && rcs stop > /dev/null 2>&1; then ok f_staging; else bad f_staging "could not stop staging"; okall=1; fi
+    if recover_staging && rcs stop > /dev/null 2>&1; then ok f_staging; else bad f_staging "could not stop staging"; staging_failed=1; fi
   fi
   if [ "$okall" = 0 ]; then remove_proof_path "$PROOF/teardown.pending" || okall=1; fi
+  [ "${staging_failed:-0}" = 0 ] || okall=1
   if [ "$okall" = 0 ]; then record phase_f PASS; state_set phase_f PASS; else record phase_f FAIL; state_set phase_f FAIL; echo "Resources left:"; resources_left; fi
   return "$okall"
 }
@@ -1447,9 +1449,6 @@ report() {
     awk -F'\t' -v generation="$GENERATION" '$1 == generation { last[$2] = $3 "\t" $4; if (!($2 in seen)) { seen[$2] = 1; order[++n] = $2 } } END { for (i = 1; i <= n; i++) print order[i] "\t" last[order[i]] }' "$RESULTS" 2> /dev/null |
       while IFS=$'\t' read -r id status nums; do
         [ -n "${MSG[$id]+x}" ] || continue
-        if [ -e "$PROOF/teardown.pending" ]; then
-          case "$id" in a_*|b_*|d_*|e_*|r_*|phase_[abder]) continue ;; esac
-        fi
         case "$status" in PASS | FAIL | SKIP | MANUAL) ;; *) continue ;; esac
         [[ "$nums" =~ ^[0-9?,]*$ ]] || nums=""
         printf '%-18s %-5s %s%s\n' "$id" "$status" "${MSG[$id]}" "${nums:+ [$nums]}"

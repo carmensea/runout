@@ -105,6 +105,10 @@ proof_dir() {
   fi
 }
 
+# A database directory the postgres container's user can enter. lib.sh's umask makes new directories 0700,
+# which postgres (uid 999) can't traverse; the cluster directory it creates inside stays 0700 and its own.
+pg_dir() { proof_dir "$1" && chmod 755 -- "$1"; }
+
 proof_first_run() {
   local root=$1 staging=$2 project current
   python3 "$LIB_DIR/proof/local_check.py" clean-slate "$root" "$staging" || return 1

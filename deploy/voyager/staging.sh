@@ -42,7 +42,7 @@ require docker git curl openssl
 
 # S1. Code and image, from GitHub at the reviewed SHA (never from /srv/apps).
 if [ -n "${PROOF_GENERATION:-}" ]; then
-  proof_dir "$STAGING/secrets" && proof_dir "$STAGING/src" && proof_dir "$STAGING/postgres" ||
+  proof_dir "$STAGING/secrets" && proof_dir "$STAGING/src" && pg_dir "$STAGING/postgres" ||
     fail "S1 could not prepare owned staging directories"
 else
   mkdir -p "$STAGING/secrets"
@@ -53,7 +53,8 @@ disposable_checkout "$STAGING" "$STAGING/src" || fail "S1 unsafe staging checkou
 git -C "$STAGING/src" fetch -q origin
 git -C "$STAGING/src" checkout -q --detach "$SHA"
 [ "$(git -C "$STAGING/src" rev-parse HEAD)" = "$SHA" ] || fail "S1 checkout is not $SHA"
-local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || local_docker build -q -t "runout:$SHA" "$STAGING/src" > /dev/null
+# Built from the commit's archive: file modes are git's (0644/0755), whatever the checkout's umask was.
+local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || git -C "$STAGING/src" archive "$SHA" | local_docker build -q -t "runout:$SHA" - > /dev/null
 local_path "$STAGING" "$STAGING/src/deploy/voyager/compose.yaml" || fail "S1 unsafe compose source"
 cp "$STAGING/src/deploy/voyager/compose.yaml" "$STAGING/"
 pass "S1 image runout:$SHA from GitHub"
