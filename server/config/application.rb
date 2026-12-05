@@ -77,6 +77,15 @@ module Runout
 
     # Storing Last.fm listening history: off unless explicitly "true" or "1" (HistoryImport).
     config.x.history_import_enabled = ENV.fetch("LASTFM_HISTORY_STORAGE_ENABLED", "false")
+    # "Sync from Last.fm" in Settings → Sources (HistoryImport::ManualSync, docs/spotify-plan.md §5):
+    # off unless "true" or "1", and only for the Last.fm usernames listed (comma-separated,
+    # case-insensitive; empty = nobody). It also needs LASTFM_HISTORY_STORAGE_ENABLED: this switch
+    # only lets the listed account start a sync by hand.
+    config.x.lastfm_sync_enabled = ENV.fetch("LASTFM_SYNC_ENABLED", "false")
+    config.x.lastfm_sync_allowed_usernames = ENV.fetch("LASTFM_SYNC_ALLOWED_USERNAMES", "").split(",")
+    # The recurring synchronisation tick (SyncScheduleJob): off unless "true" or "1", and it also
+    # needs LASTFM_HISTORY_STORAGE_ENABLED. Storage alone no longer starts automatic syncs.
+    config.x.lastfm_sync_automatic = ENV.fetch("LASTFM_SYNC_AUTOMATIC", "false")
     # Metadata enrichment (MusicBrainz) is off unless switched on (docs/milestone-4-plan.md §5).
     config.x.metadata_enrichment_enabled = ENV.fetch("METADATA_ENRICHMENT_ENABLED", "false")
     # Storing plays reported by Spotify (ListeningStorage, docs/spotify-plan.md). Off unless exactly

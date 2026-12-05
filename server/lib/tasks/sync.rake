@@ -13,6 +13,20 @@ namespace :sync do
     end
   end
 
+  # Read-only: reads Last.fm, writes nothing, needs no storage switch (docs/real-import-runbook.md,
+  # "Catching up from Last.fm").
+  desc "Dry run: what a sync started now would add, link to Spotify/Navidrome plays, find already present, or hold"
+  task preview: :environment do
+    result = HistoryImport::CatchUpPreview.new(user: import_user).call
+    puts "Range checked: #{result.from.utc.iso8601} .. #{result.to.utc.iso8601} (Last.fm plays read: #{result.fetched})"
+    %i[new already_present linked_spotify linked_navidrome linked_listenbrainz held disputed].each do |key|
+      puts format("  %-20s %d", key, result.counts.fetch(key, 0))
+    end
+    result.counts.except(:new, :already_present, :linked_spotify, :linked_navidrome, :linked_listenbrainz, :held, :disputed)
+          .each { |key, n| puts format("  %-20s %d", key, n) }
+    puts result.ineligible ? "A sync can't start now: #{result.ineligible}." : "A sync can start now."
+  end
+
   desc "Start one synchronisation now: KIND=sync (default), catch_up or reconcile"
   task run: :environment do
     run = HistoryImport::Sync.start!(import_user, kind: ENV.fetch("KIND", "sync"))

@@ -5,7 +5,7 @@ module Api
     SYNC_INTERVAL = 1.minute
 
     require_authentication
-    before_action :find_spotify, except: %i[index reviews decide connect_listenbrainz disconnect_listenbrainz backfill_listenbrainz]
+    before_action :find_spotify, except: %i[index reviews decide connect_listenbrainz disconnect_listenbrainz backfill_listenbrainz sync_lastfm]
     # Token attempts are bounded: a token is a secret somebody could guess at.
     rate_limit to: 10, within: 1.minute, only: :connect_listenbrainz, with: -> { render json: { error: "rate_limited" }, status: :too_many_requests }
 
@@ -82,6 +82,19 @@ module Api
       ListenbrainzPollSourceJob.perform_later(source.id, trigger: "manual", force: true)
       ListenbrainzBackfillJob.set(wait: 1.minute).perform_later(source.id)
       render json: { queued: true }, status: :accepted
+    end
+
+    # POST /api/listening-sources/lastfm/sync: starts one Last.fm synchronisation from where the last
+    # import or sync stopped (HistoryImport::ManualSync). 404 unless its switch, history storage and
+    # the account's listing all hold. A
+    # second click while a run is active starts nothing and answers with that run.
+    def sync_lastfm
+      return render(json: { error: "not_found" }, status: :not_found) unless HistoryImport::ManualSync.available?(Current.user)
+
+      run, started = HistoryImport::ManualSync.start!(Current.user)
+      render json: { started: started, runId: run&.id, sources: Listening::SourceStatus.for(Current.user) }, status: started ? :accepted : :ok
+    rescue HistoryImport::Sync::NotEligible => e
+      render json: { error: "not_eligible", message: e.message }, status: :conflict
     end
 
     # Plays a provider reported that might be plays already stored (Listening::CrossSource).

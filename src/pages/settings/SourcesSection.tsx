@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import stateStyles from '../../components/states/States.module.css';
 import { ApiError } from '../../data/api';
 import { useAppData } from '../../data/AppDataContext';
-import type { ListenbrainzSource, ListeningReviewItem, ListeningSources, SpotifyPoll, SpotifySource } from '../../data/types';
+import type { LastfmSync, LastfmSyncRun, ListenbrainzSource, ListeningReviewItem, ListeningSources, SpotifyPoll, SpotifySource } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
 import { describeListenbrainzError } from '../../lib/listenbrainzErrors';
 import { ListenbrainzConnectForm, ListenbrainzHelp } from './ListenbrainzConnect';
@@ -55,7 +55,7 @@ export function SourcesSection() {
   const { api } = useAppData();
   const sources = usePolling(
     (signal) => api.sources.status(signal),
-    (data) => (data?.spotify.recentPolls?.[0]?.outcome === 'running' ? BUSY_INTERVAL : IDLE_INTERVAL),
+    (data) => (data?.spotify.recentPolls?.[0]?.outcome === 'running' || data?.lastfm.sync?.activeRun ? BUSY_INTERVAL : IDLE_INTERVAL),
   );
   const params = new URLSearchParams(useLocation().search);
   const connected = params.get('spotify') === 'connected';
@@ -77,7 +77,7 @@ export function SourcesSection() {
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
       {error && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
-      <LastfmPanel lastfm={sources.data.lastfm} />
+      <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
       <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
       {heldForReview(sources.data) > 0 && <ReviewPanel onChanged={sources.refresh} />}
@@ -85,7 +85,35 @@ export function SourcesSection() {
   );
 }
 
-function LastfmPanel({ lastfm }: { lastfm: ListeningSources['lastfm'] }) {
+/** How long the button waits for the status to show a run just started, before it can be pressed again. */
+const LASTFM_START_WAIT = 60_000;
+
+const LASTFM_SYNC_REASONS: Record<string, string> = {
+  storage_disabled: 'Storing Last.fm history is switched off on this server, so nothing can be synced.',
+  not_imported: 'Your Last.fm history hasn’t been fully imported yet.',
+  paused: 'Automatic sync is paused under Listening history. Resume it first.',
+  not_linked: 'The Last.fm account needs connecting again.',
+  not_allowed: 'This Last.fm account isn’t allowed on this server.',
+  busy: 'An import or check is running. Try again when it has finished.',
+};
+
+const LASTFM_SYNC_ERRORS: Record<string, string> = {
+  ...LASTFM_SYNC_REASONS,
+  not_found: 'Syncing from Last.fm isn’t available for this account.',
+  not_eligible: 'Syncing from Last.fm can’t start yet.',
+};
+
+const RUN_STATES: Record<LastfmSyncRun['state'], string> = {
+  planning: 'Starting',
+  running: 'Syncing',
+  paused: 'Paused',
+  needs_review: 'Waiting for your review',
+  completed: 'Finished',
+  failed: 'Didn’t finish',
+  cancelled: 'Cancelled',
+};
+
+function LastfmPanel({ lastfm, onChanged }: { lastfm: ListeningSources['lastfm']; onChanged(): void }) {
   return (
     <section className={styles.panel} aria-labelledby="source-lastfm">
       <span id="source-lastfm" className={styles.panelTitle}>Last.fm</span>
@@ -96,8 +124,77 @@ function LastfmPanel({ lastfm }: { lastfm: ListeningSources['lastfm'] }) {
         <dd>{lastfm.connected && lastfm.username ? lastfm.username : 'Not connected'}</dd>
       </dl>
       <span className={styles.note}>Plays imported from Last.fm stay as they are. Its import and sync are under Listening history.</span>
+      {lastfm.sync && <LastfmSyncControls sync={lastfm.sync} onChanged={onChanged} />}
     </section>
   );
+}
+
+/** "Sync from Last.fm": only when the server switched it on for this account. One run at a time. */
+function LastfmSyncControls({ sync, onChanged }: { sync: LastfmSync; onChanged(): void }) {
+  const { api, fmt, timeZone } = useAppData();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // After a start, the last run as it was then: the button stays disabled until the refreshed status
+  // shows the new run (or a newer finished one), or at most LASTFM_START_WAIT if the status never
+  // catches up. Clicking again is harmless: the server starts nothing while a run is active.
+  const [startedAfter, setStartedAfter] = useState<number | null | undefined>(undefined);
+  const waiting = startedAfter !== undefined && !sync.activeRun && (sync.lastRun?.id ?? null) === startedAfter;
+  useEffect(() => {
+    if (startedAfter === undefined) return;
+    const timer = setTimeout(() => setStartedAfter(undefined), LASTFM_START_WAIT);
+    return () => clearTimeout(timer);
+  }, [startedAfter]);
+  const run = sync.activeRun ?? sync.lastRun;
+  const at = (iso: string | null | undefined) => (iso ? fmt.dateTime(iso, timeZone) : 'Not yet');
+
+  async function start() {
+    if (pending || waiting) return;
+    setPending(true);
+    setError(null);
+    try {
+      await api.sources.syncLastfm();
+      setStartedAfter(sync.lastRun?.id ?? null);
+      onChanged();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : null;
+      setError((code && LASTFM_SYNC_ERRORS[code]) ?? 'That didn’t work. Check your connection and try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <>
+      <dl className={styles.facts}>
+        <dt>Synced up to</dt>
+        <dd>{at(sync.syncedThrough)}</dd>
+        {run && (
+          <>
+            <dt>{sync.activeRun ? 'Now' : 'Last sync'}</dt>
+            <dd>{lastfmRunText(run, at, fmt.count)}</dd>
+          </>
+        )}
+      </dl>
+      <span className={styles.note}>
+        Plays Spotify or Navidrome already recorded are linked to Last.fm’s report, never counted twice. Anything unclear waits for your review.
+      </span>
+      {!sync.activeRun && sync.reason && <span className={styles.note}>{LASTFM_SYNC_REASONS[sync.reason] ?? 'Syncing from Last.fm can’t start right now.'}</span>}
+      <div className={styles.actions}>
+        <button type="button" className={stateStyles.primary} disabled={pending || waiting || !sync.canStart} onClick={start}>
+          {pending || waiting || sync.activeRun ? 'Syncing from Last.fm' : 'Sync from Last.fm'}
+        </button>
+      </div>
+      {error && <p role="alert" className={styles.error}>{error}</p>}
+    </>
+  );
+}
+
+function lastfmRunText(run: LastfmSyncRun, at: (iso: string | null) => string, count: (n: number) => string): string {
+  const linked = (run.linked.spotify ?? 0) + (run.linked.navidrome ?? 0) + (run.linked.listenbrainz ?? 0);
+  const parts = [`${RUN_STATES[run.state]} ${at(run.finishedAt ?? run.startedAt)}`, `${count(run.added)} new`];
+  if (linked) parts.push(`${count(linked)} already recorded by another source`);
+  if (run.linked.held) parts.push(`${count(run.linked.held)} held for review`);
+  return parts.join(', ') + (run.error ? `. ${run.error}` : '');
 }
 
 function SpotifyPanel({ spotify, onChanged }: { spotify: SpotifySource; onChanged(): void }) {
@@ -251,7 +348,7 @@ function scrobblingText(spotify: SpotifySource): string {
 
 /** Plays any source reported that wait for the owner (Spotify, ListenBrainz, Navidrome). */
 function heldForReview(data: ListeningSources): number {
-  return (data.spotify.pendingReview ?? 0) + (data.listenbrainz.pendingReview ?? 0) + (data.navidrome?.pendingReview ?? 0);
+  return (data.lastfm.pendingReview ?? 0) + (data.spotify.pendingReview ?? 0) + (data.listenbrainz.pendingReview ?? 0) + (data.navidrome?.pendingReview ?? 0);
 }
 
 const SOURCE_NAME: Record<ListeningReviewItem['candidates'][number]['source'], string> = {
@@ -297,6 +394,11 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
                 <span className={styles.rowBody}>
                   {SOURCE_NAME[item.provider]} sent this in the same second, with the same length, as a play it had already sent, but with
                   other names. It’s either that play sent again after the file was retagged, or a different recording from a second player.
+                </span>
+              )}
+              {item.reason === 'changed_lastfm_report' && (
+                <span className={styles.rowBody}>
+                  Last.fm now reports this play with other names than when it was first synced. It’s most likely the same play, edited on Last.fm.
                 </span>
               )}
               {item.candidates.map((c) => (

@@ -88,9 +88,13 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
   and assigning artists, albums and tracks (`docs/navidrome-plan.md` §1.10); it can't store plays. Don't switch it
   on in a deployed environment, or run `catalogue:manifest APPLY=1` against a real identity manifest, without the
   owner's explicit approval. Dry runs are read-only. Never write the manifest or the music library.
-- **Last.fm sync needs the reverse matching rule first.** Before Last.fm sync or import is ever
-  switched on again, a Last.fm play matching a stored Spotify play must be linked, not inserted
-  (`docs/spotify-plan.md` §5).
+- **Last.fm sync: the reverse rule is built; switching it on needs approval.** A Last.fm play matching a
+  stored Spotify or Navidrome play is linked as a Last.fm observation, not inserted (`docs/spotify-plan.md`
+  §5). "Sync from Last.fm" (Settings → Sources) needs `LASTFM_SYNC_ENABLED`, the account in
+  `LASTFM_SYNC_ALLOWED_USERNAMES` (empty = nobody) and `LASTFM_HISTORY_STORAGE_ENABLED`; the recurring
+  tick also needs `LASTFM_SYNC_AUTOMATIC`. All default off. Don't switch any of them on in a deployed
+  environment, or run a real sync, without the owner's explicit approval. `bin/rails sync:preview` is the
+  read-only dry run (`docs/real-import-runbook.md`, "Catching up from Last.fm").
 - **Live API checks are read-only.** Any live Last.fm verification must be read-only and
   conservatively paced, and must not persist scrobbles.
 - **Storage figures prove nothing about compliance.** Measured sizes don't establish compliance

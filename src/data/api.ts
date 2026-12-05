@@ -87,6 +87,8 @@ export interface SourcesApi {
   disconnectListenbrainz(): Promise<ListeningSources>;
   /** Reads ListenBrainz now and starts (or continues) the full-history import. ApiError codes: ingestion_disabled, not_connected, too_soon. */
   backfillListenbrainz(): Promise<void>;
+  /** Starts one Last.fm sync from where the last one stopped, or reports the one running. ApiError codes: not_found, storage_disabled, not_eligible. */
+  syncLastfm(): Promise<ListeningSources>;
 }
 
 export interface CatalogueApi {
@@ -328,6 +330,7 @@ export function createHttpApi(baseUrl: string): RunoutApi {
       connectListenbrainz: (token) => post<ListeningSources>('/listening-sources/listenbrainz', { token }),
       disconnectListenbrainz: () => post<ListeningSources>('/listening-sources/listenbrainz/disconnect'),
       backfillListenbrainz: async () => { await post('/listening-sources/listenbrainz/backfill'); },
+      syncLastfm: async () => (await post<{ sources: ListeningSources }>('/listening-sources/lastfm/sync')).sources,
     },
   };
 }
@@ -356,6 +359,7 @@ export const noSourcesApi: SourcesApi = {
   connectListenbrainz: notConnected,
   disconnectListenbrainz: notConnected,
   backfillListenbrainz: notConnected,
+  syncLastfm: notConnected,
 };
 
 /** Runout's own sign-in when there is no server: switched off, every call says so. */

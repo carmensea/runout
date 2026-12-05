@@ -242,3 +242,48 @@ artist ranked twice. A dry run (`catalogue:infer_artists`) found 859 to join and
 plays now counted under their identified artist, 211 name-only albums joined same-titled ones,
 1,924 possible-match reviews resolved by the inferences. Plays, strings, IDs, import windows and
 monthly totals unchanged.
+
+## Catching up from Last.fm ("Sync from Last.fm", built 2026-12-05; not run)
+
+**What it does.** One ordinary sync run (`HistoryImport::Sync`, kind `sync`): from the frontier (where
+the last successful import or sync stopped, `import_windows.window_to`; the archive's ends 2026-10-31
+02:40 UTC) less the 24-hour lookback, to now less 15 minutes. The last month grows to its end, later
+months get their own windows; each is fetched twice, validated and committed through the usual chain,
+so stopping at any point loses nothing committed, and starting again carries on from the new frontier.
+Last.fm plays already stored from Spotify or Navidrome are **linked, not inserted** (the reverse rule,
+`docs/spotify-plan.md` §5); ambiguous ones wait in Settings → Sources → Plays to check. Running it
+again over the same range changes nothing.
+
+**Switches** (all default off; each needs your approval in a deployed environment):
+
+| Variable | Effect |
+|---|---|
+| `LASTFM_HISTORY_STORAGE_ENABLED=true` | Storing Last.fm history at all. Needed by everything below. |
+| `LASTFM_SYNC_ENABLED=true` | The "Sync from Last.fm" button and `POST /api/listening-sources/lastfm/sync`. |
+| `LASTFM_SYNC_ALLOWED_USERNAMES=<your Last.fm username>` | Who sees the button (comma-separated, any case). Empty: nobody. Unless all three of these hold, the button is hidden and the endpoint answers 404. |
+| `LASTFM_SYNC_AUTOMATIC=true` | The recurring tick (every 30 minutes, daily catch-up, weekly comparison). Leave it off for a sync by hand only. |
+
+Storage on alone no longer schedules anything; it allows syncs started by hand (the button,
+`bin/rails sync:run`).
+
+**1. Dry run (read-only).** Reads Last.fm over the same range, paced in memory, and writes nothing to the database (not even the shared request-pacing row); it needs no
+switch:
+
+```sh
+bin/rails sync:preview USERNAME=<your Last.fm username>
+```
+
+It prints the range and counts: `new`, `already_present`, `linked_spotify`, `linked_navidrome`,
+`held`, `disputed`, and whether a sync can start now. Expect most of the month as `linked_spotify`.
+On Railway: `railway ssh --service runout -- bin/rails sync:preview USERNAME=...`.
+
+**2. Before the real run:** a database backup (the Railway backup job, or `pg_dump`), and the counts
+of `scrobbles` by source and of `listening_observations` by provider and state.
+
+**3. Real run** (after approval). Set the switches above (not `LASTFM_SYNC_AUTOMATIC`), redeploy, then
+press **Sync from Last.fm** in Settings → Sources. It shows the run while it lasts and the last run's
+counts (new, already recorded by another source, held). Clicking again while it runs starts nothing.
+From a shell instead: `bin/rails sync:run USERNAME=...`; progress: `bin/rails sync:status USERNAME=...`.
+
+**4. Afterwards:** compare the counts with the dry run, check Plays to check, then switch
+`LASTFM_HISTORY_STORAGE_ENABLED` and `LASTFM_SYNC_ENABLED` off again unless you decide to keep them.
