@@ -19,7 +19,7 @@ themselves at the first failed check.
 | Gate | What it authorises | What it does not |
 |---|---|---|
 | **A. Migration** | Staging (§3), including pointing Navidrome at staging and then at production; the rehearsal with a real backup (§4); step **A0**, updating Railway to the reviewed commit after a fresh backup and then disconnecting its auto-deploy (§5); the cutover C1–C9 (§5), including freezing Railway's writers, restoring the final dump on Voyager, moving Spotify polling (every account's) and Navidrome to Voyager, and Voyager's backups (§6); step **P**, serving `runout.idlewinny.com` publicly from Voyager through the tunnel (§2.5), if the owner sets `PUBLIC=1`; and the rollback R1/R2 (§7), including carrying every event Voyager recorded into Railway's database and switching the domain back. | Last.fm history import or sync; enrichment; ListenBrainz ingestion; catalogue decisions; deleting anything on Railway. |
-| **B. Last.fm historical import** | The owner-only "Sync from Last.fm" (branch `lastfm-catchup`) on Voyager, for the owner's own Last.fm account, with `LASTFM_HISTORY_STORAGE_ENABLED` on only as that feature needs; and, if R2 ever runs afterwards, carrying those plays to Railway. Prerequisites in §10.1; **not** tied to the 7-day observation. | Another account's Last.fm history; writes to Last.fm; recurring sync beyond what the feature's approval says. |
+| **B. Last.fm historical import** | The owner-only "Sync from Last.fm" (in the release commit, switched off) on Voyager, for the owner's own Last.fm account, with `LASTFM_HISTORY_STORAGE_ENABLED` on only as that feature needs; and, if R2 ever runs afterwards, carrying those plays to Railway. Prerequisites in §10.1; **not** tied to the 7-day observation. | Another account's Last.fm history; writes to Last.fm; recurring sync beyond what the feature's approval says. |
 | **C. Railway retirement** | After 7 days of observation (C10) with no rollback: pausing and then deleting Railway's services, its `railway` and `runout` databases and `ROLLBACK_*` keys, and its custom domain. | Anything on Voyager. |
 
 Automatic stops stay in force inside every gate: a failed verification stops the script and says why
@@ -710,10 +710,11 @@ Independent of the 7-day observation. Its prerequisites:
    (`navidrome:status`), and the daily backup arriving. 48 hours of that is a sensible minimum.
 2. **Voyager's backups verified:** at least one backup made by Voyager, restore-checked by the job itself,
    and decrypted and matched on your machine with `fetch-backup.sh check`.
-3. **Import tests pass:** the `lastfm-catchup` branch's tests and the full backend suite, including the
-   reverse matching rule (a Last.fm play matching a stored Spotify play is linked, not inserted;
-   docs/spotify-plan.md §5), reviewed and merged, and deployed to Voyager by tag. Railway's auto-deploy is
-   disconnected since A0, so the merge doesn't reach the fallback.
+3. **Import tests pass:** the Last.fm sync code is already part of the reviewed release commit that Gate A
+   deploys (on both Voyager and, at A0, Railway, switched off), so Gate B needs no new merge or deploy:
+   the full backend suite at that commit passes, including the reverse matching rule (a Last.fm play
+   matching a stored Spotify or Navidrome play is linked, not inserted; docs/spotify-plan.md §5), and
+   `bin/rails sync:preview USERNAME=<owner>` on Voyager reports plausible counts before the first real sync.
 4. **Storage terms resolved** (docs/lastfm-permission-email.md). The owner's position: Runout is private and
    noncommercial, and the owner has Last.fm Pro; the import is of the owner's own Last.fm history only. The
    owner has described Runout as single-user; with another active account now on it, reconcile that wording
