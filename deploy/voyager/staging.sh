@@ -46,6 +46,7 @@ if [ -n "${PROOF_GENERATION:-}" ]; then
     fail "S1 could not prepare owned staging directories"
 else
   mkdir -p "$STAGING/secrets"
+  if [ -d "$STAGING/postgres" ] && [ ! -L "$STAGING/postgres" ]; then chmod 755 "$STAGING/postgres"; fi
 fi
 chmod 700 "$STAGING" "$STAGING/secrets"
 [ -d "$STAGING/src/.git" ] || git clone -q "$REPO_URL" "$STAGING/src"
@@ -54,7 +55,7 @@ git -C "$STAGING/src" fetch -q origin
 git -C "$STAGING/src" checkout -q --detach "$SHA"
 [ "$(git -C "$STAGING/src" rev-parse HEAD)" = "$SHA" ] || fail "S1 checkout is not $SHA"
 # Built from the commit's archive: file modes are git's (0644/0755), whatever the checkout's umask was.
-local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || git -C "$STAGING/src" archive "$SHA" | local_docker build -q -t "runout:$SHA" - > /dev/null
+local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || git -c tar.umask=0022 -C "$STAGING/src" archive "$SHA" | local_docker build -q -t "runout:$SHA" - > /dev/null
 local_path "$STAGING" "$STAGING/src/deploy/voyager/compose.yaml" || fail "S1 unsafe compose source"
 cp "$STAGING/src/deploy/voyager/compose.yaml" "$STAGING/"
 pass "S1 image runout:$SHA from GitHub"

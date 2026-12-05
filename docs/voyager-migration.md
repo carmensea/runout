@@ -147,8 +147,8 @@ SHA=<full SHA of the reviewed merge commit on main>
 SRC=/srv/services/runout/src
 [ -d $SRC ] || git clone -q https://github.com/carmensea/runout.git $SRC
 git -C $SRC fetch -q origin && git -C $SRC checkout -q --detach $SHA && git -C $SRC rev-parse HEAD   # prints $SHA
-docker build -t runout:$SHA $SRC
-docker build -t runout-backup:$SHA $SRC/deploy/backup
+git -c tar.umask=0022 -C $SRC archive $SHA | docker build -t runout:$SHA -                     # git's file modes, not the checkout's
+git -c tar.umask=0022 -C $SRC archive $SHA:deploy/backup | docker build -t runout-backup:$SHA -
 cp $SRC/deploy/voyager/{compose.yaml,archive_fingerprint.sql,run-backup.sh} /srv/services/runout/
 chmod 700 /srv/services/runout/run-backup.sh
 docker pull postgres:18 && docker run --rm postgres:18 postgres --version   # same as Railway's minor, or newer

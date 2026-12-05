@@ -525,7 +525,7 @@ for line in sys.stdin:
 pin_images() {
   local id
   # Phase a builds the image; a later run for phase r can also build it from this clean checkout.
-  local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || git -C "$HERE" archive "$SHA" | local_docker build -q -t "runout:$SHA" - > /dev/null ||
+  local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || git -c tar.umask=0022 -C "$HERE" archive "$SHA" | local_docker build -q -t "runout:$SHA" - > /dev/null ||
     { log "FAIL  images: runout:$SHA is missing and could not be built"; return 1; }
   local_docker image inspect postgres:18 > /dev/null 2>&1 || local_docker pull -q postgres:18 > /dev/null || { log "FAIL  images: could not pull postgres:18"; return 1; }
   id=$(local_docker image inspect -f '{{.Id}}' "runout:$SHA") && [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] && state_set img_app "$id" || return 1
@@ -940,7 +940,7 @@ proof_deploy() {
   remove_proof_path "$payload" && proof_dir "$payload" ||
     no d_deploy "could not create a fresh upload directory"
   # umask 022: the image runs as a non-root user, which must be able to read and execute the copied files.
-  git -C "$SRC" archive "$SHA" | (umask 022 && tar -xf - -C "$payload") ||
+  git -c tar.umask=0022 -C "$SRC" archive "$SHA" | (umask 022 && tar -xf - -C "$payload") ||
     no d_deploy "could not extract the reviewed release"
   local_path "$payload" "$payload/server/REVISION" &&
     (umask 022 && printf '%s\n' "$SHA" > "$payload/server/REVISION") || no d_deploy "could not write the proof revision"
@@ -1015,7 +1015,7 @@ PYCOMPOSE
   chmod 600 "$PV/runout.env" "$PV/instance.env" "$PV/secrets/db_password"
   [ ! -e "$PV/backup.env" ] && [ ! -L "$PV/backup.env" ] || no d_instance "unexpected backup environment"
   [ ! -e "$PV/spotify.env" ] || no d_instance "$PV/spotify.env must never exist"
-  local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || local_docker build -q -t "runout:$SHA" "$SRC" > /dev/null || no d_instance "could not build the image"
+  local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || git -c tar.umask=0022 -C "$SRC" archive "$SHA" | local_docker build -q -t "runout:$SHA" - > /dev/null || no d_instance "could not build the image"
   rc config --quiet || no d_instance "the proof instance's configuration was refused (line above)"
   ok d_instance
   out=$(rc run --rm --no-deps -T app bin/rails proof:effective_config 2> /dev/null)
@@ -1407,9 +1407,15 @@ teardown() {
   elif [ -f "$STAGING/compose.yaml" ]; then
     if recover_staging && rcs stop > /dev/null 2>&1; then ok f_staging; else bad f_staging "could not stop staging"; staging_failed=1; fi
   fi
-  if [ "$okall" = 0 ]; then remove_proof_path "$PROOF/teardown.pending" || okall=1; fi
+  # The outcome is written before the marker goes, so an interrupted retry can't show an older PASS.
+  local proof_ok=$okall
   [ "${staging_failed:-0}" = 0 ] || okall=1
-  if [ "$okall" = 0 ]; then record phase_f PASS; state_set phase_f PASS; else record phase_f FAIL; state_set phase_f FAIL; echo "Resources left:"; resources_left; fi
+  if [ "$okall" = 0 ]; then
+    record phase_f PASS && state_set phase_f PASS || { proof_ok=1; okall=1; }
+  else
+    record phase_f FAIL; state_set phase_f FAIL || proof_ok=1; echo "Resources left:"; resources_left
+  fi
+  if [ "$proof_ok" = 0 ]; then remove_proof_path "$PROOF/teardown.pending" || okall=1; fi
   return "$okall"
 }
 
