@@ -16,3 +16,4 @@ dist
 *.cms
 backups/
 .claude/settings.local.json
+__pycache__/

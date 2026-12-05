@@ -81,6 +81,11 @@ module Listening
       @records ||= read!
       header = @records.fetch("header").first
       here = DeltaFingerprint.database_identity
+      expected_system_id = ENV["CONFIRM_DATABASE_SYSTEM_ID"]
+      if expected_system_id &&
+          (here != expected_system_id || ApplicationRecord.connection_pool.internal_metadata[:environment] != "production")
+        raise Refused, "destination PostgreSQL identity does not match"
+      end
       raise Refused, "this is the database the file was exported from" if here && header["database_identity"] == here && header["database"] == database
 
       @since = Time.iso8601(header.fetch("since"))

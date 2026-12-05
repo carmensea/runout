@@ -29,11 +29,16 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 STATE=$STATE_FILE
 [ -f "$STATE" ] || { echo "No cutover state ($STATE): nothing to roll back." >&2; exit 1; }
-# shellcheck source=/dev/null
-. "$PROD/cutover.conf"
-if proof_mode; then PUBLIC_HOST=""; else PUBLIC_HOST=${PUBLIC_HOST:-runout.idlewinny.com}; fi
+if ! proof_mode; then
+  local_path "$PROD" "$PROD/cutover.conf" || exit 2
+  # shellcheck source=/dev/null
+  . "$PROD/cutover.conf"
+  PUBLIC_HOST=${PUBLIC_HOST:-runout.idlewinny.com}
+fi
 RAILWAY_CNAME_TARGET=${RAILWAY_CNAME_TARGET:-}
+production_target
 APP=$RAILWAY_APP_SERVICE
+MERGE_APP=$RAILWAY_MERGE_SERVICE
 SWITCHES=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED METADATA_ENRICHMENT_ENABLED)
 ACCEPT_CONFLICTS=${ACCEPT_CONFLICTS:-}
 [ -z "$ACCEPT_CONFLICTS" ] || [[ "$ACCEPT_CONFLICTS" =~ ^[0-9a-f]{16}$ ]] || { echo "ACCEPT_CONFLICTS must be the 16-hex digest a dry run printed." >&2; exit 2; }
@@ -46,7 +51,7 @@ on_exit() {
   if [ "$status" -ne 0 ]; then
     echo
     echo "STOPPED: ${STOP_REASON:-a command failed (exit $status)}"
-    echo "Voyager's database is unchanged. Railway's switches are $( [ -n "$(state_get done_R_switches)" ] && echo "back on" || echo "still off")."
+    echo "Check the recorded merge and writer fence before restarting either application."
     echo "Fix the cause and run $0 again: done steps are skipped."
   fi
   exit "$status"
@@ -61,11 +66,36 @@ railway_switches_on() {
     [ -n "$value" ] && args+=("$name=$value")
   done
   [ ${#args[@]} -gt 0 ] || fail "no recorded Railway switches in $STATE"
-  rw_set "$APP" "${args[@]}" > /dev/null || fail "railway variable set failed"
+  local deploy_args=()
+  if [ -n "$(state_get railway_fence_started)" ]; then
+    deploy_args+=(--skip-deploys)
+    if [ -z "$(state_get rollback_release_ready)" ]; then
+      if done_step C1; then
+        railway_fence_intact || fail "Railway writer fence changed before release"
+      else
+        railway_writers_fenced || fail "Railway writers are not fenced before release"
+      fi
+    fi
+  fi
+  railway_db_identity || fail "Railway database identity was lost before release"
+  rw_set "$APP" "${deploy_args[@]}" "${args[@]}" > /dev/null || fail "railway variable set failed"
   for name in "${SWITCHES[@]}"; do
     value=$(state_get "railway_$name")
     [ -z "$value" ] || [ "$(railway_var "$APP" "$name")" = "$value" ] || fail "Railway's $name doesn't read back as $value"
   done
+  if [ "${#deploy_args[@]}" -gt 0 ]; then
+    [ -n "$(state_get rollback_release_ready)" ] || state_set rollback_release_ready "$(now_utc)"
+    local svc
+    for svc in "$APP" ${RAILWAY_WORKER_SERVICE:+"$RAILWAY_WORKER_SERVICE"}; do
+      # A resumed release may already have queued or started this deployment.
+      if railway_service_fenced "$svc"; then
+        rw redeploy --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$svc" --yes --json > /dev/null ||
+          fail "Railway redeploy failed for $svc"
+      fi
+      wait_for 900 20 "the reviewed Railway service $svc" railway_release_running "$svc" ||
+        fail "Railway service $svc did not return with the reviewed revision and recorded switches"
+    done
+  fi
   local since
   since=$(now_utc)
   if [ "$(state_get railway_SPOTIFY_INGESTION_ENABLED)" = "true" ]; then
@@ -74,6 +104,18 @@ railway_switches_on() {
   fi
   mark_done R_switches
   pass "Railway's switches restored and read back ($(printf '%s ' "${args[@]}")); every active Spotify source polled ok"
+}
+
+railway_release_running() {
+  local svc=$1 name value
+  [ "$(railway_release_revision "$svc")" = "$SHA" ] || return 1
+  if [ "$svc" = "$APP" ]; then
+    railway_app_healthy || return 1
+    for name in "${SWITCHES[@]}"; do
+      value=$(state_get "railway_$name")
+      [ -z "$value" ] || [ "$(railway_printenv "$name")" = "$value" ] || return 1
+    done
+  fi
 }
 
 # Railway's active Spotify sources all polled ok since a time ("ok/total" logged).
@@ -87,57 +129,87 @@ railway_all_polled_ok() {
 r1() {
   log "R1: Voyager never polled. Stopping its app, then restoring Railway's switches."
   if [ -f "$PROD/spotify.env" ]; then mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending" || fail "could not move spotify.env back"; fi
-  case "$(app_state)" in
-    stopped) ;;
-    running) rc stop app > /dev/null 2>&1 || fail "could not stop Voyager's app" ;;
-    *) fail "can't ask Compose whether Voyager's app runs; check it by hand (docker compose ps) and run again" ;;
-  esac
-  [ "$(app_state)" = "stopped" ] || fail "Voyager's app is not confirmed stopped"
+  stop_voyager || fail "could not confirm Voyager's app and worker are stopped"
   if [ -n "$(state_get started_C4)" ]; then
     local recorded
     recorded=$(voyager_recorded_since "$(state_get frozen_at)") || fail "can't read Voyager's database to confirm it recorded nothing"
     [ "$recorded" = "0" ] || fail "Voyager recorded $recorded polls or submissions without reaching C7: carry them first (§7)"
   fi
+  if [ -n "$(state_get railway_fence_started)" ] &&
+    [ -z "$(state_get rollback_release_ready)" ] && ! done_step C1; then
+    railway_db_identity && railway_fence || fail "could not finish fencing Railway after an interrupted freeze"
+  fi
   railway_switches_on
 }
 
 stop_voyager_writers() {
-  done_step R_stopped && return
-  local since
-  since=$(now_utc)
-  if [ -f "$PROD/spotify.env" ]; then mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending" || fail "could not move spotify.env back"; fi
-  state_set voyager_LASTFM_HISTORY_STORAGE_ENABLED "$(sed -n 's/^LASTFM_HISTORY_STORAGE_ENABLED=//p' "$PROD/runout.env")"
-  sed -i 's/^LASTFM_HISTORY_STORAGE_ENABLED=true/LASTFM_HISTORY_STORAGE_ENABLED=false/' "$PROD/runout.env"
-  if [ -f "$PROD/public-tunnel.yml" ]; then
-    rc stop tunnel > /dev/null 2>&1 || fail "could not stop the public tunnel"
-  fi
-  rc up -d app || fail "could not restart Voyager's app without its writers"
-  wait_for 300 10 "the app" app_up || fail "Voyager's app did not come back"
-  [[ "$(voyager_runner 'puts ListeningSource.where(provider: "navidrome").update_all(paused_at: Time.current)')" =~ ^[0-9]+$ ]] ||
-    fail "could not pause Navidrome's source"
-  log "Voyager's writers stopped: no Spotify credentials, Navidrome paused (it buffers), Last.fm storage off, tunnel down. Checking for $((STOP_CHECK_SECONDS / 60)) minutes."
-  sleep "$STOP_CHECK_SECONDS"
-  local recorded
-  recorded=$(voyager_recorded_since "$(date -u -d "$since + 60 seconds" +%Y-%m-%dT%H:%M:%SZ)") || fail "can't read Voyager's database"
-  [ "$recorded" = "0" ] || fail "Voyager still records ($recorded polls or submissions since the stop)"
+  stop_voyager || fail "could not confirm Voyager's app and worker are stopped"
+  db_ready || fail "Voyager's database must stay up"
   mark_done R_stopped
-  pass "Voyager records nothing new"
+  pass "Voyager's app and worker are stopped"
 }
 
 export_events() {
-  done_step R_export && return
   local since file
+  voyager_writers_fenced || fail "Voyager writer fence was lost"
+  done_step R_export && return
   since=$(state_get started_C1)
   [ -n "$since" ] || fail "no freeze time in $STATE"
-  file=$MIGRATION/rollback-$(date -u +%Y%m%dT%H%M%SZ).ndjson
-  (set -o noclobber; rc exec -T app bin/rails archive:export_since SINCE="$since" FILE=- > "$file" 2> "$file.log") ||
+  file=$(mktemp "$MIGRATION/rollback-XXXXXXXX.ndjson") || fail "could not allocate an export file"
+  (set -o noclobber; rollback_runner archive:export_since SINCE="$since" FILE=- >| "$file" 2> "$file.log") ||
     { sed 's/^/    /' "$file.log"; fail "the export failed"; }
   sed 's/^/    /' "$file.log"
   python3 -c 'import json,sys; l=open(sys.argv[1]).read().splitlines(); h=json.loads(l[0]); e=json.loads(l[-1]); assert h["type"]=="header" and e["type"]=="end"' "$file" ||
     fail "the export file is malformed"
   state_set rollback_file "$file"
+  state_set rollback_sha "$(sha256sum < "$file" | cut -d ' ' -f1)"
+  state_set rollback_destination "$(rollback_destination)"
   mark_done R_export
   pass "exported every user's events since $since to $file"
+}
+
+rollback_destination() {
+  printf '%s/%s/%s/%s/%s/%s\n' "$RAILWAY_PROJECT_ID" "$RAILWAY_ENVIRONMENT" "$MERGE_APP" \
+    "$RAILWAY_DATABASE" "$RAILWAY_DB_SYSTEM_ID" "$(state_get rollback_started)"
+}
+
+verify_rollback_export() {
+  [[ "$file" == "$MIGRATION"/rollback-*.ndjson ]] && local_path "$MIGRATION" "$file" &&
+    [ -f "$file" ] && [ "$(sha256sum < "$file" | cut -d ' ' -f1)" = "$(state_get rollback_sha)" ] &&
+    [ "$(rollback_destination)" = "$(state_get rollback_destination)" ] ||
+    fail "rollback export path, checksum or destination does not match this attempt"
+}
+
+# Compare a fresh read-only export on resume. Only the export time may differ.
+export_fingerprint() {
+  python3 -c '
+import json, sys
+header = json.loads(sys.stdin.readline())
+header.pop("exported_at")
+print(json.dumps(header, sort_keys=True))
+for line in sys.stdin:
+    row = json.loads(line)
+    if row["type"] == "end":
+        row.pop("sha256")  # The file checksum also covers exported_at.
+    print(json.dumps(row, sort_keys=True))
+' | LC_ALL=C sort | sha256sum | cut -d ' ' -f1
+}
+
+check_export_current() {
+  local current saved
+  current=$(rollback_runner archive:export_since "SINCE=$(state_get started_C1)" FILE=- 2> /dev/null | export_fingerprint) ||
+    fail "could not revalidate the fenced Voyager export"
+  saved=$(export_fingerprint < "$file") || fail "could not read the recorded export"
+  [ "$current" = "$saved" ] || fail "Voyager changed after the export; reconcile this attempt before merging"
+}
+
+check_merge_fences() {
+  voyager_writers_fenced || fail "Voyager writer fence was lost"
+  railway_fence_intact && railway_db_identity && voyager_archive_identity ||
+    fail "rollback requires matching databases and a verified Railway writer fence"
+  [ "$(rw_ssh "$MERGE_APP" cat /proc/1/comm | tr -d '\r' | tail -n 1)" = sleep ] &&
+    [ "$(rw_ssh "$MERGE_APP" cat /rails/REVISION | tr -d '\r' | tail -n 1)" = "$SHA" ] ||
+    fail "maintenance service must run the reviewed release with sleep as PID 1"
 }
 
 railway_merge_env() {
@@ -145,23 +217,36 @@ railway_merge_env() {
 import json, sys
 names = {"lastfm": "LASTFM_HISTORY_STORAGE_ENABLED"}
 header = json.loads(open(sys.argv[1]).readline())
-print(" ".join(names.get(p, p.upper() + "_INGESTION_ENABLED") + "=true" for p in header["providers"]))' "$1"
+providers = set(header["providers"])
+if not providers <= {"spotify", "lastfm", "listenbrainz", "navidrome"}:
+    sys.exit("unsupported export provider")
+print(" ".join(names.get(p, p.upper() + "_INGESTION_ENABLED") + "=true" for p in sorted(providers)))' "$1"
 }
 
 # Runs an archive task on Railway with the file on stdin. Output (counts, times, hashes) in $out.
 railway_archive() {
   local file=$1 envs
   shift
-  envs=$(railway_merge_env "$file")
+  verify_rollback_export
+  check_merge_fences
+  envs=$(railway_merge_env "$file") || fail "could not read the export providers"
   # shellcheck disable=SC2086  # envs is a list of NAME=true words
-  out=$(rw_ssh "$APP" env $envs ${ACCEPT_CONFLICTS:+ACCEPT_CONFLICTS=$ACCEPT_CONFLICTS} CONFIRM_DATABASE="$RAILWAY_DATABASE" bin/rails "$@" FILE=- < "$file" 2>&1 | tr -d '\r') || true
+  out=$(rw_ssh "$MERGE_APP" env $envs CONFIRM_DATABASE_SYSTEM_ID="$RAILWAY_DB_SYSTEM_ID" ${ACCEPT_CONFLICTS:+ACCEPT_CONFLICTS=$ACCEPT_CONFLICTS} CONFIRM_DATABASE="$RAILWAY_DATABASE" bin/rails "$@" FILE=- < "$file" 2>&1 | tr -d '\r') || true
   grep -E '^(Tally|Not carried|Conflicts|  conflict|Expected|Found|  problem|RESULT|VERIFIED|NOT VERIFIED|REFUSED)' <<< "$out" | sed 's/^/    /' || true
+}
+
+rollback_verified() {
+  grep -qx "VERIFIED" <<< "$out" ||
+    { [ -n "$ACCEPT_CONFLICTS" ] && grep -qx "VERIFIED WITH ACCEPTED CONFLICTS $ACCEPT_CONFLICTS" <<< "$out"; }
 }
 
 merge_into_railway() {
   local file digest
   file=$(state_get rollback_file)
-  rw_ssh "$APP" bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
+  verify_rollback_export
+  check_merge_fences
+  check_export_current
+  rw_ssh "$MERGE_APP" bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
 
   if ! done_step R_dry_run; then
     railway_archive "$file" archive:merge_since DRY_RUN=1
@@ -180,22 +265,29 @@ merge_into_railway() {
   fi
 
   if ! done_step R_merge; then
-    railway_archive "$file" archive:merge_since
-    grep -qx "RESULT: COMMITTED AND VERIFIED" <<< "$out" ||
-      { [ -n "$ACCEPT_CONFLICTS" ] && grep -qx "RESULT: COMMITTED WITH ACCEPTED CONFLICTS $ACCEPT_CONFLICTS" <<< "$out"; } ||
-      fail "the merge did not commit (Railway unchanged: it runs in one transaction)"
-    mark_done R_merge
-    pass "merged into Railway: $(grep -o 'RESULT: .*' <<< "$out")"
+    if [ -n "$(state_get R_merge_pending)" ]; then
+      railway_archive "$file" archive:verify_since
+      if rollback_verified; then
+        mark_done R_merge
+      elif ! grep -qx "NOT VERIFIED" <<< "$out"; then
+        fail "the previous merge outcome remains unknown; retry verification before merging"
+      fi
+    fi
+    if ! done_step R_merge; then
+      state_set R_merge_pending "$(now_utc)"
+      railway_archive "$file" archive:merge_since
+      # Verify even when SSH loses the result after commit.
+      railway_archive "$file" archive:verify_since
+      rollback_verified || fail "Railway merge outcome is unverified; the next run will verify before retrying"
+      mark_done R_merge
+    fi
   fi
 
-  if ! done_step R_verify; then
-    railway_archive "$file" archive:verify_since
-    grep -qx "VERIFIED" <<< "$out" ||
-      { [ -n "$ACCEPT_CONFLICTS" ] && grep -qx "VERIFIED WITH ACCEPTED CONFLICTS $ACCEPT_CONFLICTS" <<< "$out"; } ||
-      fail "Railway does not verify against the export"
-    mark_done R_verify
-    pass "Railway verified independently: every carried event here and equal, counts and fingerprint"
-  fi
+  railway_archive "$file" archive:verify_since
+  rollback_verified || fail "Railway does not verify against the export"
+  mark_done R_verify
+  pass "Railway verified independently: every carried event here and equal, counts and fingerprint"
+
 }
 
 # Whenever the owner confirmed switching DNS to the tunnel (step P), even if a later P check failed.
@@ -226,6 +318,11 @@ EOF
   pass "$PUBLIC_HOST served by Railway again"
 }
 
+if [ -n "$(state_get rolled_back)" ]; then
+  stop_voyager_writers
+  exit 0
+fi
+
 if [ -z "$(state_get started_C1)" ]; then
   # Only A0 (or nothing) happened: Railway's switches were never changed, Voyager never started.
   log "Nothing to roll back: no freeze was started, so Railway's switches were never changed. State left as it is."
@@ -233,27 +330,23 @@ if [ -z "$(state_get started_C1)" ]; then
 fi
 [ -n "$(state_get rollback_started)" ] || state_set rollback_started "$(now_utc)"
 
-# R1 also after C7 began, if Voyager's app isn't running and its database shows nothing recorded since
-# the freeze (a C7 that failed before any poll): nothing to carry, and no need to restart a failed app.
-r1_applies() {
-  [ -z "$(state_get started_C7)" ] && return 0
-  local app recorded
-  app=$(app_state)
-  [ "$app" != "unknown" ] || fail "can't ask Compose whether Voyager's app runs; check it by hand (docker compose ps) and run again"
-  [ "$app" = "stopped" ] || return 1
-  recorded=$(voyager_recorded_since "$(state_get frozen_at)") || fail "can't read Voyager's database to decide between R1 and R2"
-  [ "$recorded" = "0" ]
-}
-
-if r1_applies; then
+if [ -z "$(state_get started_C7)" ]; then
   r1
   dns_back
   state_set rolled_back "$(now_utc) R1"
 else
   log "R2: Voyager has recorded events since $(state_get started_C7). Carrying them to Railway first."
   stop_voyager_writers
-  export_events
-  merge_into_railway
+  if [ -z "$(state_get rollback_release_ready)" ]; then
+    check_merge_fences
+    export_events
+    merge_into_railway
+  else
+    done_step R_verify || fail "release requires a verified merge"
+    file=$(state_get rollback_file)
+    verify_rollback_export
+    check_export_current
+  fi
   railway_switches_on
   dns_back
   state_set rolled_back "$(now_utc) R2"

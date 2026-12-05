@@ -40,9 +40,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 STATE=$STATE_FILE
 CONF=$PROD/cutover.conf
-[ -f "$CONF" ] || { echo "Missing $CONF (see the header of this script)." >&2; exit 1; }
-# shellcheck source=/dev/null
-. "$CONF"
+if ! proof_mode; then
+  local_path "$PROD" "$CONF" && [ -f "$CONF" ] || { echo "Missing $CONF (see the header of this script)." >&2; exit 1; }
+  # shellcheck source=/dev/null
+  . "$CONF"
+fi
 : "${SHA:?set SHA in cutover.conf}"
 NAVIDROME_USER=${NAVIDROME_USER:-}
 PUBLIC=${PUBLIC:-0}
@@ -70,12 +72,7 @@ restore_pre_c7() {
   if [ -f "$PROD/spotify.env" ]; then
     mv "$PROD/spotify.env" "$PROD/secrets/spotify.env.pending" || { echo "RESTORE STOPPED: could not move spotify.env back"; return 1; }
   fi
-  case "$(app_state)" in
-    stopped) ;;
-    running) rc stop app > /dev/null 2>&1 || { echo "RESTORE STOPPED: could not stop Voyager's app"; return 1; } ;;
-    *) echo "RESTORE STOPPED: can't ask Compose whether Voyager's app runs"; return 1 ;;
-  esac
-  [ "$(app_state)" = "stopped" ] || { echo "RESTORE STOPPED: Voyager's app is not confirmed stopped"; return 1; }
+  stop_voyager || { echo "RESTORE STOPPED: Voyager's writers could not be fenced"; return 1; }
 
   if [ -n "$(state_get started_C4)" ]; then
     recorded=$(voyager_recorded_since "$frozen") || { echo "RESTORE STOPPED: can't read Voyager's database to confirm it recorded nothing"; return 1; }
@@ -112,6 +109,8 @@ on_exit() {
     echo "After C7: nothing was rolled back automatically. Voyager keeps running."
     echo "To return production to Railway, carrying everything Voyager recorded: $HERE/rollback.sh"
     echo "To resume after fixing the cause: $0 finish"
+  elif [ -n "$(state_get railway_fence_started)" ]; then
+    echo "Railway fencing was started. Resume the failing step or use $HERE/rollback.sh to restore service."
   elif [ -n "$(state_get started_C1)" ] && [ -z "$(state_get rollback_started)" ]; then
     echo "Before C7: returning to the pre-cutover state, if Voyager has recorded nothing."
     if restore_pre_c7; then
@@ -154,7 +153,7 @@ preflight() {
     fail "runout.env turns an ingestion switch on before its step"
   fi
   grep -qx "RUNOUT_TAG=$SHA" "$PROD/instance.env" || fail "instance.env's RUNOUT_TAG is not $SHA"
-  docker image inspect "runout:$SHA" > /dev/null 2>&1 || fail "image runout:$SHA is missing (§2.2)"
+  local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || fail "image runout:$SHA is missing (§2.2)"
   [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] || fail "$SRC is not at $SHA"
   rc config --quiet || fail "compose configuration invalid"
   if id agent 2> /dev/null | grep -qw docker; then fail "the agent user is in the docker group (§8)"; fi
@@ -163,12 +162,7 @@ preflight() {
 
 railway_on_sha() {
   local deployed
-  if proof_mode; then
-    # `railway up` deploys have no RAILWAY_GIT_COMMIT_SHA; prove.sh writes the SHA into the uploaded tree.
-    deployed=$(rw_ssh "$APP" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1)
-  else
-    deployed=$(railway_printenv RAILWAY_GIT_COMMIT_SHA)
-  fi
+  deployed=$(railway_release_revision "$APP")
   [ "$deployed" = "$SHA" ] || fail "Railway runs ${deployed:-unknown}, not $SHA (A0)"
   rw_ssh "$APP" bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
 }
@@ -176,7 +170,7 @@ railway_on_sha() {
 # Railway's app answers /up: on the public domain, or (proof, no domain) inside its own container.
 railway_up_ok() {
   if proof_mode; then
-    [ "$(railway_runner 'require "net/http"; puts Net::HTTP.get_response(URI("http://127.0.0.1:#{ENV.fetch("PORT", "3000")}/up")).code')" = "200" ]
+    railway_app_healthy
   else
     [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/up")" = "200" ]
   fi
@@ -258,8 +252,16 @@ cmd_freeze() {
   forward_only
   preflight
   done_step A0 || fail "run '$0 a0' first (Railway on the reviewed commit)"
-  railway_on_sha
-  pass "C0 Railway still runs $SHA, with the rollback tool"
+  railway_db_identity && voyager_db_identity || fail "C0 database identity does not match the target configuration"
+  if [ -z "$(state_get railway_fence_started)" ]; then
+    railway_on_sha
+    local identity
+    identity=$(railway_runner 'c = ApplicationRecord.connection; puts [c.current_database, c.select_value("select system_identifier::text from pg_control_system()"), ApplicationRecord.connection_pool.internal_metadata[:environment]].join("|")') ||
+      fail "C0 could not read the Railway app database identity"
+    [ "$identity" = "$RAILWAY_DATABASE|$RAILWAY_DB_SYSTEM_ID|production" ] ||
+      fail "C0 Railway app uses a different database"
+    pass "C0 Railway still runs $SHA, with the rollback tool"
+  fi
   [ "$(sed -n 's/^result=//p' "$STAGING/state" 2> /dev/null)" = "PASS" ] || fail "staging (§3) has not passed: run staging.sh first"
   # Production needs staging's S6 proven with a real Navidrome play; a proof run accepts prove.sh's synthetic one.
   if ! proof_mode && [ "$(sed -n 's/^s6=//p' "$STAGING/state" 2> /dev/null | tail -n 1)" = "synthetic" ]; then
@@ -267,7 +269,11 @@ cmd_freeze() {
   fi
   rehearsal_passed || fail "the rehearsal (§4) has not passed"
   pass "C0 staging and rehearsal passed"
-  if done_step C1; then log "C1 already done at $(state_get done_C1)"; return; fi
+  if done_step C1; then
+    railway_fence_intact || fail "C1 Railway writer fence was lost: reconcile and take a new final dump"
+    log "C1 already done at $(state_get done_C1)"
+    return
+  fi
 
   local name value active
   if [ -z "$(state_get started_C1)" ]; then
@@ -281,18 +287,25 @@ cmd_freeze() {
     log "Railway now: $(grep '^railway_' "$STATE" | tr '\n' ' ')"
     state_set started_C1 "$(now_utc)"
   fi
-  rw_set "$APP" SPOTIFY_INGESTION_ENABLED=false LISTENBRAINZ_INGESTION_ENABLED=false METADATA_ENRICHMENT_ENABLED=false > /dev/null ||
-    fail "C1 railway variable set failed"
-  wait_for 900 20 "Railway's redeploy with the switches off" railway_spotify_off ||
-    fail "C1 Railway's new deployment did not come up with SPOTIFY_INGESTION_ENABLED=false within 15 minutes"
-  local deployed_at last before after
-  deployed_at=$(now_utc)
-  before=$(railway_runner 'puts ListeningPoll.maximum(:started_at)&.utc&.iso8601(6).to_s')
-  log "C1 quiet check: $((QUIET_SECONDS / 60)) minutes with no poll from any account"
-  sleep "$QUIET_SECONDS"
-  after=$(railway_runner 'puts ListeningPoll.maximum(:started_at)&.utc&.iso8601(6).to_s')
-  last=$(railway_runner "puts ListeningPoll.where(\"started_at > ?\", Time.iso8601(\"$deployed_at\")).count")
-  { [ "$before" = "$after" ] && [ "$last" = "0" ]; } || fail "C1 Railway still polls (newest poll $before then $after, $last since the redeploy)"
+  if [ -z "$(state_get railway_fence_started)" ]; then
+    rw_set "$APP" SPOTIFY_INGESTION_ENABLED=false LISTENBRAINZ_INGESTION_ENABLED=false METADATA_ENRICHMENT_ENABLED=false > /dev/null ||
+      fail "C1 railway variable set failed"
+    wait_for 900 20 "Railway's redeploy with the switches off" railway_spotify_off ||
+      fail "C1 Railway's new deployment did not come up with SPOTIFY_INGESTION_ENABLED=false within 15 minutes"
+    local deployed_at last before after
+    deployed_at=$(now_utc)
+    before=$(railway_runner 'puts ListeningPoll.maximum(:started_at)&.utc&.iso8601(6).to_s')
+    log "C1 quiet check: $((QUIET_SECONDS / 60)) minutes with no poll from any account"
+    sleep "$QUIET_SECONDS"
+    after=$(railway_runner 'puts ListeningPoll.maximum(:started_at)&.utc&.iso8601(6).to_s')
+    last=$(railway_runner "puts ListeningPoll.where(\"started_at > ?\", Time.iso8601(\"$deployed_at\")).count")
+    { [ "$before" = "$after" ] && [ "$last" = "0" ]; } || fail "C1 Railway still polls (newest poll $before then $after, $last since the redeploy)"
+  fi
+  state_set railway_fence_started "$(now_utc)"
+  local fence
+  railway_fence && railway_db_identity && fence=$(railway_fence_digest) ||
+    fail "C1 Railway writers are not confirmed stopped or Postgres is unavailable"
+  state_set railway_fence_digest "$fence"
   state_set frozen_at "$(now_utc)"
   mark_done C1
   pass "C1 Railway frozen: no poll for $((QUIET_SECONDS / 60)) minutes, every account (newest poll ${after:-none})"
@@ -302,8 +315,7 @@ cmd_freeze() {
   fi
   cat << EOF
 
-Railway is frozen. Don't use its web UI from now on (a write there would not be in the dump; C5 would catch it
-and stop). Tell the other account holders the service is in maintenance until the cutover ends.
+Railway app and worker are stopped. Keep them stopped while the final backup runs and Voyager takes over.
 
 Next, C2 and C3 on your own machine (the backup private key stays there):
   deploy/voyager/fetch-backup.sh final --after $(state_get frozen_at) --voyager boss@<voyager>.<tailnet>.ts.net
@@ -316,14 +328,13 @@ EOF
 # --- finish: C3 to C9, then P ---
 
 c3() {
-  done_step C3 && return
-  local dump=$MIGRATION/final.dump manifest=$MIGRATION/final.manifest expected stamp frozen
+  local dump=$1 manifest=$MIGRATION/final.manifest stamp frozen
   { [ -f "$dump" ] && [ -f "$manifest" ]; } || fail "C3 $dump or $manifest missing: run fetch-backup.sh final on your machine"
-  expected=$(sed -n 's/^dump_sha256=//p' "$manifest")
-  [ "$(sha256sum "$dump" | cut -d' ' -f1)" = "$expected" ] || fail "C3 the dump's SHA-256 doesn't match the manifest"
+  C3_SHA=$(sed -n 's/^dump_sha256=//p' "$manifest")
+  [[ "$C3_SHA" =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$dump" | cut -d' ' -f1)" = "$C3_SHA" ] || fail "C3 the dump's SHA-256 doesn't match the manifest"
   stamp=$(sed -n 's/^created_at=//p' "$manifest")
   frozen=$(state_get frozen_at | tr -d ':-')
-  [[ "$stamp" > "${frozen%Z}" ]] || fail "C3 the backup ($stamp) was made before the freeze ($frozen): take a newer one"
+  [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ && "$frozen" =~ ^[0-9]{8}T[0-9]{6}Z$ && "$stamp" > "$frozen" ]] || fail "C3 the backup ($stamp) was made before the freeze ($frozen): take a newer one"
   mark_done C3
   pass "C3 final dump present, SHA-256 matches, made after the freeze ($stamp)"
 }
@@ -336,9 +347,21 @@ c4() {
   local tables
   tables=$(db_value "select count(*) from pg_tables where schemaname = 'public'") || fail "C4 can't read production's database"
   [ "$tables" = "0" ] || fail "C4 production's database already has $tables tables but this attempt hasn't restored it (an earlier attempt's copy?). Nothing was removed. If no attempt ever recorded events, it is a disposable copy: $0 reset-db"
+  voyager_db_identity && stop_voyager && restore_cluster_empty || fail "C4 requires a pinned and empty restore cluster with no app or worker"
   state_set started_C4 "$(now_utc)"
-  rc exec -T db pg_restore -U runout -d runout --no-owner --no-privileges --exit-on-error < "$MIGRATION/final.dump" > /dev/null 2>&1 ||
-    fail "C4 pg_restore failed. The database is partly restored: inspect it, then ask before removing anything"
+  # Hold the verified inode open through restore, even if final.dump is replaced.
+  local dump_fd C3_SHA
+  exec {dump_fd}< "$MIGRATION/final.dump" || fail "C4 could not open final.dump"
+  c3 "/proc/$$/fd/$dump_fd"
+  rc exec -T db pg_restore --single-transaction -U runout -d runout --no-owner --no-privileges --exit-on-error <&"$dump_fd" > /dev/null 2>&1 ||
+    fail "C4 pg_restore failed"
+  exec {dump_fd}<&-
+  voyager_archive_identity || fail "C4 restored database identity or Rails environment does not match"
+  local logical system
+  logical=$(restore_fingerprint) || fail "C4 could not fingerprint the restored database"
+  system=$(db_value "select system_identifier::text from pg_control_system()") || fail "C4 could not identify the restored cluster"
+  printf '%s\n' "$system $C3_SHA $logical" > "$PROD/.runout-restored.tmp" &&
+    mv -T "$PROD/.runout-restored.tmp" "$PROD/.runout-restored" || fail "C4 could not record restore provenance"
   mark_done C4
   pass "C4 restored into production's database"
 }
@@ -379,7 +402,7 @@ c6() {
 c7() {
   done_step C7 && return
   [ "$(railway_var "$APP" SPOTIFY_INGESTION_ENABLED)" = "false" ] || fail "C7 Railway's SPOTIFY_INGESTION_ENABLED is not false"
-  railway_spotify_off || fail "C7 Railway's running container still has Spotify on"
+  railway_fence_intact || fail "C7 Railway writers are not fenced"
   local started active
   active=$(voyager_runner 'puts ListeningSource.spotify.where(state: "connected", paused_at: nil).count')
   [ "$active" = "$(state_get railway_active_spotify_sources)" ] || fail "C7 Voyager has $active active Spotify sources, Railway had $(state_get railway_active_spotify_sources)"
@@ -399,7 +422,7 @@ c7() {
     state_set c7_mode proof
     mark_done C7
     skip "C7 real Spotify polling: never in proof mode (a refresh could rotate tokens production uses); it runs for real only at the cutover, with its automatic stop"
-    pass "C7 proof checks: Railway's switch off (variable and container); $active active Spotify sources on both sides; every stored token decrypts; active sources per user index $per_user"
+    pass "C7 proof checks: Railway's switch off and writers fenced; $active active Spotify sources on both sides; every stored token decrypts; active sources per user index $per_user"
     return
   fi
   [ -f "$PROD/spotify.env" ] || mv "$PROD/secrets/spotify.env.pending" "$PROD/spotify.env"
@@ -437,7 +460,7 @@ c8() {
   fi
   [ "$(rc exec -T app bin/rails runner 'puts !!Navidrome::Token.source_for($stdin.read.strip)' < "$PROD/secrets/navidrome_token" 2> /dev/null | tail -n 1)" = "true" ] ||
     fail "C8 the stored Navidrome token is not valid"
-  rcs down > /dev/null 2>&1 || true
+  rcs stop > /dev/null 2>&1 || fail "C8 could not stop staging"
   mark_done C8
   pass "C8 Navidrome ingestion on; token in secrets/navidrome_token (not shown); staging stopped"
   cat << EOF
@@ -455,7 +478,7 @@ c9() {
   fi
   { [ -f "$PROD/backup.env" ] && [ -f "$PROD/secrets/backup.crt" ] && [ -f "$PROD/secrets/backup_deploy_key" ]; } || setup_backup
   local out branch
-  out=$("$PROD/run-backup.sh" 2>&1 | tail -n 3) || { echo "$out" | sed 's/^/    /'; fail "C9 the first Voyager backup failed"; }
+  out=$(env -i PATH="$PATH" HOME="$HOME" "$PROD/run-backup.sh" 2>&1 | tail -n 3) || { echo "$out" | sed 's/^/    /'; fail "C9 the first Voyager backup failed"; }
   echo "$out" | sed 's/^/    /'
   grep -q "backup: OK" <<< "$out" || fail "C9 the backup did not report OK"
   branch=$(grep -oE 'backup/[0-9]{8}T[0-9]{6}Z' <<< "$out" | head -n 1 || true)
@@ -582,7 +605,8 @@ cmd_finish() {
   forward_only
   done_step C1 || fail "run '$0 freeze' first"
   preflight
-  c3
+  railway_fence_intact && railway_db_identity && voyager_db_identity ||
+    fail "finish requires a verified Railway fence and matching database identities"
   c4
   c5
   c6
@@ -593,6 +617,41 @@ cmd_finish() {
   log "Cutover complete. Observation (C10) starts now; Railway stays frozen as the fallback."
 }
 
+restore_cluster_layout() {
+  [ "$(db_value "select string_agg(datname, ',' order by datname) from pg_database where not datistemplate")" = postgres,runout ] &&
+    [ "$(db_value "select count(*) from pg_roles where left(rolname, 3) <> 'pg_' and rolname not in ('runout', 'postgres')")" = 0 ] &&
+    [ "$(db_value "select count(*) from pg_tablespace where spcname not in ('pg_default', 'pg_global')")" = 0 ]
+}
+
+restore_cluster_empty() {
+  restore_cluster_layout || return 1
+  local db entries
+  for db in postgres runout; do
+    entries=$(rc exec -T db pg_dump -U runout -d "$db" --schema-only --no-privileges |
+      awk '/^-- Name: / && $0 !~ /^-- Name: public; Type: SCHEMA;/{print}') || return 1
+    [ -z "$entries" ] || return 1
+  done
+}
+
+restore_fingerprint() {
+  # Fixed restrict key makes pg_dump's text output comparable on PostgreSQL 18.
+  local db
+  {
+    for db in postgres runout; do
+      rc exec -T db pg_dump -U runout -d "$db" --restrict-key=RunoutRestoreFingerprint || return 1
+    done
+  } | sha256sum | cut -d' ' -f1
+}
+
+restore_provenance() {
+  local marker=$PROD/.runout-restored system dump logical extra
+  instance_paths "$PROD" "$marker" || return 1
+  read -r system dump logical extra < "$marker" || return 1
+  [[ "$system" =~ ^[0-9]+$ && "$dump" =~ ^[0-9a-f]{64}$ && "$logical" =~ ^[0-9a-f]{64}$ && -z "$extra" ]] || return 1
+  [ "$(db_value "select system_identifier::text from pg_control_system()")" = "$system" ] &&
+    restore_cluster_layout && [ "$(restore_fingerprint)" = "$logical" ]
+}
+
 # Empties Voyager's production database before a new attempt. Only while no attempt has recorded events
 # there: the database then holds nothing but a copy of a Railway dump. Asks first.
 cmd_reset_db() {
@@ -601,11 +660,14 @@ cmd_reset_db() {
     exit 1
   fi
   [ -z "$(state_get started_C1)" ] || { echo "Refused: a cutover attempt is in progress ($STATE)." >&2; exit 1; }
-  echo "This stops Voyager's production containers and deletes $PROD/postgres (a copy of Railway's dump; Voyager never polled)."
+  echo "This stops Voyager's writers and removes the recorded restore at $PROD/postgres if its contents match the restore fingerprint."
   read -r -p "Type 'delete the copy' to go on: " answer
   [ "$answer" = "delete the copy" ] || { echo "Nothing changed."; exit 1; }
+  voyager_db_identity && stop_voyager && restore_provenance || fail "reset requires an unchanged, locally recorded restore and a stopped app and worker"
   rc down
+  local_path "$PROD" "$PROD/postgres" || fail "unsafe postgres path"
   sudo rm -rf "$PROD/postgres"
+  echo "Initialize the empty cluster and update its system identifier in the target configuration before the next freeze."
   echo "Done. Start again with: $0 freeze"
 }
 
@@ -619,6 +681,11 @@ cmd_archive_state() {
   echo "Done. Voyager's database still holds the earlier attempt's events; a new cutover needs a decision on it first (§7)."
 }
 
+instance_paths "$PROD" "$CONF" "$PROD/postgres" "$PROD/.runout-restored" "$PROD/.runout-restored.tmp" || exit 2
+instance_paths "$MIGRATION" "$MIGRATION"/* "$MIGRATION"/.[!.]* || exit 2
+instance_paths "$STAGING" "$STAGING/state" || exit 2
+local_path "$(dirname "$STATE")" "$STATE" && local_path "$(dirname "$STATE")" "$STATE.lock" || exit 2
+production_target
 lock_state
 case "${1:-}" in
   a0) trap on_exit EXIT; cmd_a0 ;;

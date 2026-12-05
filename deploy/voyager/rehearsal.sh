@@ -15,12 +15,22 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$PROD/cutover.conf"
 : "${SHA:?set SHA in $PROD/cutover.conf}"
 RESULT=$MIGRATION/rehearsal.result
+instance_paths "$MIGRATION" "$RESULT" "$MIGRATION"/{rehearsal.dump,rehearsal.manifest,rehearsal.fp} || exit 2
 
 if [ "${1:-}" = cleanup ]; then
-  rcr down > /dev/null 2>&1 || true
-  sudo rm -rf "$REHEARSAL"
+  instance_paths "$REHEARSAL" "$REHEARSAL/instance.env" || fail "unsafe rehearsal paths"
+  if [ -d "$REHEARSAL" ]; then
+    rcr down > /dev/null 2>&1 || fail "could not stop the rehearsal containers"
+  fi
+  sudo rm -rf -- "$REHEARSAL" && [ ! -e "$REHEARSAL" ] || fail "could not remove the rehearsal directory"
   rm -f "$MIGRATION"/rehearsal.dump "$MIGRATION"/rehearsal.manifest "$MIGRATION"/rehearsal.fp
-  sudo tailscale serve --https=8444 off > /dev/null 2>&1 || true
+  for f in rehearsal.dump rehearsal.manifest rehearsal.fp; do
+    [ ! -e "$MIGRATION/$f" ] && [ ! -L "$MIGRATION/$f" ] || fail "rehearsal file $f remains"
+  done
+  sudo tailscale serve --https=8444 off > /dev/null 2>&1 || fail "could not turn off Tailscale Serve on 8444"
+  serve=$(sudo tailscale serve status --json) || fail "could not verify Tailscale Serve cleanup"
+  python3 -c 'import json, sys; c = json.load(sys.stdin) or {}; sys.exit("8444" in (c.get("TCP") or {}))' <<< "$serve" ||
+    fail "Tailscale Serve still listens on 8444"
   echo "Rehearsal deleted (the result file stays: $RESULT)."
   exit 0
 fi
@@ -42,6 +52,8 @@ for f in rehearsal.dump rehearsal.manifest; do [ -f "$MIGRATION/$f" ] || fail "m
 pass "dump present and matching its manifest"
 
 # The instance: production's keys, a new database password, every switch off, never a spotify.env.
+instance_paths "$REHEARSAL" "$REHEARSAL"/{postgres,secrets,runout.env,spotify.env,instance.env} \
+  "$REHEARSAL/secrets/db_password" || fail "unsafe rehearsal paths"
 mkdir -p "$REHEARSAL/secrets"
 chmod 700 "$REHEARSAL" "$REHEARSAL/secrets"
 [ ! -e "$REHEARSAL/spotify.env" ] || fail "$REHEARSAL/spotify.env must never exist"
@@ -49,10 +61,15 @@ printf '%s\n' RUNOUT_PROJECT=runout-rehearsal "RUNOUT_DIR=$REHEARSAL" "RUNOUT_TA
 [ -s "$REHEARSAL/secrets/db_password" ] || openssl rand -hex 32 | tr -d '\n' > "$REHEARSAL/secrets/db_password"
 TAILNET=$(tailscale status --self --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
 PW=$(cat "$REHEARSAL/secrets/db_password")
-grep -Ev '^(DATABASE_URL|QUEUE_DATABASE_URL|APP_ORIGIN|APP_ORIGINS|[A-Z_]+_ENABLED)=' "$PROD/runout.env" > "$REHEARSAL/runout.env"
+KEYS=(SECRET_KEY_BASE ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT)
+for key in "${KEYS[@]}"; do
+  [ "$(grep -c "^$key=" "$PROD/runout.env")" = 1 ] && grep -q "^$key=." "$PROD/runout.env" || fail "missing or duplicate $key"
+done
+grep -E "^($(IFS='|'; echo "${KEYS[*]}"))=." "$PROD/runout.env" > "$REHEARSAL/runout.env"
 printf '%s\n' "DATABASE_URL=postgres://runout:$PW@db:5432/runout" "QUEUE_DATABASE_URL=postgres://runout:$PW@db:5432/runout_queue" \
   "APP_ORIGIN=https://$TAILNET:8444" SPOTIFY_INGESTION_ENABLED=false LISTENBRAINZ_INGESTION_ENABLED=false NAVIDROME_INGESTION_ENABLED=false \
-  LASTFM_HISTORY_STORAGE_ENABLED=false METADATA_ENRICHMENT_ENABLED=false RUNOUT_PASSKEYS_ENABLED=false CATALOGUE_DECISIONS_ENABLED=false >> "$REHEARSAL/runout.env"
+  LASTFM_HISTORY_STORAGE_ENABLED=false LASTFM_SYNC_ENABLED=false LASTFM_SYNC_AUTOMATIC=false LASTFM_LOVED_IMPORT_ENABLED=false \
+  METADATA_ENRICHMENT_ENABLED=false RUNOUT_PASSKEYS_ENABLED=false CATALOGUE_DECISIONS_ENABLED=false >> "$REHEARSAL/runout.env"
 unset PW
 chmod 600 "$REHEARSAL/runout.env" "$REHEARSAL/secrets/db_password"
 rcr config --quiet || fail "compose configuration invalid"

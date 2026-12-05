@@ -94,44 +94,54 @@ namespace :proof do
   desc "Proof projects only, on an empty database: a synthetic archive of USERS (default 3) accounts with plays from every provider"
   task seed_dataset: :environment do
     proof_guard.call
-    abort "REFUSED: this database already holds accounts" if User.exists?
     count = Integer(ENV.fetch("USERS", "3"))
     storage_on_offline.call(:spotify_ingestion_enabled, :history_import_enabled, :navidrome_ingestion_enabled)
-    now = Time.current.change(usec: 0)
-    stamp = SecureRandom.hex(4)
-    secret = -> { SecureRandom.hex(24) }
-    count.times do |i|
-      user = User.create!(display_name: "Proof #{stamp} #{i}", reporting_timezone: "UTC")
-      identity = user.identities.create!(provider: Identity::LASTFM, uid: "proof-#{stamp}-#{i}", username: "proof-#{stamp}-#{i}",
-                                         registered_at: now - 5.years, credentials: { "session_key" => secret.() })
-      user.create_lastfm_connection!(identity: identity)
-      spotify = ListeningSource.create!(user: user, provider: "spotify", external_account_id: "proof-#{stamp}-#{i}", display_name: "Proof",
-                                        connected_at: now - 30.days,
-                                        credentials: { "access_token" => secret.(), "refresh_token" => secret.(), "expires_at" => (now + 1.hour).to_i })
-      navidrome, = Navidrome::Token.issue!(user, display_name: "Proof")
-      lastfm = HistoryImport::LastfmEntries.source_for!(user.id)
-      12.times do |n|
-        at = now - (n + 1).days - i.hours
-        Listening::Recorder.new(spotify).record!(event.(provider: "spotify", id: "#{stamp}-s-#{i}-#{n}", at: at, kind: "spotify_played_at",
-                                                        track: "Proof Spotify #{i}-#{n}", stamp: stamp))
-        Listening::Recorder.new(lastfm).record!(event.(provider: "lastfm", id: "#{(at - 3.hours).to_i}:#{stamp}-l-#{i}-#{n}:0", at: at - 3.hours,
-                                                       kind: "lastfm_start", track: "Proof Last.fm #{i}-#{n}", stamp: stamp))
-        Listening::Recorder.new(navidrome).record!(event.(provider: "navidrome", id: "#{(at - 6.hours).to_i}:#{stamp}-n-#{i}-#{n}", at: at - 6.hours,
-                                                          kind: "navidrome_scrobble_time", track: "Proof Navidrome #{i}-#{n}", stamp: stamp))
+    ApplicationRecord.transaction do
+      ApplicationRecord.connection.execute("SELECT pg_advisory_xact_lock(437921)")
+      metadata = ApplicationRecord.connection_pool.internal_metadata
+      if metadata[:runout_proof_seed]
+        abort "REFUSED: the recorded seed has a different user count" unless metadata[:runout_proof_seed] == count.to_s
+        next
       end
-      # Two reports held for a person: one decided (a review decision), one still in the queue.
-      2.times do |n|
-        held_at = now - (2 + n).days - 9.hours
-        held = ListeningStorage.writing_for("spotify") do
-          ListeningObservation.create!(user: user, listening_source: spotify, provider: "spotify", source_event_id: "#{stamp}-held-#{i}-#{n}",
-                                       reported_at: held_at, reported_at_raw: held_at.utc.iso8601(3), timestamp_kind: "spotify_played_at",
-                                       name_variant: NameVariant.for!(artist_name: "Proof Artist #{stamp}", track_name: "Proof Held #{i}-#{n}", album_name: "Proof LP"),
-                                       link_state: "pending_review", match_evidence: { "reason" => "proof" }, received_at: now, last_seen_at: now)
+      abort "REFUSED: this database already holds accounts" if User.exists?
+
+      now = Time.current.change(usec: 0)
+      stamp = SecureRandom.hex(4)
+      secret = -> { SecureRandom.hex(24) }
+      count.times do |i|
+        user = User.create!(display_name: "Proof #{stamp} #{i}", reporting_timezone: "UTC")
+        identity = user.identities.create!(provider: Identity::LASTFM, uid: "proof-#{stamp}-#{i}", username: "proof-#{stamp}-#{i}",
+                                           registered_at: now - 5.years, credentials: { "session_key" => secret.() })
+        user.create_lastfm_connection!(identity: identity)
+        spotify = ListeningSource.create!(user: user, provider: "spotify", external_account_id: "proof-#{stamp}-#{i}", display_name: "Proof",
+                                          connected_at: now - 30.days,
+                                          credentials: { "access_token" => secret.(), "refresh_token" => secret.(), "expires_at" => (now + 1.hour).to_i })
+        navidrome, = Navidrome::Token.issue!(user, display_name: "Proof")
+        lastfm = HistoryImport::LastfmEntries.source_for!(user.id)
+        12.times do |n|
+          at = now - (n + 1).days - i.hours
+          Listening::Recorder.new(spotify).record!(event.(provider: "spotify", id: "#{stamp}-s-#{i}-#{n}", at: at, kind: "spotify_played_at",
+                                                          track: "Proof Spotify #{i}-#{n}", stamp: stamp))
+          Listening::Recorder.new(lastfm).record!(event.(provider: "lastfm", id: "#{(at - 3.hours).to_i}:#{stamp}-l-#{i}-#{n}:0", at: at - 3.hours,
+                                                         kind: "lastfm_start", track: "Proof Last.fm #{i}-#{n}", stamp: stamp))
+          Listening::Recorder.new(navidrome).record!(event.(provider: "navidrome", id: "#{(at - 6.hours).to_i}:#{stamp}-n-#{i}-#{n}", at: at - 6.hours,
+                                                            kind: "navidrome_scrobble_time", track: "Proof Navidrome #{i}-#{n}", stamp: stamp))
         end
-        Listening::Review.separate!(held, by: user) if n.zero?
+        # Two reports held for a person: one decided (a review decision), one still in the queue.
+        2.times do |n|
+          held_at = now - (2 + n).days - 9.hours
+          held = ListeningStorage.writing_for("spotify") do
+            ListeningObservation.create!(user: user, listening_source: spotify, provider: "spotify", source_event_id: "#{stamp}-held-#{i}-#{n}",
+                                         reported_at: held_at, reported_at_raw: held_at.utc.iso8601(3), timestamp_kind: "spotify_played_at",
+                                         name_variant: NameVariant.for!(artist_name: "Proof Artist #{stamp}", track_name: "Proof Held #{i}-#{n}", album_name: "Proof LP"),
+                                         link_state: "pending_review", match_evidence: { "reason" => "proof" }, received_at: now, last_seen_at: now)
+          end
+          Listening::Review.separate!(held, by: user) if n.zero?
+        end
+        # One removed play.
+        Scrobble.present.where(user: user).order(:played_at).first&.update_columns(removed_at: now - 1.day)
       end
-      # One removed play.
-      Scrobble.present.where(user: user).order(:played_at).first&.update_columns(removed_at: now - 1.day)
+      metadata[:runout_proof_seed] = count.to_s
     end
     puts({ users: User.count, plays: Scrobble.group(:source).count.sort.to_h, observations: ListeningObservation.count,
            sources: ListeningSource.group(:provider).count.sort.to_h, identities: Identity.count, decisions: ReviewDecision.count }.to_json)
@@ -146,33 +156,45 @@ namespace :proof do
     abort "REFUSED: needs #{count} accounts, found #{users.size}" if users.size < count
 
     storage_on_offline.call(:spotify_ingestion_enabled, :history_import_enabled)
-    now = Time.current.change(usec: 0)
-    stamp = SecureRandom.hex(4)
-    tally = users.each_with_index.map do |user, i|
-      spotify = ListeningSource.spotify.where(user: user, state: "connected").order(:id).first ||
-                ListeningSource.create!(user: user, provider: "spotify", external_account_id: "proof-#{stamp}-#{i}", display_name: "Proof",
-                                        connected_at: now)
-      at = Time.at(Rational(((now - (10 + i).minutes).to_f * 1000).round, 1000)).utc
-      play = Listening::Recorder.new(spotify).record!(
-        event.(provider: "spotify", id: "proof-#{stamp}-#{(at.to_f * 1000).round}", at: at, kind: "spotify_played_at", track: "Proof Spotify #{i}", stamp: stamp)
-      ).outcome
-      at = now - (20 + i).minutes
-      lastfm = Listening::Recorder.new(HistoryImport::LastfmEntries.source_for!(user.id)).record!(
-        event.(provider: "lastfm", id: "#{at.to_i}:proof-#{stamp}-#{i}:0", at: at, kind: "lastfm_start", track: "Proof Last.fm #{i}", stamp: stamp)
-      ).outcome
-      # A report held for a person, then decided by them: a review decision since the freeze.
-      held_at = now - (30 + i).minutes
-      held = ListeningStorage.writing_for("spotify") do
-        ListeningObservation.create!(user: user, listening_source: spotify, provider: "spotify", source_event_id: "proof-#{stamp}-held-#{i}",
-                                     reported_at: held_at, reported_at_raw: held_at.utc.iso8601(3), timestamp_kind: "spotify_played_at",
-                                     name_variant: NameVariant.for!(artist_name: "Proof Artist #{stamp}", track_name: "Proof Held #{i}", album_name: "Proof LP"),
-                                     link_state: "pending_review", match_evidence: { "reason" => "proof" }, received_at: now, last_seen_at: now)
+    tally = ApplicationRecord.transaction do
+      ApplicationRecord.connection.execute("SELECT pg_advisory_xact_lock(437921)")
+      metadata = ApplicationRecord.connection_pool.internal_metadata
+      attempt = "#{since.utc.iso8601}:#{count}"
+      if metadata[:runout_proof_events]
+        abort "REFUSED: events belong to a different freeze" unless metadata[:runout_proof_events] == attempt
+        next []
       end
-      decision = Listening::Review.separate!(held, by: user)
-      # A play from before the freeze, removed after it.
-      removed = Scrobble.present.where(user: user).where(created_at: ...since).order(played_at: :desc).first
-      removed&.update_columns(removed_at: now)
-      { user: i, spotify: play, lastfm: lastfm, decision: decision, removed_pre_freeze_play: removed ? 1 : 0 }
+
+      now = Time.at(Integer(ENV.fetch("EVENTS_EPOCH", Time.current.to_i))).utc
+      stamp = Digest::SHA256.hexdigest(attempt).first(8)
+      created = users.each_with_index.map do |user, i|
+        spotify = ListeningSource.spotify.where(user: user, state: "connected").order(:id).first ||
+                  ListeningSource.create!(user: user, provider: "spotify", external_account_id: "proof-#{stamp}-#{i}", display_name: "Proof",
+                                          connected_at: now)
+        at = Time.at(Rational(((now - (10 + i).minutes).to_f * 1000).round, 1000)).utc
+        play = Listening::Recorder.new(spotify).record!(
+          event.(provider: "spotify", id: "proof-#{stamp}-#{(at.to_f * 1000).round}", at: at, kind: "spotify_played_at", track: "Proof Spotify #{i}", stamp: stamp)
+        ).outcome
+        at = now - (20 + i).minutes
+        lastfm = Listening::Recorder.new(HistoryImport::LastfmEntries.source_for!(user.id)).record!(
+          event.(provider: "lastfm", id: "#{at.to_i}:proof-#{stamp}-#{i}:0", at: at, kind: "lastfm_start", track: "Proof Last.fm #{i}", stamp: stamp)
+        ).outcome
+        # A report held for a person, then decided by them: a review decision since the freeze.
+        held_at = now - (30 + i).minutes
+        held = ListeningStorage.writing_for("spotify") do
+          ListeningObservation.create!(user: user, listening_source: spotify, provider: "spotify", source_event_id: "proof-#{stamp}-held-#{i}",
+                                       reported_at: held_at, reported_at_raw: held_at.utc.iso8601(3), timestamp_kind: "spotify_played_at",
+                                       name_variant: NameVariant.for!(artist_name: "Proof Artist #{stamp}", track_name: "Proof Held #{i}", album_name: "Proof LP"),
+                                       link_state: "pending_review", match_evidence: { "reason" => "proof" }, received_at: now, last_seen_at: now)
+        end
+        decision = Listening::Review.separate!(held, by: user)
+        # A play from before the freeze, removed after it.
+        removed = Scrobble.present.where(user: user).where(created_at: ...since).order(played_at: :desc).first
+        removed&.update_columns(removed_at: now)
+        { user: i, spotify: play, lastfm: lastfm, decision: decision, removed_pre_freeze_play: removed ? 1 : 0 }
+      end
+      metadata[:runout_proof_events] = attempt
+      created
     end
     puts({ created: tally }.to_json)
   end

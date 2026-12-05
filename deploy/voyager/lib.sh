@@ -3,8 +3,7 @@
 # boss on Voyager. Nothing here prints a secret: values from Railway go straight into 0600 files, and
 # only names, counts, times and hashes are shown.
 #
-# Target profile (docs/voyager-migration.md §4b). Without RUNOUT_TARGET the scripts act on production,
-# exactly as before. With RUNOUT_TARGET=<file> (boss, 0600) they act on the disposable environment the
+# Target profile (docs/voyager-migration.md §4b). Production uses pins in cutover.conf. With RUNOUT_TARGET=<file> (boss, 0600) they act on the disposable environment the
 # file describes and nothing else: the one Railway project prove.sh created and recorded (its ID and its
 # runout-proof-* name), and paths under PROOF_ROOT only. Every Railway call runs inside the profile's own
 # link directory, after `railway status --json` there names exactly that project, with the environment
@@ -41,9 +40,12 @@ PROOF_ROOT=""
 EXPECT_COMPOSE_PROJECT=runout
 PROFILE_PUBLIC_HOST=unset
 
+LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+local_path() { python3 "$LIB_DIR/proof/local_check.py" path "$@"; }
+
 RUNOUT_TARGET=${RUNOUT_TARGET:-}
 if [ -n "$RUNOUT_TARGET" ]; then
-  [ -f "$RUNOUT_TARGET" ] || { echo "REFUSED: target profile $RUNOUT_TARGET not found" >&2; exit 2; }
+  local_path /srv/services/runout-proof "$RUNOUT_TARGET" && [ -f "$RUNOUT_TARGET" ] || { echo "REFUSED: target profile $RUNOUT_TARGET not found" >&2; exit 2; }
   [ "$(stat -c '%U %a' "$RUNOUT_TARGET")" = "$(id -un) 600" ] || { echo "REFUSED: $RUNOUT_TARGET must be $(id -un)'s, mode 600" >&2; exit 2; }
   # shellcheck source=/dev/null
   . "$RUNOUT_TARGET"
@@ -56,6 +58,35 @@ REHEARSAL_RESULT=${REHEARSAL_RESULT:-$MIGRATION/rehearsal.result}
 
 proof_mode() { [ "$TARGET_MODE" = proof ]; }
 
+instance_paths() {
+  local root=$1 d
+  local_path "$root" "$root" || return
+  shift
+  for d in "$@"; do local_path "$root" "$d" || return; done
+}
+disposable_checkout() {
+  local root=$1 src=$2
+  local_path "$root" "$src/.git" || return 1
+  [ -d "$src/.git" ] &&
+    [ "$(git -C "$src" rev-parse --absolute-git-dir)" = "$src/.git" ] &&
+    [ "$(git -C "$src" rev-parse --show-toplevel)" = "$src" ]
+}
+
+disposable_env() {
+  local dir=$1 kind=$2 nav=false
+  local switches=(SPOTIFY_INGESTION_ENABLED)
+  case "$kind" in
+    staging) nav=true ;;
+    proof|offline)
+      switches+=(LISTENBRAINZ_INGESTION_ENABLED LASTFM_HISTORY_STORAGE_ENABLED LASTFM_SYNC_ENABLED
+        LASTFM_SYNC_AUTOMATIC METADATA_ENRICHMENT_ENABLED LASTFM_LOVED_IMPORT_ENABLED CATALOGUE_DECISIONS_ENABLED RUNOUT_PASSKEYS_ENABLED)
+      # Phase e deliberately enables inbound Navidrome before it submits the test events.
+      if [ "$kind" = proof ] && [ -f "$dir/.proof-navidrome" ]; then nav=either; fi
+      ;;
+  esac
+  python3 "$LIB_DIR/proof/local_check.py" env "$dir" "https://runout-$kind.invalid" "$nav" "${switches[@]}"
+}
+
 # A proof profile that could reach production is refused before anything runs.
 if proof_mode; then
   refuse() { echo "REFUSED (proof profile $RUNOUT_TARGET): $*" >&2; exit 2; }
@@ -63,13 +94,13 @@ if proof_mode; then
     [ -n "${!v}" ] || refuse "$v is empty"
   done
   [[ "$RAILWAY_PROJECT_NAME" =~ ^runout-proof-[0-9a-z-]+$ ]] || refuse "the Railway project's name is not runout-proof-*"
-  PROOF_ROOT=$(realpath -m "$PROOF_ROOT")
   [[ "$PROOF_ROOT" =~ ^/srv/services/runout-proof(/|$) ]] || refuse "PROOF_ROOT must be /srv/services/runout-proof or under it"
   # Every path the scripts write to resolves under the disposable root; staging is never production's.
-  for d in "$PROD" "$SRC" "$STATE_FILE" "$MIGRATION" "$REHEARSAL_RESULT" "$RAILWAY_LINK_DIR" "$REHEARSAL"; do
-    case "$(realpath -m "$d")/" in "$PROOF_ROOT"/*) ;; *) refuse "$d is not under $PROOF_ROOT" ;; esac
-  done
-  case "$(realpath -m "$STAGING")/" in /srv/services/runout/*) refuse "STAGING $STAGING is production's" ;; esac
+  instance_paths /srv/services/runout-proof "$PROOF_ROOT" || refuse "invalid proof root"
+  instance_paths "$PROOF_ROOT" "$PROD" "$SRC" "$STATE_FILE" "$STATE_FILE.lock" "$MIGRATION" \
+    "$REHEARSAL_RESULT" "$RAILWAY_LINK_DIR" "$REHEARSAL" "$PROD/instance.env" "$PROD/runout.env" \
+    "$PROD/.proof-navidrome" || refuse "invalid proof path"
+  [ "$STAGING" = /srv/services/runout-staging ] && local_path "$STAGING" "$STAGING" || refuse "invalid staging root"
   [ "$PROFILE_PUBLIC_HOST" = "" ] || refuse "PROFILE_PUBLIC_HOST must be empty: proof mode has no public hostname"
   [ "$APP_PORT" != 3000 ] || refuse "APP_PORT 3000 is production's"
   [ "$EXPECT_COMPOSE_PROJECT" != runout ] || refuse "the compose project 'runout' is production's"
@@ -80,26 +111,118 @@ if proof_mode; then
   unset v d
 fi
 
-LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-
-# Compose with a clean environment: only instance.env decides the interpolated values, never a variable
-# exported in the caller's shell, and always the local Docker daemon (no DOCKER_HOST or DOCKER_CONFIG).
-compose() { env -i PATH="$PATH" HOME="$HOME" docker compose "$@"; }
+# Clear daemon overrides and pin every command to the verified default socket.
+local_docker() {
+  local context endpoint
+  context=$(env -i PATH="$PATH" HOME="$HOME" docker context show) || return 96
+  endpoint=$(env -i PATH="$PATH" HOME="$HOME" docker context inspect default --format '{{.Endpoints.docker.Host}}') || return 96
+  if [ "$context" != default ] || [ "$endpoint" != unix:///var/run/docker.sock ]; then
+    echo "REFUSED: Docker must use the default local socket" >&2
+    return 96
+  fi
+  env -i PATH="$PATH" HOME="$HOME" COMPOSE_DISABLE_ENV_FILE=1 docker --host unix:///var/run/docker.sock "$@"
+}
+compose() { local_docker compose "$@"; }
 # Checks the effective configuration before acting on it (proof/compose_check.py), every time:
 # compose_checked <project> <root> <port or ""> <offline 0|1> <-f/--env-file arguments...> -- <action...>
 compose_checked() {
-  local project=$1 root=$2 port=$3 offline=$4 files=() problems extra=()
+  local project=$1 root=$2 port=$3 offline=$4 files=() problems extra=() path config_file=0
   shift 4
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done
   shift
   [ -n "$port" ] && extra+=(--port "$port")
+  if [[ "$project" == runout-staging || "$project" == runout-proof ]]; then
+    [ "$(local_docker network inspect --format '{{.Internal}}' runout-net)" = true ] || return 96
+  fi
   [ "$offline" = 1 ] && extra+=(--offline)
-  if ! problems=$(compose "${files[@]}" config --format json 2> /dev/null |
+  local_path "$root" "$root" || return 96
+  for path in "${files[@]}"; do
+    case "$path" in
+      -f) config_file=1; continue ;;
+      --env-file) continue ;;
+    esac
+    local_path "$root" "$path" || return 96
+    if [ "$config_file" = 1 ]; then
+      python3 "$LIB_DIR/proof/local_check.py" compose "$path" || return 96
+      config_file=0
+    fi
+  done
+  if ! problems=$(compose "${files[@]}" config --no-env-resolution --format json 2> /dev/null |
     python3 "$LIB_DIR/proof/compose_check.py" --project "$project" --root "$root" "${extra[@]}"); then
     echo "REFUSED: the compose configuration is not the expected disposable one: ${problems:-unreadable}" >&2
     return 96
   fi
-  compose "${files[@]}" "$@"
+  if [ -n "${PROOF_GENERATION:-}" ] && [[ "$project" == runout-proof* ]]; then
+    proof_compose "$project" "$root" "${#files[@]}" "${files[@]}" "$@"
+  else
+    compose "${files[@]}" "$@"
+  fi
+}
+
+# Inventory entries are type and immutable ID (the volume name is Docker's volume ID).
+proof_inventory() {
+  local label="label=com.docker.compose.project=$1" entries
+  entries=$(local_docker ps -aq --no-trunc --filter "$label") || return 1
+  if [ -n "$entries" ]; then sed 's/^/container /' <<< "$entries"; fi
+  entries=$(local_docker volume ls -q --filter "$label") || return 1
+  if [ -n "$entries" ]; then sed 's/^/volume /' <<< "$entries"; fi
+  entries=$(local_docker network ls -q --no-trunc --filter "$label") || return 1
+  if [ -n "$entries" ]; then sed 's/^/network /' <<< "$entries"; fi
+  return 0
+}
+
+proof_owned_inventory() {
+  local project=$1 record=$2 current entry
+  local_path "$(dirname "$record")" "$record" || return 1
+  current=$(proof_inventory "$project") || return 1
+  while IFS= read -r entry; do
+    [ -z "$entry" ] || grep -Fxq "$PROOF_GENERATION $entry" "$record" || return 1
+  done <<< "$current"
+  printf '%s\n' "$current"
+}
+
+proof_compose() {
+  local project=$1 root=$2 n=$3 files=() status=0 current entry
+  shift 3
+  files=("${@:1:n}")
+  shift "$n"
+  local record=$root/.docker-resources
+  proof_owned_inventory "$project" "$record" > /dev/null ||
+    { echo "REFUSED: unrecorded Docker resources or inventory failure for $project" >&2; return 96; }
+  compose "${files[@]}" "$@" || status=$?
+  case "$1" in
+    up|run)
+      current=$(proof_inventory "$project") || return 96
+      touch "$record" || return 96
+      while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        grep -Fxq "$PROOF_GENERATION $entry" "$record" ||
+          printf '%s %s\n' "$PROOF_GENERATION" "$entry" >> "$record" || return 96
+      done <<< "$current"
+      ;;
+  esac
+  return "$status"
+}
+
+proof_remove_resources() {
+  local project=$1 root=$2 entries kind id label template remaining
+  entries=$(proof_owned_inventory "$project" "$root/.docker-resources") || return 1
+  while read -r kind id; do
+    case "$kind" in
+      '') continue ;;
+      container) template='{{index .Config.Labels "com.docker.compose.project"}}' ;;
+      volume|network) template='{{index .Labels "com.docker.compose.project"}}' ;;
+      *) return 1 ;;
+    esac
+    label=$(local_docker "$kind" inspect --format "$template" "$id") || return 1
+    [ "$label" = "$project" ] || return 1
+    if [ "$kind" = container ]; then
+      local_docker container rm -f "$id" > /dev/null || return 1
+    else
+      local_docker "$kind" rm "$id" > /dev/null || return 1
+    fi
+  done <<< "$entries"
+  remaining=$(proof_inventory "$project") && [ -z "$remaining" ]
 }
 
 # The instance these scripts act on (production, or the profile's disposable one), with the public
@@ -108,18 +231,22 @@ rc() {
   local files=(-f "$PROD/compose.yaml")
   [ -f "$PROD/public-tunnel.yml" ] && files+=(-f "$PROD/public-tunnel.yml")
   if proof_mode; then
-    compose_checked "$EXPECT_COMPOSE_PROJECT" "$PROOF_ROOT" "$APP_PORT" 0 "${files[@]}" --env-file "$PROD/instance.env" -- "$@"
+    instance_paths "$PROD" "$PROD/secrets/db_password" "$PROD/.proof-navidrome" || return 96
+    disposable_env "$PROD" proof || return 96
+    [ ! -e "$PROD/spotify.env" ] && [ ! -L "$PROD/spotify.env" ] &&
+      [ ! -e "$PROD/backup.env" ] && [ ! -L "$PROD/backup.env" ] || return 96
+    compose_checked "$EXPECT_COMPOSE_PROJECT" "$PROD" "$APP_PORT" 0 "${files[@]}" --env-file "$PROD/instance.env" -- "$@"
   else
-    compose "${files[@]}" --env-file "$PROD/instance.env" "$@"
+    compose_checked runout "$PROD" 3000 0 "${files[@]}" --env-file "$PROD/instance.env" -- "$@"
   fi
 }
-# Staging; its configuration is checked too when prove.sh drives it (PROVE_RUN=1).
+# Staging always uses the disposable preflight.
 rcs() {
-  if [ "${PROVE_RUN:-0}" = 1 ]; then
-    compose_checked runout-staging "$STAGING" 3001 0 -f "$STAGING/compose.yaml" --env-file "$STAGING/instance.env" -- "$@"
-  else
-    compose -f "$STAGING/compose.yaml" --env-file "$STAGING/instance.env" "$@"
-  fi
+  instance_paths "$STAGING" "$STAGING/runout.env" "$STAGING/secrets/db_password" || return 96
+  [ ! -e "$STAGING/backup.env" ] && [ ! -L "$STAGING/backup.env" ] || return 96
+  disposable_env "$STAGING" staging || return 96
+  [ ! -e "$STAGING/spotify.env" ] && [ ! -L "$STAGING/spotify.env" ] || return 96
+  compose_checked runout-staging "$STAGING" 3001 0 -f "$STAGING/compose.yaml" --env-file "$STAGING/instance.env" -- "$@"
 }
 rcr() { compose -f "$PROD/compose.yaml" --env-file "$REHEARSAL/instance.env" "$@"; }
 
@@ -149,8 +276,16 @@ print_summary() {
 # State: KEY=VALUE lines, boss-only. Values are times, SHAs, booleans and counts, never secrets.
 state_get() { [ -f "$STATE" ] && sed -n "s/^$1=//p" "$STATE" | tail -n 1 || true; }
 state_set() {
-  touch "$STATE" && chmod 600 "$STATE"
-  if grep -q "^$1=" "$STATE"; then sed -i "s|^$1=.*|$1=$2|" "$STATE"; else echo "$1=$2" >> "$STATE"; fi
+  local tmp
+  tmp=$(mktemp "$STATE.tmp.XXXXXXXX") || return 1
+  if (
+    if [ -f "$STATE" ]; then awk -F= -v key="$1" '$1 != key' "$STATE" || exit 1; fi
+    printf '%s=%s\n' "$1" "$2"
+  ) > "$tmp" && mv -T -- "$tmp" "$STATE"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
 }
 done_step() { [ "$(state_get "done_$1")" != "" ]; }
 mark_done() { state_set "done_$1" "$(now_utc)"; }
@@ -174,15 +309,11 @@ wait_for() {
 
 # --- Railway ---
 #
-# Production: `railway` as before, in the directory it is run from (linked to the Runout project).
-# Proof: inside RAILWAY_LINK_DIR only, after `railway status --json` there names RAILWAY_PROJECT_ID and
-# RAILWAY_PROJECT_NAME, with --environment always and --project where the CLI takes it (ssh, up).
-RW_ENV_ARGS=()
-RW_PROJECT_ARGS=()
-if proof_mode; then
-  RW_ENV_ARGS=(--environment "$RAILWAY_ENVIRONMENT")
-  RW_PROJECT_ARGS=(--project "$RAILWAY_PROJECT_ID")
-fi
+railway_clean() { env -i PATH="$PATH" HOME="$HOME" SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-}" RAILWAY_NO_AUTO_UPDATE=1 railway "$@"; }
+railway_local_link() {
+  python3 "$LIB_DIR/proof/local_check.py" railway "$@"
+}
+uuid() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
 
 # The project ID in `railway status --json` output (the raw project payload; its top-level "id", or a
 # nested "project"."id"). Empty if it can't be read: callers treat that as a refusal.
@@ -200,31 +331,75 @@ if isinstance(v, dict):
 json_project_id() { json_project_field id; }
 json_project_name() { json_project_field name; }
 
-# Checked before every link-scoped command, never cached; `railway status` itself must succeed.
-railway_link_ok() {
-  local json linked name
-  [ -d "$RAILWAY_LINK_DIR" ] || { echo "REFUSED: $RAILWAY_LINK_DIR does not exist" >&2; return 1; }
-  json=$(cd "$RAILWAY_LINK_DIR" && railway status --json 2> /dev/null) ||
-    { echo "REFUSED: railway status failed in $RAILWAY_LINK_DIR" >&2; return 1; }
-  linked=$(json_project_id <<< "$json")
-  name=$(json_project_name <<< "$json")
-  if [ -z "$linked" ] || [ "$linked" != "$RAILWAY_PROJECT_ID" ] || [ "$name" != "$RAILWAY_PROJECT_NAME" ]; then
-    echo "REFUSED: $RAILWAY_LINK_DIR is not linked to the recorded proof project" >&2
-    return 1
-  fi
+# Verify the on-disk link before authentication, then inspect the pinned environment.
+railway_status() {
+  uuid "$RAILWAY_PROJECT_ID" && uuid "$RAILWAY_ENVIRONMENT" && [ -n "$RAILWAY_PROJECT_NAME" ] || return 97
+  railway_local_link "$RAILWAY_LINK_DIR" "$RAILWAY_PROJECT_ID" "$RAILWAY_ENVIRONMENT" > /dev/null || return 97
+  local status
+  status=$(cd "$RAILWAY_LINK_DIR" && railway_clean status --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --json) || return 97
+  [ "$(json_project_id <<< "$status")" = "$RAILWAY_PROJECT_ID" ] &&
+    [ "$(json_project_name <<< "$status")" = "$RAILWAY_PROJECT_NAME" ] || return 97
+  python3 -c '
+import json, sys
+p = json.load(sys.stdin)
+envs = p.get("project", p)["environments"]["edges"]
+if [e["node"]["id"] for e in envs] != [sys.argv[1]]:
+    sys.exit("REFUSED: Railway status does not identify the pinned environment")
+' "$RAILWAY_ENVIRONMENT" <<< "$status" || return 97
+  printf '%s\n' "$status"
+}
+
+railway_service_id() {
+  python3 -c '
+import json, sys
+p = json.load(sys.stdin)
+p = p.get("project", p)
+nodes = [e["node"] for e in p["services"]["edges"]]
+instances = {e["node"]["serviceId"] for e in p["environments"]["edges"][0]["node"]["serviceInstances"]["edges"]}
+matches = [n["id"] for n in nodes if n["id"] in instances and (n["id"] == sys.argv[1] or n["name"] == sys.argv[1])]
+if len(matches) > 1:
+    sys.exit("REFUSED: ambiguous Railway service")
+if matches:
+    print(matches[0])
+' "$1"
+}
+
+railway_linked() {
+  railway_local_link "$RAILWAY_LINK_DIR" "$RAILWAY_PROJECT_ID" "$RAILWAY_ENVIRONMENT" > /dev/null || return 97
+  (cd "$RAILWAY_LINK_DIR" && railway_clean "$@")
+}
+
+railway_required_services() {
+  printf '%s\n' "$RAILWAY_APP_SERVICE" "$RAILWAY_DB_SERVICE" "${RAILWAY_MERGE_SERVICE:-}"
+  if [ "$RAILWAY_BACKUP_SERVICE" != none ] || ! proof_mode; then printf '%s\n' "$RAILWAY_BACKUP_SERVICE"; fi
+  if [ -n "${RAILWAY_WORKER_SERVICE:-}" ]; then printf '%s\n' "$RAILWAY_WORKER_SERVICE"; fi
 }
 
 rw() {
-  if proof_mode; then
-    railway_link_ok || return 97
-    (cd "$RAILWAY_LINK_DIR" && railway "$@")
-  else
-    railway "$@"
-  fi
+  local status id
+  status=$(railway_status) || return 97
+  while IFS= read -r id; do
+    uuid "$id" && [ "$(railway_service_id "$id" <<< "$status")" = "$id" ] || return 97
+  done < <(railway_required_services)
+  railway_linked "$@"
 }
-rw_ssh() { local svc=$1; shift; rw ssh "${RW_PROJECT_ARGS[@]}" "${RW_ENV_ARGS[@]}" --service "$svc" -- "$@"; }
-rw_set() { local svc=$1; shift; rw variable set "${RW_ENV_ARGS[@]}" --service "$svc" "$@"; }
-rw_vars_json() { rw variables "${RW_ENV_ARGS[@]}" --service "$1" --json; }
+rw_ssh() {
+  local svc
+  svc=$(railway_status | railway_service_id "$1") && uuid "$svc" || return 97
+  shift
+  rw ssh --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$svc" -- "$@"
+}
+rw_set() {
+  local svc
+  svc=$(railway_status | railway_service_id "$1") && uuid "$svc" || return 97
+  shift
+  rw variable set --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$svc" "$@"
+}
+rw_vars_json() {
+  local svc
+  svc=$(railway_status | railway_service_id "$1") && uuid "$svc" || return 97
+  rw variable list --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$svc" --json
+}
 
 # Railway, read through the CLI. Values of switches only (booleans), never secrets.
 railway_var() {
@@ -299,3 +474,129 @@ LB_PROBES=(
   "POST /api/listenbrainz/1/submit-listens" "GET /api/listenbrainz/1/submit-listens" "POST //api//listenbrainz/1/submit-listens"
   "POST /api/listenbrainz/1/submit-listens/" "GET /api/listenbrainz/1/user/x/listens"
 )
+
+# The worker pin is optional when it runs inside app.
+production_target() {
+  local id ids=()
+  mapfile -t ids < <(railway_required_services)
+  for id in "$RAILWAY_PROJECT_ID" "$RAILWAY_ENVIRONMENT" "${ids[@]}"; do
+    uuid "$id" || fail "fill in Railway UUIDs in the target configuration"
+  done
+  [ "$(printf '%s\n' "${ids[@]}" | sort -u | wc -l)" = "${#ids[@]}" ] ||
+    fail "Railway service IDs must be distinct"
+  [[ "${RAILWAY_DB_SYSTEM_ID:-}" =~ ^[0-9]+$ && "${VOYAGER_DB_SYSTEM_ID:-}" =~ ^[0-9]+$ &&
+    "$RAILWAY_DB_SYSTEM_ID" != "$VOYAGER_DB_SYSTEM_ID" && "$RAILWAY_DATABASE" =~ ^[a-z_][a-z0-9_]*$ ]] ||
+    fail "fill in distinct PostgreSQL system identifiers and the database name in the target configuration"
+}
+
+railway_release_revision() {
+  if proof_mode; then
+    # Uploads have no RAILWAY_GIT_COMMIT_SHA.
+    rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1
+  else
+    rw_ssh "$1" printenv RAILWAY_GIT_COMMIT_SHA 2> /dev/null | tr -d '\r' | tail -n 1
+  fi
+}
+
+railway_app_healthy() {
+  [ "$(railway_runner 'require "net/http"; puts Net::HTTP.get_response(URI("http://127.0.0.1:#{ENV.fetch("PORT", "3000")}/up")).code')" = 200 ]
+}
+
+railway_db_identity() {
+  local identity
+  identity=$(printf '%s\n' "select current_database() || '|' || system_identifier::text || '|' ||
+    (select value from ar_internal_metadata where key = 'environment') from pg_control_system()" |
+    railway_psql | tr -d '\r') || return 1
+  [ "$identity" = "$RAILWAY_DATABASE|$RAILWAY_DB_SYSTEM_ID|production" ]
+}
+
+voyager_db_identity() {
+  [ "$(db_value "select current_database() || '|' || system_identifier::text from pg_control_system()")" = "runout|$VOYAGER_DB_SYSTEM_ID" ]
+}
+
+voyager_archive_identity() {
+  voyager_db_identity &&
+    [ "$(db_value "select value from ar_internal_metadata where key = 'environment'")" = production ]
+}
+
+railway_deployments() {
+  rw deployment list --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$1" --limit 1000 --json
+}
+
+railway_service_fenced() {
+  railway_status | python3 -c '
+import json, sys
+p = json.load(sys.stdin)
+env = p.get("project", p)["environments"]["edges"][0]["node"]
+services = [e["node"] for e in env["serviceInstances"]["edges"] if e["node"]["serviceId"] == sys.argv[1]]
+sys.exit(0 if len(services) == 1 and services[0]["activeDeployments"] == [] else 1)
+' "$1" || return 1
+  railway_deployments "$1" | python3 -c '
+import json, sys
+deployments = json.load(sys.stdin)
+terminal = {"REMOVED", "FAILED", "CRASHED", "SKIPPED"}
+sys.exit(0 if isinstance(deployments, list) and len(deployments) < 1000 and
+         all(d["status"] in terminal for d in deployments) else 1)'
+}
+
+railway_writers_fenced() {
+  railway_service_fenced "$RAILWAY_APP_SERVICE" || return 1
+  [ -z "${RAILWAY_WORKER_SERVICE:-}" ] || railway_service_fenced "$RAILWAY_WORKER_SERVICE"
+}
+
+railway_fence_digest() {
+  local svc
+  {
+    for svc in "$RAILWAY_APP_SERVICE" ${RAILWAY_WORKER_SERVICE:+"$RAILWAY_WORKER_SERVICE"}; do
+      railway_deployments "$svc" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)
+terminal = {"REMOVED", "FAILED", "CRASHED", "SKIPPED"}
+if not isinstance(rows, list) or len(rows) >= 1000 or any(row["status"] not in terminal for row in rows):
+    sys.exit(1)
+print(sys.argv[1], sorted((row["id"], row["status"]) for row in rows))
+' "$svc" || return 1
+    done
+  } | sha256sum | cut -d ' ' -f1
+}
+
+railway_fence_intact() {
+  local digest
+  railway_writers_fenced && digest=$(railway_fence_digest) && [ "$digest" = "$(state_get railway_fence_digest)" ]
+}
+
+railway_fence() {
+  local svc
+  for svc in "$RAILWAY_APP_SERVICE" ${RAILWAY_WORKER_SERVICE:+"$RAILWAY_WORKER_SERVICE"}; do
+    railway_service_fenced "$svc" && continue
+    rw down --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$svc" --yes || return 1
+  done
+  wait_for 300 10 "Railway writer deployments to stop" railway_writers_fenced
+}
+
+voyager_writers_fenced() {
+  local running
+  running=$(rc ps --all --format json) || return 1
+  python3 -c '
+import json, sys
+text = sys.stdin.read().strip()
+rows = json.loads(text) if text.startswith("[") else [json.loads(line) for line in text.splitlines()]
+sys.exit(0 if isinstance(rows, list) and all(
+    row["Service"] not in {"app", "worker"} or row["State"] in {"exited", "dead", "created"} for row in rows
+) else 1)
+' <<< "$running"
+}
+
+stop_voyager() {
+  local services writers=()
+  services=$(rc config --services) || return 1
+  if grep -qx worker <<< "$services"; then writers+=(worker); fi
+  if grep -qx app <<< "$services"; then writers+=(app); else return 1; fi
+  if [ -f "$PROD/public-tunnel.yml" ]; then writers+=(tunnel); fi
+  rc stop "${writers[@]}" > /dev/null && voyager_writers_fenced
+}
+
+rollback_runner() {
+  # Bypass the image's db:prepare entrypoint and do not start Puma or its queue.
+  rc run --rm --no-deps -T --entrypoint bin/rails app "$@"
+}

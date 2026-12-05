@@ -21,13 +21,18 @@ import json
 import os
 import sys
 
+from local_check import path as check_path
+
 PRODUCTION_PORT = "3000"
 DEFAULT_NETWORKS = "db,runout-net,egress"
 
 
 def under(path, root):
-    real = os.path.realpath(path)
-    return real == root or real.startswith(root + os.sep)
+    try:
+        check_path(root, path)
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def audit(config):
@@ -67,8 +72,10 @@ def check(config, project, root, port, allowed_networks, offline):
         for key, net in networks.items():
             if key not in allowed_networks:
                 problems.append("unexpected network " + key)
+            if (net or {}).get("external") and key != "runout-net":
+                problems.append("unexpected external network " + key)
             if key == "db" and not (net or {}).get("internal"):
-                problems.append("network db is not internal")
+                problems.append("network " + key + " is not internal")
 
     for key, volume in (config.get("volumes") or {}).items():
         volume = volume or {}
@@ -86,7 +93,17 @@ def check(config, project, root, port, allowed_networks, offline):
             if source and not under(source, root):
                 problems.append(kind[:-1] + " " + name + " is outside " + root)
 
-    for name, service in (config.get("services") or {}).items():
+    services = config.get("services") or {}
+    if project != "runout":
+        allowed_services = {"app", "db"} if offline else {"app", "db", "backup"}
+        if not {"app", "db"} <= services.keys() or services.keys() - allowed_services:
+            problems.append("unexpected disposable services")
+    for name, service in services.items():
+        if project != "runout" and name == "app":
+            if service.get("environment"):
+                problems.append("app environment overrides the disposable env file")
+            if root + "/runout.env" not in env_files(service):
+                problems.append("app must read the disposable runout.env")
         if "network_mode" in service:
             problems.append("service " + name + " sets network_mode")
         for key in ("pid", "ipc"):
@@ -100,9 +117,16 @@ def check(config, project, root, port, allowed_networks, offline):
             if service.get("build"):
                 problems.append("service " + name + " builds an image")
         for path in env_files(service):
+            if project != "runout" and path not in {os.path.join(root, file) for file in ("runout.env", "spotify.env", "backup.env")}:
+                problems.append("unexpected disposable env_file")
             if not under(path, root):
                 problems.append("service " + name + " reads an env_file outside " + root)
-        for volume in service.get("volumes") or []:
+        volumes = service.get("volumes") or []
+        if name == "db":
+            db_binds = [v for v in volumes if v.get("target") == "/var/lib/postgresql"]
+            if len(db_binds) != 1 or db_binds[0].get("type") != "bind" or db_binds[0].get("source") != root + "/postgres":
+                problems.append("db does not bind the instance postgres directory")
+        for volume in volumes:
             if volume.get("type") == "bind" and not under(volume.get("source", ""), root):
                 problems.append("service " + name + " mounts something outside " + root)
         for published in service.get("ports") or []:
@@ -112,7 +136,7 @@ def check(config, project, root, port, allowed_networks, offline):
                 problems.append("service " + name + " publishes a port (offline instances publish none)")
             elif host_ip != "127.0.0.1":
                 problems.append("service " + name + " publishes beyond 127.0.0.1")
-            elif host_port == PRODUCTION_PORT:
+            elif host_port == PRODUCTION_PORT and project != "runout":
                 problems.append("service " + name + " publishes production's port 3000")
             elif port is not None and host_port != str(port):
                 problems.append("service " + name + " publishes port " + host_port + ", expected " + str(port))
@@ -143,7 +167,9 @@ def main():
         return 2
     else:
         allowed = set(n for n in args.networks.split(",") if n)
-        problems = check(config, args.project, os.path.realpath(args.root), args.port, allowed, args.offline)
+        if args.project == "runout":
+            allowed.add("public")
+        problems = check(config, args.project, args.root, args.port, allowed, args.offline)
     for problem in problems:
         print(problem)
     return 1 if problems else 0

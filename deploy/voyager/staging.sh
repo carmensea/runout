@@ -18,6 +18,10 @@ SHA=${1:?usage: staging.sh <full SHA>}
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "give the full 40-character SHA" >&2; exit 2; }
 STATE=$STAGING/state
 
+instance_paths "$STAGING" "$STATE" "$STAGING"/{compose.yaml,instance.env,runout.env,spotify.env,src,postgres,secrets} \
+  "$STAGING/secrets"/{db_password,navidrome_token,navidrome_auth_header} || exit 2
+if [ -e "$STAGING/runout.env" ]; then disposable_env "$STAGING" staging || exit 2; fi
+
 on_exit() {
   local status=$?
   trap - EXIT
@@ -35,16 +39,17 @@ require docker git curl openssl
 mkdir -p "$STAGING/secrets"
 chmod 700 "$STAGING" "$STAGING/secrets"
 [ -d "$STAGING/src" ] || git clone -q "$REPO_URL" "$STAGING/src"
+disposable_checkout "$STAGING" "$STAGING/src" || fail "S1 unsafe staging checkout"
 git -C "$STAGING/src" fetch -q origin
 git -C "$STAGING/src" checkout -q --detach "$SHA"
 [ "$(git -C "$STAGING/src" rev-parse HEAD)" = "$SHA" ] || fail "S1 checkout is not $SHA"
-docker image inspect "runout:$SHA" > /dev/null 2>&1 || docker build -q -t "runout:$SHA" "$STAGING/src" > /dev/null
+local_docker image inspect "runout:$SHA" > /dev/null 2>&1 || local_docker build -q -t "runout:$SHA" "$STAGING/src" > /dev/null
+local_path "$STAGING" "$STAGING/src/deploy/voyager/compose.yaml" || fail "S1 unsafe compose source"
 cp "$STAGING/src/deploy/voyager/compose.yaml" "$STAGING/"
 pass "S1 image runout:$SHA from GitHub"
 
 # S2. Configuration: every key new, staging's alone.
 if [ ! -f "$STAGING/runout.env" ]; then
-  printf '%s\n' RUNOUT_PROJECT=runout-staging "RUNOUT_DIR=$STAGING" "RUNOUT_TAG=$SHA" RUNOUT_PORT=3001 RUNOUT_ALIAS=runout-staging > "$STAGING/instance.env"
   openssl rand -hex 32 | tr -d '\n' > "$STAGING/secrets/db_password"
   PW=$(cat "$STAGING/secrets/db_password")
   printf '%s\n' "SECRET_KEY_BASE=$(openssl rand -hex 64)" \
@@ -56,9 +61,9 @@ if [ ! -f "$STAGING/runout.env" ]; then
   unset PW
   chmod 600 "$STAGING/runout.env" "$STAGING/secrets/db_password"
 fi
-sed -i "s/^RUNOUT_TAG=.*/RUNOUT_TAG=$SHA/" "$STAGING/instance.env"
+printf '%s\n' RUNOUT_PROJECT=runout-staging "RUNOUT_DIR=$STAGING" "RUNOUT_TAG=$SHA" RUNOUT_PORT=3001 RUNOUT_ALIAS=runout-staging > "$STAGING/instance.env"
 grep -q '^SPOTIFY_INGESTION_ENABLED=false' "$STAGING/runout.env" || fail "S2 staging's Spotify switch must be false"
-docker network inspect runout-net > /dev/null 2>&1 || docker network create --internal runout-net > /dev/null
+local_docker network inspect runout-net > /dev/null 2>&1 || local_docker network create --internal runout-net > /dev/null
 rcs config --quiet || fail "S2 compose configuration invalid"
 pass "S2 configuration (new keys, Spotify off, no Spotify credentials)"
 

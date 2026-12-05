@@ -489,24 +489,41 @@ production's instance is read. The SHA it proves is the clone's `HEAD`.
 |---|---|---|
 | a. Staging | `staging.sh <SHA>` with `STAGING_SYNTHETIC=1` (S6 by one synthetic scrobble; `cutover.sh freeze` still requires a real Navidrome play), two fresh synthetic accounts (`proof/smoke_seed.rb`), live smoke tests (`proof/smoke.py`) on `127.0.0.1:3001` | Unauthenticated calls 401; each account sees only its own data on every user-scoped route; the other's memory, review item and session are 404 on every write; CSRF and origin checks; a Navidrome token writes only into its account; host authorization; passkey routes 404 with the switch off; a scrobble and its resend ingested once. The same isolation is a Rails test over every user-scoped GET route (`test/integration/two_user_route_walk_test.rb`). |
 | b. Recovery | The app's, then the database's main process killed (SIGKILL from the host; else `kill -9 1` inside), a paused source, a stopped database, a frozen app, `docker compose restart` | The restart count rises and the service comes back, or the check fails; 503 or no answer, and the retry ingested once (counted as deltas); Solid Queue and `navidrome_sweep` resume; restart policies; Docker enabled at boot. |
-| c. Exposure (read-only) | `ss -tulpn`, `docker ps`, the compose configurations (production's from the repository, with a throwaway instance directory), `ufw`/`nft`, `tailscale funnel status`, `cloudflared tunnel ingress rule` offline | Only SSH, Samba and Tailscale listen on all interfaces; published ports on 127.0.0.1 only; Funnel off; the ingress forwards only the app. Any query that fails is a FAIL. With `SAAS_HOST`, `SAAS_TARGET`, `SAAS_FALLBACK`, also `saas-check.sh resolve`. |
+| c. Exposure (read-only) | `ss -tulpn`, `docker ps`, the compose configurations (production's from the repository, with a throwaway instance directory), `ufw`/`nft`, `tailscale funnel status`, `cloudflared tunnel ingress rule` offline | Only SSH, Samba and Tailscale listen on all interfaces; published ports on 127.0.0.1 only; Funnel off; the ingress forwards only the app. Any query that fails is a FAIL. With explicit `PROVE_SAAS=1` and all three SaaS values, also `saas-check.sh resolve`. Otherwise SaaS is skipped. |
 | r. Real backup, offline | The dump (SHA-256 against its manifest) into an instance with exactly one network, `internal: true`, which publishes nothing and uses images pinned by ID beforehand (`pull_policy: never`, no build); from the app's container, **before** the keys are written or the app boots, probes to `1.1.1.1`, `9.9.9.9`, IPv6 `2606:4700:4700::1111`, `api.spotify.com` (TCP and the DNS lookup alone), the Docker bridge and the network's own gateway on the host; `pg_restore`; the switches read inside the container; the app started | Every probe fails (a refused connection counts as reachable), or it stops there, and again from the running app; production's keys (a regular 0600 file of boss's, each key once) leave the env file and the containers are removed on every exit; `pg_restore` exits 0 and the tables and rows equal the manifest's; `pg_amcheck` clean; every provider switch off and no provider credential; every migration up, `runout_queue` present; every stored credential, every account's, decrypts with production's keys (`deploy:verify_credentials`); active Spotify sources per anonymous account. |
-| d. Migration (synthetic) | A new Railway project (`railway init` in a new empty directory no link covers; its ID taken from init's output and required on every later call), Postgres, an empty `runout` service; fresh keys through `variable set --stdin` and read back unseen; every switch false, no credential, `APP_ORIGIN` under `.invalid`; `railway up` of a clean checkout; switches read inside the container; `proof:seed_dataset`; then `cutover.sh a0`, `freeze`, a final dump over `railway ssh` stdout (SHA-256 equal on both sides), `finish` into a disposable Voyager instance (`runout-proof`, `127.0.0.1:3003`) | A0, C1, C3 to C6 for real, C5's fingerprints identical; C7's proof checks; how the CLI passes arguments, exit codes, byte-exact stdin and stdout. |
-| e. Rollback | Navidrome (inbound only) on for the proof instance, synthetic scrobbles through the API, `proof:synthetic_events`; `rollback.sh`; again; the merge committed again; a harmless variable set and read back | Everything since the freeze arrives, per anonymous account, with no duplicate; a second run changes nothing; `env NAME=true` over `railway ssh` sets a switch for one command only. |
+| d. Migration (synthetic) | A new Railway project (`railway init` in a new empty directory no link covers; its ID taken from init's output and required on every later call), Postgres, a `runout` app service and a private `runout-merge` maintenance service; service and environment UUIDs and both PostgreSQL system identifiers recorded in `target.conf`; fresh keys through `variable set --stdin` and read back unseen; every switch false, no credential, `APP_ORIGIN` under `.invalid`; `railway up` of a clean checkout; switches read inside the container; `proof:seed_dataset`; then `cutover.sh a0`, `freeze`, a final dump over `railway ssh` stdout (SHA-256 equal on both sides), `finish` into a disposable Voyager instance (`runout-proof`, `127.0.0.1:3003`) | A0, shared C1 writer fence and terminal deployment digest before the dump, shared database identity checks before freeze and restore, C3 to C6 for real, C5's fingerprints identical; C7's proof checks; how the CLI passes arguments, exit codes, byte-exact stdin and stdout. |
+| e. Rollback | Navidrome (inbound only) on for the proof instance, synthetic scrobbles through the API, `proof:synthetic_events`; `rollback.sh` checks both database identities, merges through maintenance, and redeploys the pinned app; a second invocation and another archive verification; a harmless variable set and read back | Everything since the freeze arrives, per anonymous account, with no duplicate; a second run changes nothing; `env NAME=true` over `railway ssh` sets a switch for one command only. |
 | f. Teardown | After prompt 2: `railway delete` of the recorded project ID only, after `railway status` re-confirms that ID and its `runout-proof-*` name; both instances (`down -v`, their configuration checked first) and their database files; every dump, export, fingerprint, key and token file; staging stopped unless `KEEP_STAGING=1` | Each removal checked; the phases whose resources it removed no longer count as passed. |
 | g. Report | `/tmp/runout-proof/report-<stamp>.txt`, written through a temporary file in a directory that must be boss's, 0755, not a link | Built only from fixed descriptions, check IDs, PASS/FAIL/SKIP and numbers, never from log lines. |
 
-**Safeguards.** `prove.sh` writes a profile (`/srv/services/runout-proof/target.conf`, boss, 0600) and runs
-`cutover.sh` and `rollback.sh` with `RUNOUT_TARGET` pointing at it. `lib.sh` then refuses unless every path
-resolves under `/srv/services/runout-proof` (staging never under production's), the port isn't 3000, the
-compose project isn't `runout`, no public hostname is set, and the Railway project is the recorded one: every
-Railway call runs in the recorded link directory after `railway status --json` there names exactly the
-recorded ID and `runout-proof-*` name. Compose runs with a clean environment (`env -i`), and before every
-compose action the effective configuration (`docker compose config --format json`) is checked: project name,
-mounts under the instance's root, networks (all internal for the offline instance), ports on 127.0.0.1 only
-and never 3000. Every proof environment has every provider switch off and no provider credential, checked
-inside the container. The proof rake tasks that switch storage on in their own process close it to the
-network first (any Net::HTTP request raises).
+**Safeguards.** Sign in with your normal Railway account using `railway login --browserless`.
+The scripts use the saved login in `~/.railway` and clear inherited selectors and tokens.
+Isolation relies on validating the direct link and its ancestors in the local CLI config before
+authentication, then pinning the project, environment and service UUIDs wherever the command supports them.
+The CLI arguments were checked against Railway CLI 5.77.2. The scripts set `RAILWAY_NO_AUTO_UPDATE=1`
+to prevent a CLI update during the run. `init` creates a project and has no project ID yet. `add` uses the
+verified link for project and environment. The project creation journal records the intended name before
+`init` and the ID, environment and link after verification. If `creating` remains, reconcile that exact
+project name in the dashboard before resolving the journal.
+
+The synthetic project has no backup service (`RAILWAY_BACKUP_SERVICE=none`). Phase d takes its final
+dump directly over Railway SSH. The maintenance service runs the reviewed build with `sleep` as PID 1.
+Phase e checks that the redeployed app answers `/up` and runs with the recorded switches.
+
+Docker uses the default local Unix socket. Phase c reads only the Docker port summary. The scripts validate
+canonical disposable paths and reject nested mounts, resolve the Compose model with env-file reading disabled,
+then validate env-file and mount paths before acting. They require the generated disposable Rails env schema
+and local database URLs before boot. Staging and the synthetic proof instance use the normal egress network for their loopback ports.
+The offline probe checks egress before copying the four keys. Proof tasks that enable provider storage disable HTTP in
+their own process. On Voyager, install Python 3 with PyYAML and use a Compose version supporting
+`config --no-env-resolution`, and a Railway CLI supporting explicit `status --project --environment`.
+
+Phase PASS records include the SHA and run generation. `PROVE_DEFER_R=1` always bypasses r and only
+accepts a prior complete record for that SHA and generation. Accepted teardown invalidates d/e and
+resource-dependent staging progress. It verifies recorded Docker resources and their project labels before
+removing them. If a command was interrupted before resource inventory could be recorded, reconcile the
+unrecorded resources manually. `KEEP_STAGING=1` recovers a paused app or stopped database, pauses Navidrome
+ingestion, and requires /up to answer 200. A later proof invocation regenerates removed inputs.
 
 **Skipped, with the reason recorded.** Real Spotify polling at C7; Navidrome's production switch at C8; C9's
 backups (the real backups repository and a system timer); step P and every DNS change (every change at
@@ -569,10 +586,21 @@ agent not in the `docker` group; A0 recorded, and Railway still runs the reviewe
 decided; Railway's latest backup and the watchdog green; the backup private key at hand; other users told
 about the window.
 
-**C1. Freeze Railway's writers** (`freeze`). Records Railway's switch values and how many Spotify sources
-are active (all users), sets Spotify, ListenBrainz and enrichment off (one redeploy), waits until the new
-container runs with Spotify off, then watches 10 minutes: no poll from any account. *Stop:* the redeploy
-doesn't come up off within 15 minutes, or any poll happens. From here on, don't use Railway's UI.
+**C1. Freeze Railway's writers** (`freeze`). Fill in the production pins in
+`deploy/voyager/cutover.conf.example`. Collect each cluster's `system_identifier` using
+`select system_identifier from pg_control_system()` at the reviewed database endpoints. The Railway
+database name, Rails production metadata and system identifier must match. Voyager's database name and
+cluster identifier must match before freeze and restore. Use a direct Railway link with the same IDs,
+and include the separate worker ID if there is one.
+
+The script records the switches and active sources, disables ingestion and checks for ten minutes of quiet.
+Then it uses [`railway down`](https://docs.railway.com/cli/down) for the pinned app and any separate worker.
+The command receives the pinned project, environment and service UUIDs after local link validation.
+The script confirms all listed writer deployments are terminal before recording the freeze and keeps
+Postgres and the backup service available. If the CLI cannot confirm the fence, reconcile deployments
+in the dashboard before resuming. Prevent auto-deploys and manual deployments throughout the freeze.
+The app is unavailable from this point until Voyager serves it or Railway is restored. This includes
+the wait for the final backup. On resume, the writer deployment inventory must still match the recorded fence.
 
 **C2, C3. Final backup; fetch, decrypt, copy** (your machine):
 `fetch-backup.sh final --after <freeze time printed by freeze> --repo … --key … --voyager boss@…`.
@@ -583,10 +611,12 @@ mismatch.
 
 **C3 to C9, then P** (`finish`):
 
-- **C3.** The dump's SHA-256 equals the manifest's, and the backup was made after the freeze.
-- **C4. Restore** into production's empty database (`pg_restore --exit-on-error`). *Stop:* the database
-  isn't empty (an earlier attempt: `cutover.sh reset-db` empties it, asking first, and only if no attempt
-  ever reached C7), or the restore fails (partly restored: inspect, and ask before removing anything).
+- **C3.** Immediately before restore, the dump's SHA-256 must equal the manifest's and the backup must
+  date from after the freeze, including when C3 previously passed.
+- **C4. Restore** into the pinned, empty database using a single transaction. A successful restore records
+  its dump SHA-256, cluster identifier and logical fingerprint in the instance's data directory.
+  `reset-db` requires this provenance, the original restored contents, a verified bind mount, stopped
+  writers and confirmation. If the database has changed or an attempt reached C7, reconcile it manually.
 - **C5. Validate before anything starts.** `archive_fingerprint.sql`, read-only, on Railway's live
   database and on Voyager's restore, must be identical line for line. It covers every table's row count;
   every play by source (count, range, a hash over identity, slot, variant and removal); name variants,
@@ -663,24 +693,22 @@ refuse, and a stop inside cutover.sh no longer restores anything on its own. Aft
 `cutover.sh archive-state` (asks first) sets that attempt's state aside so a new cutover can start. Only
 one migration script runs at a time (`flock` on `cutover.state.lock`).
 
-**R1. Before C7, or a C7 that recorded nothing** (Voyager's app not running and its database showing no
-poll or submission since the freeze; R1 then doesn't need the failed app restarted). If Compose can't say
-whether the app runs, the script stops and asks you to check by hand. The same as a stop before C7: Voyager's app stops (checked), its
-database must show nothing recorded since the freeze, Railway's switches go back to the recorded values and
-are read back, and the script waits until each active Spotify source on Railway
-has an `ok` poll. Railway catches up from each account's last 50 Spotify plays. Nothing to merge, and no
-DNS change unless step P had asked for one. Navidrome keeps buffering (staging is paused): leave it, or switch its
-ListenBrainz scrobbling off.
+**R1. Before C7 starts.** Rollback stops Voyager's app and worker, checks for polls and submissions
+since the freeze if a restore started, and restores the recorded Railway switches. If Railway was fenced,
+the script redeploys the pinned services as in R2. Navidrome buffers while Voyager is down.
 
 **R2. After C7.** Voyager has recorded events Railway doesn't have: Spotify plays of every account,
 Navidrome plays, and, after Gate B, Last.fm plays. They are carried to Railway before Railway polls again:
 
-1. **Stop Voyager's writers.** `spotify.env` back to `secrets/spotify.env.pending`; Last.fm storage off;
-   every Navidrome source paused (Navidrome buffers and retries); the public tunnel stopped, so no user
-   writes on Voyager after the export. Then 6 minutes with no poll and no submission. *Stop* otherwise.
-2. **Export** (read-only): `archive:export_since SINCE=<the freeze time>` writes every user's events
-   recorded or changed on Voyager since then to `migration/rollback-<stamp>.ndjson` (a new file; it refuses to
-   overwrite one).
+1. **Stop Voyager's writers.** Stop the app, separate worker if configured, and public tunnel. Leave
+   Postgres running. The script checks container state before export, before each merge command and on resume.
+2. **Export** with a one-off Rails command. The script binds the file, checksum and Railway destination to
+   this rollback attempt, and compares a fresh read-only Voyager export on resume to detect intervening writes.
+   Production requires an owner-provisioned, private maintenance service in the pinned Railway environment.
+   Use the reviewed image with `/rails/REVISION` set to the SHA and `sleep` as PID 1, with no web or
+   job processes, no public domain, and access to the pinned Railway database. The stopped app cannot
+   accept Railway SSH. The production script checks its writer fence and the actual merge connection's
+   database name, Rails environment and cluster identifier before the merge.
 3. **Dry run on Railway:** `archive:merge_since DRY_RUN=1`, over `railway ssh` (the file on stdin), with
    only that process's switches on for the providers in the file. It does the whole merge in a transaction,
    verifies it, reports the tally, the conflicts and what the export doesn't carry, and rolls back. *Stop* if
@@ -697,9 +725,10 @@ Navidrome plays, and, after Gate B, Last.fm plays. They are carried to Railway b
    same checks, counts and aggregate included.
 5. **Verify again**, read-only: `archive:verify_since` runs the merge once more and rolls it back; it must
    change nothing and verify. It prints `VERIFIED`, or `VERIFIED WITH ACCEPTED CONFLICTS <digest>`, which
-   `rollback.sh` accepts only for the digest it was given.
-6. **Railway's switches back on** (the recorded values); each active Spotify source has an `ok` poll
-   within 20 minutes. Railway's poller re-reads each account's last 50 Spotify plays; those already merged
+   `rollback.sh` accepts only for the digest it was given. If SSH loses the merge result, it verifies
+   before declaring an outcome. A resumed attempt verifies again before retrying.
+6. **Railway's switches back on** (the recorded values). The script runs `railway redeploy` with the pinned project, environment and service UUIDs for the app
+   and any separate worker. It waits for the reviewed revision and checks the app's health and running switch values. Each active Spotify source must have an `ok` poll within 20 minutes. Railway's poller re-reads each account's last 50 Spotify plays; those already merged
    are recognised by their event ID, so nothing doubles.
 7. **The domain back to Railway** (whenever step P asked you to switch it, `dns_switch_pending`, even if
    you didn't or a later P check failed): you change Namecheap's `runout` CNAME back to Railway's
@@ -821,15 +850,11 @@ backup; the domain not reaching the tunnel, the ListenBrainz API public, or anot
 Voyager still recording after the stop, an unclean dry run, a merge that didn't commit, or a failed
 verification.
 
-**Automatic restore.** A stop after C1 and before C7 is complete (`done_C7` not recorded, no rollback
-started) restores, each step checked (Compose unable to say whether the app runs counts as a failed step): `spotify.env` moved back if present; Voyager's app stopped and
-confirmed not running; Voyager's database read and showing no poll or submission since the freeze (if C4
-restored it); then Railway's recorded switches set and read back. Only then does it print `Restored` and set
-the attempt's state aside (`cutover.state.aborted-<time>`); a new attempt starts with `freeze` (and
-`reset-db`, which empties the disposable copy). If any step fails, or Voyager did record something (a C7
-retry that polled before stopping), it says `NOT RESTORED`, changes nothing more, and points to
-`rollback.sh`, which carries those events. A stop once C7 is complete changes nothing and prints
-`rollback.sh`.
+**Automatic restore.** Before production fencing starts, a failure before C7 can restore Railway's
+switches after confirming Voyager's writers have stopped and it recorded nothing. Once production fencing
+starts, a failed cutover preserves the fence and state. Resume the failed step or use `rollback.sh`. The
+production-data `rehearsal.sh` copies only the four encryption keys and reports cleanup success only
+after Compose, file removal and Tailscale cleanup succeed.
 
 ## 10. After the cutover: Gates B and C
 

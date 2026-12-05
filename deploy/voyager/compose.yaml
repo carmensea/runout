@@ -62,7 +62,9 @@ services:
   backup:
     image: runout-backup:${RUNOUT_TAG:?}
     profiles: [ backup ]
-    env_file: ${RUNOUT_DIR:?}/backup.env
+    env_file:
+      - path: ${RUNOUT_DIR:?}/backup.env
+        required: false
     environment: [ BACKUP_PUBLIC_CERT, BACKUP_DEPLOY_KEY ]
     networks: [ db, egress ]
 
