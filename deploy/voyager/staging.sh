@@ -45,7 +45,8 @@ if [ -n "${PROOF_GENERATION:-}" ]; then
   proof_dir "$STAGING/secrets" && proof_dir "$STAGING/src" && pg_dir "$STAGING/postgres" ||
     fail "S1 could not prepare owned staging directories"
 else
-  [ ! -e "$STAGING/.docker-resources" ] ||
+  # The rehearsal journals staging's directory when it creates it (before any container exists).
+  ! grep -qs " $STAGING\$" /srv/services/runout-proof/paths.journal && [ ! -e "$STAGING/.docker-resources" ] ||
     fail "S1 $STAGING belongs to the proof rehearsal: run deploy/voyager/proof-reset.sh first"
   mkdir -p "$STAGING/secrets"
   # postgres (uid 999) must be able to enter its bind-mount directory; Docker creates a missing one as root 0755.
