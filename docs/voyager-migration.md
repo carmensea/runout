@@ -440,74 +440,83 @@ every account, so it is deleted when done. Two invocations plus cleanup:
 
 The owner approved staging and isolated migration and rollback rehearsals before the cutover. `prove.sh`
 runs them with the real scripts, so every Railway CLI operation the cutover and the rollback depend on
-(`railway ssh` passing a file through stdin and stdout, `railway variable set`, setting a switch for one
-command, `railway variables --json`) has run once before production depends on it. It never changes DNS,
-merges anything, touches the production Railway project's services, variables or database (it only
-**reads** its app service's variables), touches `/srv/services/runout`, or switches traffic.
+(`railway ssh` passing data through stdin and stdout, `railway variable set`, setting a switch for one
+command, `railway variables --json`, `init`, `add`, `up`, `delete`) has run once before production depends on
+it. Two rules keep it simple:
 
-**Owner commands** (three, two prompts):
+- **No real data and no production secret ever goes to Railway.** The disposable Railway project gets its
+  own freshly generated keys and a synthetic archive (`proof:seed_dataset`: three accounts with Spotify-,
+  Last.fm- and Navidrome-style plays, observations, reviews, decisions, encrypted tokens). The migration (d)
+  and the rollback (e) run on that. prove.sh reads nothing from production's Railway project.
+- **The owner's real backup is checked only on Voyager, offline** (r): restored into a disposable instance
+  whose only network is internal, after a probe from that network proves no connection leaves it.
+
+It never changes DNS, merges anything, touches the production Railway project, writes to
+`/srv/services/runout` (it reads one file there, below), or switches traffic.
+
+**Owner commands** (two, plus two prompts):
 
 1. On your own machine (the backup private key stays there):
    `deploy/voyager/fetch-backup.sh proof --repo <backups repository> --key runout-backup.key --voyager boss@<voyager>.<tailnet>.ts.net`
    (the newest backup, hash-checked, to `/srv/services/runout-proof/migration/proof.dump`; the local plaintext
-   is deleted). If a §4 rehearsal dump is still in `/srv/services/runout/migration/`, prove.sh copies that instead.
-2. On Voyager, as boss, from the directory where the Railway CLI is linked to production (or set
-   `PROD_RAILWAY_DIR`), with a clone of the branch under test:
+   is deleted). Phase r reads the dump only from there.
+2. On Voyager, as boss, with the Railway CLI logged in (any directory; prove.sh creates its own):
    ```sh
    git clone -q -b voyager-proof https://github.com/carmensea/runout.git ~/runout-prove 2>/dev/null || git -C ~/runout-prove pull -q --ff-only
    ~/runout-prove/deploy/voyager/prove.sh
    ```
-   **Prompt 1** (at the start): type the production project's name, which `railway status` shows, to confirm
-   which project is production. Its ID becomes the profile's forbidden project. **Prompt 2** (at the end): type
-   `tear down` to delete the disposable project, the proof instance and the real-data files (anything else keeps
-   them; `prove.sh teardown` later). `KEEP_STAGING=1` keeps staging running for Navidrome. It takes about 1 to
-   1.5 hours and is resumable: run it again and the phases that passed are skipped.
-3. The report, `/tmp/runout-proof/report-<stamp>.txt` (0644): hand it to the development agent.
+   **Prompt 1** (at the start): your sudo password, once (the crash simulation, the socket audit and the
+   teardown of database files need root; prove.sh keeps the session alive). **Prompt 2** (at the end): type
+   `tear down` to delete the disposable project, the instances and every real-data file. Anything else keeps
+   them, lists what is left and exits non-zero (`prove.sh teardown` later). `KEEP_STAGING=1` keeps staging
+   running for Navidrome. It takes about 1 to 1.5 hours and is resumable; one run at a time (a lock).
+3. Hand the report, `/tmp/runout-proof/report-<stamp>.txt` (0644), to the development agent. prove.sh exits
+   non-zero if any check, the teardown or the report failed.
 
-The SHA it proves is the clone's `HEAD`: the release plus this tooling. Use the same tree's SHA (or its merge
-on `main`) for Gate A.
+Phase r needs production's four keys. It reads them by name from §2.3's boss-only `runout.env`
+(`PROOF_KEYS_FILE` overrides the path) into the offline instance's 0600 file, never shown. Nothing else of
+production's instance is read. The SHA it proves is the clone's `HEAD`.
 
 **What it does and proves**
 
 | Phase | Does | Proves |
 |---|---|---|
-| a. Staging | `staging.sh <SHA>` with `STAGING_SYNTHETIC=1` (S6 by one synthetic scrobble with the staging token; `cutover.sh freeze` still requires a real Navidrome play), then two synthetic accounts (`proof/smoke_seed.rb`) and the live smoke tests (`proof/smoke.py`) against `127.0.0.1:3001` | Unauthenticated calls 401; each account sees only its own data on every user-scoped route (overview, plays, search, calendar, on this day, loved, import, sync, reviews, listening sources, review queue, memories, tracks, catalogue reviews); the other's memory, review item and session are 404 on every write; CSRF and origin checks; one account's Navidrome token writes only into it; unknown `Host` refused, the internal name allowed only for `/up` and the ListenBrainz paths, the ListenBrainz API 404 under the browser host; passkey, recovery, operator-link and session routes 404 with the switch off; a scrobble and its resend ingested exactly once. The same isolation is a Rails test that walks every user-scoped GET route (`test/integration/two_user_route_walk_test.rb`), and fails when a new route isn't walked. |
-| b. Recovery | A crash of app, then db (SIGKILL of the main process from the host, else `kill -9 1` inside the container; not `docker kill`, which Docker may treat as a manual stop); a scrobble to a paused source, with the database stopped, and to a frozen (`docker pause`) app; `docker compose restart` | Restart policies bring both back (restart count up, running, /up 200; FAIL if neither crash method restarts it); the app reconnects; the client is told to retry (503, or no answer, which Navidrome retries) and the retry is ingested once; Solid Queue heartbeats and the recurring `navidrome_sweep` runs after a restart; every service has `restart:`; `systemctl is-enabled docker`. |
-| c. Exposure (read-only) | `ss -tulpn`, `docker ps`, compose configs, `ufw`/`nft` (read, with `sudo -n`), `tailscale serve/funnel status`, `cloudflared tunnel ingress rule` offline on the example config | Every socket on all interfaces listed (SSH 22 and Samba 139/445 known; anything else a FAIL to look at); Docker and Runout's compose publish only on 127.0.0.1; Funnel off; the ingress forwards only the app. With `SAAS_HOST`, `SAAS_TARGET` and `SAAS_FALLBACK` set, once the custom hostname is Active and a tunnel answers, also `saas-check.sh resolve`. |
-| d. Migration | A disposable Railway project (`railway init`, `railway add --database postgres`, an empty `runout` service); the dump restored into it **through `railway ssh` stdin**; production's four keys read with `railway variables --json` and piped into `railway variable set --stdin`; every switch off, `RUNOUT_PROOF=1`, `APP_ORIGIN` under `.invalid`, no Spotify, Last.fm or other app credentials (a check refuses to go on otherwise), no domain; `railway up` from a clean checkout at the SHA; then `cutover.sh a0`, `freeze`, a final dump **through `railway ssh` stdout**, and `finish` into a disposable Voyager instance (`runout-proof`, `127.0.0.1:3003`) | A0's checks; C1's freeze and quiet check; C3 to C6 for real, C5's fingerprint identical between the proof project and the restore; C7's proof checks: Railway's switch off in variable and container, the same number of active Spotify sources on both sides, every stored token decrypting, active sources per anonymous user index. Also records how the CLI passes arguments, whether exit codes propagate, and byte-exact binary stdin and stdout. |
-| e. Rollback | On the proof instance: Navidrome on, a disposable token per account for two accounts, synthetic scrobbles through the API; `proof:synthetic_events` (a Spotify-style play, a Last.fm-style report, a review decision, a removed pre-freeze play, per account; refuses anywhere without `RUNOUT_PROOF=1`, `.invalid` origins and no Spotify credentials); `rollback.sh` in proof mode: stop, export, dry run, merge, `verify_since`, switches back (read back); then `rollback.sh` again and the merge committed again; a harmless `RUNOUT_PROOF_MARK` set and read back | Everything recorded after the freeze arrives in the proof project, per anonymous user index, with no duplicate observation or play; a second run changes nothing; `railway ssh -- env NAME=true …` sets a switch for one command only. |
-| f. Teardown | After prompt 2: `railway delete` of the proof project (after checking it isn't production), the proof instance and its database, the dumps, exports, fingerprints and the synthetic accounts' token file; staging stopped unless `KEEP_STAGING=1` | |
-| g. Report | `/tmp/runout-proof/report-<stamp>.txt` | Each check's PASS, FAIL or SKIPPED with its reason, phase timings, the Railway CLI version and the CLI operations' outcomes. No secret, name, title, token or user identifier: totals, and per-user counts by anonymous index. |
+| a. Staging | `staging.sh <SHA>` with `STAGING_SYNTHETIC=1` (S6 by one synthetic scrobble; `cutover.sh freeze` still requires a real Navidrome play), two fresh synthetic accounts (`proof/smoke_seed.rb`), live smoke tests (`proof/smoke.py`) on `127.0.0.1:3001` | Unauthenticated calls 401; each account sees only its own data on every user-scoped route; the other's memory, review item and session are 404 on every write; CSRF and origin checks; a Navidrome token writes only into its account; host authorization; passkey routes 404 with the switch off; a scrobble and its resend ingested once. The same isolation is a Rails test over every user-scoped GET route (`test/integration/two_user_route_walk_test.rb`). |
+| b. Recovery | The app's, then the database's main process killed (SIGKILL from the host; else `kill -9 1` inside), a paused source, a stopped database, a frozen app, `docker compose restart` | The restart count rises and the service comes back, or the check fails; 503 or no answer, and the retry ingested once (counted as deltas); Solid Queue and `navidrome_sweep` resume; restart policies; Docker enabled at boot. |
+| c. Exposure (read-only) | `ss -tulpn`, `docker ps`, the compose configurations (production's from the repository, with a throwaway instance directory), `ufw`/`nft`, `tailscale funnel status`, `cloudflared tunnel ingress rule` offline | Only SSH, Samba and Tailscale listen on all interfaces; published ports on 127.0.0.1 only; Funnel off; the ingress forwards only the app. Any query that fails is a FAIL. With `SAAS_HOST`, `SAAS_TARGET`, `SAAS_FALLBACK`, also `saas-check.sh resolve`. |
+| r. Real backup, offline | The dump (SHA-256 against its manifest) into an instance whose only network is `internal: true` and which publishes nothing; a TCP probe to `1.1.1.1:443` and `api.spotify.com:443` from that network **before** the keys are written or the app boots; `pg_restore`; the switches read inside the container; the app started | Both probes fail, or it stops there; `pg_restore` exits 0 and the tables and rows equal the manifest's; `pg_amcheck` clean; every provider switch off and no provider credential; every migration up; every stored credential, every account's, decrypts with production's keys (`deploy:verify_credentials`); active Spotify sources per anonymous account. |
+| d. Migration (synthetic) | A new Railway project (`railway init` in a new empty directory no link covers; its ID taken from init's output and required on every later call), Postgres, an empty `runout` service; fresh keys through `variable set --stdin` and read back unseen; every switch false, no credential, `APP_ORIGIN` under `.invalid`; `railway up` of a clean checkout; switches read inside the container; `proof:seed_dataset`; then `cutover.sh a0`, `freeze`, a final dump over `railway ssh` stdout (SHA-256 equal on both sides), `finish` into a disposable Voyager instance (`runout-proof`, `127.0.0.1:3003`) | A0, C1, C3 to C6 for real, C5's fingerprints identical; C7's proof checks; how the CLI passes arguments, exit codes, byte-exact stdin and stdout. |
+| e. Rollback | Navidrome (inbound only) on for the proof instance, synthetic scrobbles through the API, `proof:synthetic_events`; `rollback.sh`; again; the merge committed again; a harmless variable set and read back | Everything since the freeze arrives, per anonymous account, with no duplicate; a second run changes nothing; `env NAME=true` over `railway ssh` sets a switch for one command only. |
+| f. Teardown | After prompt 2: `railway delete` of the recorded project ID only, after `railway status` re-confirms that ID and its `runout-proof-*` name; both instances (`down -v`, their configuration checked first) and their database files; every dump, export, fingerprint, key and token file; staging stopped unless `KEEP_STAGING=1` | Each removal checked; the phases whose resources it removed no longer count as passed. |
+| g. Report | `/tmp/runout-proof/report-<stamp>.txt`, written through a temporary file in a directory that must be boss's, 0755, not a link | Built only from fixed descriptions, check IDs, PASS/FAIL/SKIP and numbers, never from log lines. |
 
-**Safeguards that keep production untouched.** `prove.sh` writes a profile (`/srv/services/runout-proof/target.conf`,
-boss, 0600) and runs `cutover.sh` and `rollback.sh` with `RUNOUT_TARGET` pointing at it. `lib.sh` then refuses
-unless: the profile's project ID differs from the forbidden production ID; no path is production's
-`/srv/services/runout`; the compose project and port aren't production's; and no public hostname is set. Every
-Railway call runs inside the profile's own linked directory, only after `railway status --json` there names the
-proof project (not the forbidden one), with `--environment` and `--service` always and `--project` where the
-CLI takes it (`ssh`, `up`). The one production read (`railway variables --service runout --json`) is a separate
-function that re-checks its directory still links the confirmed production project, and its values go through
-pipes into 0600 files or `railway variable set --stdin`, never to the terminal. Proof mode never creates a
-`spotify.env`, refuses Spotify client credentials anywhere in the proof instance or project, and makes no
-Spotify call.
+**Safeguards.** `prove.sh` writes a profile (`/srv/services/runout-proof/target.conf`, boss, 0600) and runs
+`cutover.sh` and `rollback.sh` with `RUNOUT_TARGET` pointing at it. `lib.sh` then refuses unless every path
+resolves under `/srv/services/runout-proof` (staging never under production's), the port isn't 3000, the
+compose project isn't `runout`, no public hostname is set, and the Railway project is the recorded one: every
+Railway call runs in the recorded link directory after `railway status --json` there names exactly the
+recorded ID and `runout-proof-*` name. Compose runs with a clean environment (`env -i`), and before every
+compose action the effective configuration (`docker compose config --format json`) is checked: project name,
+mounts under the instance's root, networks (all internal for the offline instance), ports on 127.0.0.1 only
+and never 3000. Every proof environment has every provider switch off and no provider credential, checked
+inside the container. The proof rake tasks that switch storage on in their own process close it to the
+network first (any Net::HTTP request raises).
 
-**Skipped, with the reason printed.** Real Spotify polling at C7 (a token refresh could rotate refresh tokens
-production still uses); Navidrome's production switch at C8 (Navidrome's own configuration and production's
-token); C9's backups (they push to the real backups repository and install a system timer); step P and every
-DNS change (no public hostname; and every change at Namecheap waits for the production approval); A0's backup
-branch and auto-deploy confirmation (the proof project has neither).
+**Skipped, with the reason recorded.** Real Spotify polling at C7; Navidrome's production switch at C8; C9's
+backups (the real backups repository and a system timer); step P and every DNS change (every change at
+Namecheap waits for the production approval); A0's backup branch and auto-deploy confirmation; the router's
+port forwarding (checked once by hand).
 
-**What it can't prove.** Whether the router forwards anything to Voyager from the internet (one manual check:
-the router's port-forwarding page); real Spotify polling, which runs only at the cutover's C7, with its
-automatic stop; public DNS and the SaaS route through it (step P checks them, before and after the switch, and
-`saas-check.sh resolve` can run once the custom hostname is Active); and Railway's own behaviour on the
-production project (the proof project has the same image, the same keys and a copy of the data, not the same
-history of deploys).
+**What it can't prove.** Whether the router forwards anything to Voyager; real Spotify polling, which runs
+only at the cutover's C7 with its automatic stop; public DNS and the SaaS route (step P checks them before and
+after the switch); Railway's behaviour on the production project itself, and the real data's own journey
+through Railway (the real archive is proven offline, the Railway path with synthetic data; the cutover joins
+the two).
 
-**Spotify without calling Spotify.** No real Spotify request happens anywhere in proof mode. The integration is
-verified by the test suite (the poller, the mapping, multiple sources and accounts), by every stored token
-decrypting with production's keys in the rehearsal (`deploy:verify_credentials`), and by C7's per-source checks,
-which run for real only at the cutover, with the automatic stop.
+**Spotify without calling Spotify.** No Spotify request happens anywhere in a proof run. The integration is
+verified by the test suite (the poller, the mapping, several sources and accounts), by every real stored token
+decrypting with production's keys offline (r), and by C7's per-source checks, which run for real only at the
+cutover, with the automatic stop.
 
 ## 5. Cutover [CUTOVER, Gate A]
 
@@ -755,9 +764,10 @@ its dump.
   files you `cat` yourself; the backup private key never leaves your own machine, and its plaintext dump is
   deleted on exit. Delete plaintext dumps and rollback exports from `migration/` after Gate C:
   `rm /srv/services/runout/migration/*.dump /srv/services/runout/migration/*.ndjson`.
-- **Proof runs never reach production** (§4b): a `RUNOUT_TARGET` profile is refused if it names the production
-  Railway project, a path under `/srv/services/runout`, port 3000, the compose project `runout` or a public
-  hostname; every Railway call checks its linked project first. Production's variables are only read.
+- **Proof runs never reach production** (§4b): a `RUNOUT_TARGET` profile is refused unless every path is under
+  `/srv/services/runout-proof`, the Railway project is the one prove.sh created and recorded, and the port,
+  compose project and hostname aren't production's; every compose action checks its effective configuration
+  first. No real data or production key goes to Railway; the real backup is checked offline on Voyager.
 - **What is public, and only after step P:** `https://runout.idlewinny.com`, through Cloudflare, to the
   Runout app alone. Voyager opens no inbound port: `cloudflared` dials out from its own container, on its
   own network shared only with the app, with no access to the database network, `runout-net`, Navidrome,

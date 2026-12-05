@@ -202,7 +202,7 @@ cmd_a0() {
   local stamp age
   if proof_mode; then
     branch=proof
-    skip "A0 pre-update backup branch: the disposable project has no backup service; prove.sh restored it from a checked dump"
+    skip "A0 pre-update backup branch: the disposable project has no backup service and holds synthetic data only"
   else
     read -r -p "The backup branch taken just before Railway was updated, checked with fetch-backup.sh check: " branch
     [[ "$branch" =~ ^backup/([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]] || fail "A0 needs the pre-update backup's branch name"

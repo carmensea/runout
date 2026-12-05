@@ -5,10 +5,11 @@
 #
 # Target profile (docs/voyager-migration.md §4b). Without RUNOUT_TARGET the scripts act on production,
 # exactly as before. With RUNOUT_TARGET=<file> (boss, 0600) they act on the disposable environment the
-# file describes, and refuse production: its Railway project (FORBIDDEN_RAILWAY_PROJECT_ID), its
-# /srv/services/runout paths, its compose project and port, and any public hostname. Every Railway call
-# then runs inside the profile's own linked directory and names the project (where the CLI accepts it),
-# environment and service explicitly, after checking which project that directory is linked to.
+# file describes and nothing else: the one Railway project prove.sh created and recorded (its ID and its
+# runout-proof-* name), and paths under PROOF_ROOT only. Every Railway call runs inside the profile's own
+# link directory, after `railway status --json` there names exactly that project, with the environment
+# and service always explicit and the project too where the CLI accepts it. Every compose action first
+# checks the effective configuration (project name, mounts under the root, networks, loopback-only port).
 # shellcheck disable=SC2034  # variables used by the sourcing scripts
 
 set -euo pipefail
@@ -35,7 +36,8 @@ RAILWAY_DB_SERVICE=Postgres
 RAILWAY_BACKUP_SERVICE=backup
 RAILWAY_LINK_DIR=""
 RAILWAY_DATABASE=runout
-FORBIDDEN_RAILWAY_PROJECT_ID=""
+RAILWAY_PROJECT_NAME=""
+PROOF_ROOT=""
 EXPECT_COMPOSE_PROJECT=runout
 PROFILE_PUBLIC_HOST=unset
 
@@ -57,13 +59,17 @@ proof_mode() { [ "$TARGET_MODE" = proof ]; }
 # A proof profile that could reach production is refused before anything runs.
 if proof_mode; then
   refuse() { echo "REFUSED (proof profile $RUNOUT_TARGET): $*" >&2; exit 2; }
-  for v in RAILWAY_PROJECT_ID RAILWAY_ENVIRONMENT RAILWAY_LINK_DIR FORBIDDEN_RAILWAY_PROJECT_ID; do
+  for v in RAILWAY_PROJECT_ID RAILWAY_PROJECT_NAME RAILWAY_ENVIRONMENT RAILWAY_LINK_DIR PROOF_ROOT; do
     [ -n "${!v}" ] || refuse "$v is empty"
   done
-  [ "$RAILWAY_PROJECT_ID" != "$FORBIDDEN_RAILWAY_PROJECT_ID" ] || refuse "the target is the production Railway project"
-  for d in "$PROD" "$SRC" "$STATE_FILE" "$MIGRATION" "$RAILWAY_LINK_DIR"; do
-    case "$d" in /srv/services/runout | /srv/services/runout/*) refuse "$d is production's" ;; esac
+  [[ "$RAILWAY_PROJECT_NAME" =~ ^runout-proof-[0-9a-z-]+$ ]] || refuse "the Railway project's name is not runout-proof-*"
+  PROOF_ROOT=$(realpath -m "$PROOF_ROOT")
+  [[ "$PROOF_ROOT" =~ ^/srv/services/runout-proof(/|$) ]] || refuse "PROOF_ROOT must be /srv/services/runout-proof or under it"
+  # Every path the scripts write to resolves under the disposable root; staging is never production's.
+  for d in "$PROD" "$SRC" "$STATE_FILE" "$MIGRATION" "$REHEARSAL_RESULT" "$RAILWAY_LINK_DIR" "$REHEARSAL"; do
+    case "$(realpath -m "$d")/" in "$PROOF_ROOT"/*) ;; *) refuse "$d is not under $PROOF_ROOT" ;; esac
   done
+  case "$(realpath -m "$STAGING")/" in /srv/services/runout/*) refuse "STAGING $STAGING is production's" ;; esac
   [ "$PROFILE_PUBLIC_HOST" = "" ] || refuse "PROFILE_PUBLIC_HOST must be empty: proof mode has no public hostname"
   [ "$APP_PORT" != 3000 ] || refuse "APP_PORT 3000 is production's"
   [ "$EXPECT_COMPOSE_PROJECT" != runout ] || refuse "the compose project 'runout' is production's"
@@ -74,15 +80,51 @@ if proof_mode; then
   unset v d
 fi
 
+LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# Compose with a clean environment: only instance.env decides the interpolated values, never a variable
+# exported in the caller's shell.
+compose() {
+  env -i PATH="$PATH" HOME="$HOME" ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} \
+    docker compose "$@"
+}
+# Checks the effective configuration before acting on it (proof/compose_check.py), every time:
+# compose_checked <project> <root> <port or ""> <offline 0|1> <-f/--env-file arguments...> -- <action...>
+compose_checked() {
+  local project=$1 root=$2 port=$3 offline=$4 files=() problems extra=()
+  shift 4
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done
+  shift
+  [ -n "$port" ] && extra+=(--port "$port")
+  [ "$offline" = 1 ] && extra+=(--offline)
+  if ! problems=$(compose "${files[@]}" config --format json 2> /dev/null |
+    python3 "$LIB_DIR/proof/compose_check.py" --project "$project" --root "$root" "${extra[@]}"); then
+    echo "REFUSED: the compose configuration is not the expected disposable one: ${problems:-unreadable}" >&2
+    return 96
+  fi
+  compose "${files[@]}" "$@"
+}
+
 # The instance these scripts act on (production, or the profile's disposable one), with the public
 # tunnel's override once it has been put in place (§2.5); `up` still starts the tunnel only when named.
 rc() {
   local files=(-f "$PROD/compose.yaml")
   [ -f "$PROD/public-tunnel.yml" ] && files+=(-f "$PROD/public-tunnel.yml")
-  docker compose "${files[@]}" --env-file "$PROD/instance.env" "$@"
+  if proof_mode; then
+    compose_checked "$EXPECT_COMPOSE_PROJECT" "$PROOF_ROOT" "$APP_PORT" 0 "${files[@]}" --env-file "$PROD/instance.env" -- "$@"
+  else
+    compose "${files[@]}" --env-file "$PROD/instance.env" "$@"
+  fi
 }
-rcs() { docker compose -f "$STAGING/compose.yaml" --env-file "$STAGING/instance.env" "$@"; }
-rcr() { docker compose -f "$PROD/compose.yaml" --env-file "$REHEARSAL/instance.env" "$@"; }
+# Staging; its configuration is checked too when prove.sh drives it (PROVE_RUN=1).
+rcs() {
+  if [ "${PROVE_RUN:-0}" = 1 ]; then
+    compose_checked runout-staging "$STAGING" 3001 0 -f "$STAGING/compose.yaml" --env-file "$STAGING/instance.env" -- "$@"
+  else
+    compose -f "$STAGING/compose.yaml" --env-file "$STAGING/instance.env" "$@"
+  fi
+}
+rcr() { compose -f "$PROD/compose.yaml" --env-file "$REHEARSAL/instance.env" "$@"; }
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log()  { printf '%s  %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -136,8 +178,8 @@ wait_for() {
 # --- Railway ---
 #
 # Production: `railway` as before, in the directory it is run from (linked to the Runout project).
-# Proof: inside RAILWAY_LINK_DIR only, after `railway status --json` there names RAILWAY_PROJECT_ID (and
-# not the forbidden one), with --environment always and --project where the CLI takes it (ssh, up).
+# Proof: inside RAILWAY_LINK_DIR only, after `railway status --json` there names RAILWAY_PROJECT_ID and
+# RAILWAY_PROJECT_NAME, with --environment always and --project where the CLI takes it (ssh, up).
 RW_ENV_ARGS=()
 RW_PROJECT_ARGS=()
 if proof_mode; then
@@ -147,7 +189,7 @@ fi
 
 # The project ID in `railway status --json` output (the raw project payload; its top-level "id", or a
 # nested "project"."id"). Empty if it can't be read: callers treat that as a refusal.
-json_project_id() {
+json_project_field() {
   python3 -c '
 import json, sys
 try:
@@ -156,17 +198,21 @@ except Exception:
     sys.exit(0)
 if isinstance(v, dict):
     p = v.get("project") if isinstance(v.get("project"), dict) else v
-    print(p.get("id") or "")' 2> /dev/null || true
+    print(p.get(sys.argv[1]) or "")' "$1" 2> /dev/null || true
 }
+json_project_id() { json_project_field id; }
+json_project_name() { json_project_field name; }
 
 RW_LINK_CHECKED=""
 railway_link_ok() {
   [ -n "$RW_LINK_CHECKED" ] && return 0
-  local linked
+  local json linked name
   [ -d "$RAILWAY_LINK_DIR" ] || { echo "REFUSED: $RAILWAY_LINK_DIR does not exist" >&2; return 1; }
-  linked=$(cd "$RAILWAY_LINK_DIR" && railway status --json 2> /dev/null | json_project_id)
-  if [ -z "$linked" ] || [ "$linked" = "$FORBIDDEN_RAILWAY_PROJECT_ID" ] || [ "$linked" != "$RAILWAY_PROJECT_ID" ]; then
-    echo "REFUSED: $RAILWAY_LINK_DIR is linked to ${linked:-an unreadable project}, not the proof project" >&2
+  json=$(cd "$RAILWAY_LINK_DIR" && railway status --json 2> /dev/null)
+  linked=$(json_project_id <<< "$json")
+  name=$(json_project_name <<< "$json")
+  if [ -z "$linked" ] || [ "$linked" != "$RAILWAY_PROJECT_ID" ] || [ "$name" != "$RAILWAY_PROJECT_NAME" ]; then
+    echo "REFUSED: $RAILWAY_LINK_DIR is not linked to the recorded proof project" >&2
     return 1
   fi
   RW_LINK_CHECKED=1

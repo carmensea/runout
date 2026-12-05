@@ -109,7 +109,7 @@ stop_voyager_writers() {
   state_set voyager_LASTFM_HISTORY_STORAGE_ENABLED "$(sed -n 's/^LASTFM_HISTORY_STORAGE_ENABLED=//p' "$PROD/runout.env")"
   sed -i 's/^LASTFM_HISTORY_STORAGE_ENABLED=true/LASTFM_HISTORY_STORAGE_ENABLED=false/' "$PROD/runout.env"
   if [ -f "$PROD/public-tunnel.yml" ]; then
-    docker compose -f "$PROD/compose.yaml" -f "$PROD/public-tunnel.yml" --env-file "$PROD/instance.env" stop tunnel > /dev/null 2>&1 || fail "could not stop the public tunnel"
+    rc stop tunnel > /dev/null 2>&1 || fail "could not stop the public tunnel"
   fi
   rc up -d app || fail "could not restart Voyager's app without its writers"
   wait_for 300 10 "the app" app_up || fail "Voyager's app did not come back"

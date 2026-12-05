@@ -88,7 +88,9 @@ pass "S4 account and Navidrome token (in $STAGING/secrets/navidrome_token, not s
 # S5 (yours) and S6, the test. STAGING_SYNTHETIC=1 (prove.sh, §4b) sends one synthetic scrobble with the
 # staging token instead of waiting for Navidrome; cutover.sh freeze accepts only a real Navidrome play.
 processed_since() { runner "puts ListenSubmission.where(user_id: \"$USER_ID\", state: \"processed\").where(\"received_at > ?\", Time.iso8601(\"$1\")).count"; }
-arrived_since() { [ "$(processed_since "$1")" != "0" ]; }
+# A count read back, as a positive number; an empty or failed query is never "some".
+positive() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
+arrived_since() { positive "$(processed_since "$1")"; }
 S6_SINCE=$(now_utc)
 if [ "${STAGING_SYNTHETIC:-0}" = 1 ]; then
   if [ -z "$(state_get s6)" ]; then
@@ -114,7 +116,7 @@ EOF
 fi
 STATUS=$(runner "puts({ submissions: ListenSubmission.where(user_id: \"$USER_ID\").group(:state).count, plays: Scrobble.where(user_id: \"$USER_ID\", source: \"navidrome\").count, failed: ListenSubmission.where(state: %w[failed rejected]).count, polls: ListeningPoll.count }.to_json)")
 log "  $STATUS"
-[ "$(runner "puts Scrobble.where(user_id: \"$USER_ID\", source: \"navidrome\").count")" != "0" ] || fail "S6 the submission produced no play"
+positive "$(runner "puts Scrobble.where(user_id: \"$USER_ID\", source: \"navidrome\").count")" || fail "S6 the submission produced no play"
 [ "$(runner 'puts ListenSubmission.where(state: %w[failed rejected]).count')" = "0" ] || fail "S6 a submission failed or was rejected"
 [ "$(runner 'puts ListeningPoll.count')" = "0" ] || fail "S6 staging polled Spotify"
 pass "S6 a $(state_get s6) Navidrome scrobble became one play; no failure; Spotify untouched"

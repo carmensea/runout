@@ -10,7 +10,7 @@ class ProofTasksTest < ActiveSupport::TestCase
 
   setup do
     Rails.application.load_tasks if Rake::Task.tasks.none? { |t| t.name == "proof:synthetic_events" }
-    @flags = %i[spotify_ingestion_enabled history_import_enabled].index_with { Rails.configuration.x.public_send(_1) }
+    @flags = %i[spotify_ingestion_enabled history_import_enabled navidrome_ingestion_enabled].index_with { Rails.configuration.x.public_send(_1) }
     @env = ENV.to_h.slice("RUNOUT_PROOF", "APP_ORIGIN", "APP_ORIGINS", "SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "SINCE", "USERS")
     travel_to FREEZE - 1.day
     @users = 2.times.map { |i| history_user("U#{i}").tap { scrobble(_1, at: FREEZE - (2 + i).days, variant: variant(track: "Old #{i}")) } }
@@ -24,6 +24,7 @@ class ProofTasksTest < ActiveSupport::TestCase
     %w[RUNOUT_PROOF APP_ORIGIN APP_ORIGINS SPOTIFY_CLIENT_ID SPOTIFY_CLIENT_SECRET SINCE USERS].each { ENV.delete(_1) }
     ENV.update(@env)
     @flags.each { |key, value| Rails.configuration.x.public_send(:"#{key}=", value) }
+    Runout::ProofNoNetwork.on = false
   end
 
   def run_task(name)
@@ -67,5 +68,39 @@ class ProofTasksTest < ActiveSupport::TestCase
     assert_equal 2, counts["decisions_since"]
     assert_equal [ 0, 0 ], counts.values_at("duplicate_observations", "duplicate_plays")
     refute_match(/#{@users.first.id}/, counts.to_json)
+  end
+
+  test "the tasks that switch storage on close this process's network first" do
+    run_task("proof:synthetic_events")
+    assert_raises(IOError) { Net::HTTP.new("example.invalid").start }
+    assert_raises(IOError) { TCPSocket.new("127.0.0.1", 9) }
+    assert_raises(IOError) { Socket.tcp("127.0.0.1", 9) }
+  end
+
+  test "seeds a synthetic archive only on an empty proof database" do
+    out = capture_io { assert_raises(SystemExit) { Rake::Task["proof:seed_dataset"].tap(&:reenable).invoke } }
+    assert_equal 2, User.count, out.inspect
+    Scrobble.delete_all
+    Identity.delete_all
+    User.delete_all
+
+    seeded = JSON.parse(run_task("proof:seed_dataset").first)
+    assert_equal 3, seeded["users"]
+    # 12 plays per provider per account; each decided review keeps its report as a separate Spotify play.
+    assert_equal({ "lastfm" => 36, "navidrome" => 36, "spotify" => 39 }, seeded["plays"])
+    assert_equal 3, seeded["decisions"]
+    assert_equal 3, ListeningSource.spotify.where(state: "connected", paused_at: nil).count
+    assert(ListeningSource.spotify.all? { _1.credentials["refresh_token"].present? })
+    assert_equal 3, Scrobble.where.not(removed_at: nil).count
+    assert_raises(IOError) { Net::HTTP.new("example.invalid").start }
+  end
+
+  test "effective_config prints booleans only" do
+    ENV["SPOTIFY_CLIENT_ID"] = "id-value"
+    out, = run_task("proof:effective_config")
+    config = JSON.parse(out)
+    assert_equal true, config["credentials_present"]["SPOTIFY_CLIENT_ID"]
+    assert(config["switches"].values.all? { [ true, false ].include?(_1) })
+    refute_match(/id-value/, out)
   end
 end

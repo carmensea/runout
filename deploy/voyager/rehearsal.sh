@@ -59,7 +59,8 @@ rcr config --quiet || fail "compose configuration invalid"
 pass "instance configured: production's keys, every switch off, no Spotify credentials"
 
 rcr up -d db
-wait_for 120 5 "the database" sh -c "docker compose -f $PROD/compose.yaml --env-file $REHEARSAL/instance.env exec -T db pg_isready -U runout -d runout > /dev/null" || fail "the database did not start"
+rcr_db_ready() { rcr exec -T db pg_isready -U runout -d runout > /dev/null 2>&1; }
+wait_for 120 5 "the database" rcr_db_ready || fail "the database did not start"
 [ "$(rcr exec -T db psql -U runout -d runout -X -A -t -c "select count(*) from pg_tables where schemaname = 'public'")" = "0" ] ||
   fail "the rehearsal database isn't empty (an earlier run?)"
 T0=$(date +%s)

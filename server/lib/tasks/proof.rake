@@ -1,7 +1,56 @@
-# The proof run (docs/voyager-migration.md §4b, deploy/voyager/prove.sh): synthetic events on a disposable
-# copy, so the rollback rehearsal has something of every kind to carry, and anonymous counts to compare
-# both sides with. Nothing here calls Spotify, Last.fm or any other service, and nothing prints a name,
-# title, token or user id: users are numbered by creation order (the same on both sides of a restore).
+# The proof run (docs/voyager-migration.md §4b, deploy/voyager/prove.sh): a synthetic archive for the
+# disposable Railway project, synthetic events on the disposable Voyager copy, anonymous counts to compare
+# both sides with, and the effective switches as booleans. Nothing here calls Spotify, Last.fm or any other
+# service: the tasks that switch storage on do it in their own process only, and every HTTP request from
+# that process raises (Runout::ProofNoNetwork). Nothing prints a name, title, token or user id: users are
+# numbered by creation order (the same on both sides of a restore).
+require "net/http"
+require "socket"
+
+module Runout
+  # While `on` is true, this process opens no connection: Net::HTTP (whichever class the constant names when
+  # it is switched on) and TCP sockets themselves raise. Switched on by the proof tasks that turn storage on;
+  # a test can switch it off again.
+  module ProofNoNetwork
+    MESSAGE = "proof task: no network from this process".freeze
+
+    class << self
+      attr_accessor :on
+
+      def activate!
+        Net::HTTP.prepend(HTTP) unless Net::HTTP.ancestors.include?(HTTP)
+        TCPSocket.singleton_class.prepend(Sockets) unless TCPSocket.singleton_class.ancestors.include?(Sockets)
+        Socket.singleton_class.prepend(Sockets) unless Socket.singleton_class.ancestors.include?(Sockets)
+        self.on = true
+      end
+    end
+
+    module HTTP
+      def start(...)
+        raise IOError, MESSAGE if ProofNoNetwork.on
+
+        super
+      end
+
+      def request(...)
+        raise IOError, MESSAGE if ProofNoNetwork.on
+
+        super
+      end
+    end
+
+    module Sockets
+      %i[new open tcp].each do |name|
+        define_method(name) do |*args, **kwargs, &block|
+          raise IOError, MESSAGE if ProofNoNetwork.on && (name != :new || self <= TCPSocket)
+
+          super(*args, **kwargs, &block)
+        end
+      end
+    end
+  end
+end
+
 namespace :proof do
   # Writes only where all three hold: RUNOUT_PROOF=1, every configured origin is under `.invalid` (no
   # browser can reach the instance), and no Spotify client credentials are present (no token can be
@@ -13,7 +62,80 @@ namespace :proof do
     abort "REFUSED: Spotify client credentials are present" if Spotify::Config.client_id || Spotify::Config.client_secret
   end
 
+  # This process only: the storage switches its writes need, with the network closed first.
+  storage_on_offline = lambda do |*switches|
+    Runout::ProofNoNetwork.activate!
+    switches.each { Rails.configuration.x.public_send(:"#{_1}=", "true") }
+  end
+
   users_by_index = -> { User.order(:created_at, :id).to_a }
+
+  event = lambda do |provider:, id:, at:, kind:, track:, stamp:, duration: 200_000|
+    raw = kind == "spotify_played_at" ? at.utc.iso8601(3) : at.to_i.to_s
+    Listening::Event.new(provider: provider, source_event_id: id, reported_at: at, reported_at_raw: raw, timestamp_kind: kind,
+                         duration_ms: provider == "lastfm" ? nil : duration, artist_name: "Proof Artist #{stamp}", track_name: track,
+                         album_name: "Proof LP", provider_track_id: provider == "spotify" ? "proof-#{id}" : nil,
+                         provider_album_id: provider == "spotify" ? "proof" : nil, provider_artist_ids: provider == "spotify" ? [ "proof" ] : [],
+                         isrc: nil, context: nil)
+  end
+
+  desc "Read-only: the effective provider switches and whether provider credentials are present, as booleans only"
+  task effective_config: :environment do
+    on = ->(value) { %w[true 1].include?(value.to_s) }
+    x = Rails.configuration.x
+    switches = %i[spotify_ingestion_enabled listenbrainz_ingestion_enabled history_import_enabled lastfm_sync_enabled lastfm_sync_automatic
+                  metadata_enrichment_enabled lastfm_loved_import_enabled catalogue_decisions_enabled passkeys_enabled navidrome_ingestion_enabled]
+    credentials = %w[SPOTIFY_CLIENT_ID SPOTIFY_CLIENT_SECRET LASTFM_API_KEY LASTFM_SHARED_SECRET LASTFM_ALLOWED_USERNAME
+                     LASTFM_SYNC_ALLOWED_USERNAMES MUSICBRAINZ_CONTACT]
+    puts({ switches: switches.index_with { on.(x.public_send(_1)) },
+           credentials_present: credentials.index_with { ENV[_1].present? } }.to_json)
+  end
+
+  desc "Proof projects only, on an empty database: a synthetic archive of USERS (default 3) accounts with plays from every provider"
+  task seed_dataset: :environment do
+    proof_guard.call
+    abort "REFUSED: this database already holds accounts" if User.exists?
+    count = Integer(ENV.fetch("USERS", "3"))
+    storage_on_offline.call(:spotify_ingestion_enabled, :history_import_enabled, :navidrome_ingestion_enabled)
+    now = Time.current.change(usec: 0)
+    stamp = SecureRandom.hex(4)
+    secret = -> { SecureRandom.hex(24) }
+    count.times do |i|
+      user = User.create!(display_name: "Proof #{stamp} #{i}", reporting_timezone: "UTC")
+      identity = user.identities.create!(provider: Identity::LASTFM, uid: "proof-#{stamp}-#{i}", username: "proof-#{stamp}-#{i}",
+                                         registered_at: now - 5.years, credentials: { "session_key" => secret.() })
+      user.create_lastfm_connection!(identity: identity)
+      spotify = ListeningSource.create!(user: user, provider: "spotify", external_account_id: "proof-#{stamp}-#{i}", display_name: "Proof",
+                                        connected_at: now - 30.days,
+                                        credentials: { "access_token" => secret.(), "refresh_token" => secret.(), "expires_at" => (now + 1.hour).to_i })
+      navidrome, = Navidrome::Token.issue!(user, display_name: "Proof")
+      lastfm = HistoryImport::LastfmEntries.source_for!(user.id)
+      12.times do |n|
+        at = now - (n + 1).days - i.hours
+        Listening::Recorder.new(spotify).record!(event.(provider: "spotify", id: "#{stamp}-s-#{i}-#{n}", at: at, kind: "spotify_played_at",
+                                                        track: "Proof Spotify #{i}-#{n}", stamp: stamp))
+        Listening::Recorder.new(lastfm).record!(event.(provider: "lastfm", id: "#{(at - 3.hours).to_i}:#{stamp}-l-#{i}-#{n}:0", at: at - 3.hours,
+                                                       kind: "lastfm_start", track: "Proof Last.fm #{i}-#{n}", stamp: stamp))
+        Listening::Recorder.new(navidrome).record!(event.(provider: "navidrome", id: "#{(at - 6.hours).to_i}:#{stamp}-n-#{i}-#{n}", at: at - 6.hours,
+                                                          kind: "navidrome_scrobble_time", track: "Proof Navidrome #{i}-#{n}", stamp: stamp))
+      end
+      # Two reports held for a person: one decided (a review decision), one still in the queue.
+      2.times do |n|
+        held_at = now - (2 + n).days - 9.hours
+        held = ListeningStorage.writing_for("spotify") do
+          ListeningObservation.create!(user: user, listening_source: spotify, provider: "spotify", source_event_id: "#{stamp}-held-#{i}-#{n}",
+                                       reported_at: held_at, reported_at_raw: held_at.utc.iso8601(3), timestamp_kind: "spotify_played_at",
+                                       name_variant: NameVariant.for!(artist_name: "Proof Artist #{stamp}", track_name: "Proof Held #{i}-#{n}", album_name: "Proof LP"),
+                                       link_state: "pending_review", match_evidence: { "reason" => "proof" }, received_at: now, last_seen_at: now)
+        end
+        Listening::Review.separate!(held, by: user) if n.zero?
+      end
+      # One removed play.
+      Scrobble.present.where(user: user).order(:played_at).first&.update_columns(removed_at: now - 1.day)
+    end
+    puts({ users: User.count, plays: Scrobble.group(:source).count.sort.to_h, observations: ListeningObservation.count,
+           sources: ListeningSource.group(:provider).count.sort.to_h, identities: Identity.count, decisions: ReviewDecision.count }.to_json)
+  end
 
   desc "Proof instances only: synthetic post-freeze events for the first USERS (default 2) accounts. SINCE=<freeze time> picks the pre-freeze play each removes"
   task synthetic_events: :environment do
@@ -23,27 +145,20 @@ namespace :proof do
     users = users_by_index.call.first(count)
     abort "REFUSED: needs #{count} accounts, found #{users.size}" if users.size < count
 
-    # This process only: the switches its writes need. The running app's switches are unchanged.
-    %i[spotify_ingestion_enabled history_import_enabled].each { Rails.configuration.x.public_send(:"#{_1}=", "true") }
+    storage_on_offline.call(:spotify_ingestion_enabled, :history_import_enabled)
     now = Time.current.change(usec: 0)
     stamp = SecureRandom.hex(4)
     tally = users.each_with_index.map do |user, i|
       spotify = ListeningSource.spotify.where(user: user, state: "connected").order(:id).first ||
                 ListeningSource.create!(user: user, provider: "spotify", external_account_id: "proof-#{stamp}-#{i}", display_name: "Proof",
                                         connected_at: now)
-      ms = ((now - (10 + i).minutes).to_f * 1000).round
-      raw = Time.at(Rational(ms, 1000)).utc.iso8601(3)
+      at = Time.at(Rational(((now - (10 + i).minutes).to_f * 1000).round, 1000)).utc
       play = Listening::Recorder.new(spotify).record!(
-        Listening::Event.new(provider: "spotify", source_event_id: "proof-#{stamp}-#{ms}", reported_at: Time.iso8601(raw), reported_at_raw: raw,
-                             timestamp_kind: "spotify_played_at", duration_ms: 200_000, artist_name: "Proof Artist #{stamp}", track_name: "Proof Spotify #{i}",
-                             album_name: "Proof LP", provider_track_id: "proof-#{stamp}-#{i}", provider_album_id: "proof", provider_artist_ids: [ "proof" ],
-                             isrc: nil, context: nil)
+        event.(provider: "spotify", id: "proof-#{stamp}-#{(at.to_f * 1000).round}", at: at, kind: "spotify_played_at", track: "Proof Spotify #{i}", stamp: stamp)
       ).outcome
       at = now - (20 + i).minutes
       lastfm = Listening::Recorder.new(HistoryImport::LastfmEntries.source_for!(user.id)).record!(
-        Listening::Event.new(provider: "lastfm", source_event_id: "#{at.to_i}:proof-#{stamp}-#{i}:0", reported_at: at, reported_at_raw: at.to_i.to_s,
-                             timestamp_kind: "lastfm_start", duration_ms: nil, artist_name: "Proof Artist #{stamp}", track_name: "Proof Last.fm #{i}",
-                             album_name: "Proof LP", provider_track_id: nil, provider_album_id: nil, provider_artist_ids: [], isrc: nil, context: nil)
+        event.(provider: "lastfm", id: "#{at.to_i}:proof-#{stamp}-#{i}:0", at: at, kind: "lastfm_start", track: "Proof Last.fm #{i}", stamp: stamp)
       ).outcome
       # A report held for a person, then decided by them: a review decision since the freeze.
       held_at = now - (30 + i).minutes
