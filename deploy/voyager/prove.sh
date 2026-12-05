@@ -145,26 +145,54 @@ queue_resumed() {
   [ "$(staging_runner "puts [SolidQueue::Job.where(class_name: 'NavidromeSweepJob').where('created_at > ?', Time.iso8601('$1')).exists?, SolidQueue::Process.where('last_heartbeat_at > ?', 2.minutes.ago).exists?].all?")" = true ]
 }
 
+# Simulates a crash of a service's main process and requires the restart policy to bring the container back
+# (RestartCount up, running again). First SIGKILL to the main process from the host (sudo -n); then, if that
+# isn't possible or didn't restart it, `kill -9 1` inside the container. Neither restarting it is a FAIL.
+# Sets CRASH_HOW, CRASH_FROM, CRASH_TO.
+crash() {
+  local svc=$1 label=$2 cid pid
+  cid=$(container "$svc")
+  [ -n "$cid" ] || fail "b $label: no running container"
+  CRASH_FROM=$(restarts "$cid"); CRASH_HOW=""; CRASH_TO=$CRASH_FROM
+  pid=$(docker inspect -f '{{.State.Pid}}' "$cid" 2> /dev/null)
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && sudo -n kill -9 "$pid" 2> /dev/null; then
+    if wait_for 120 5 "$label's restart" restarted "$cid" "$CRASH_FROM"; then
+      CRASH_HOW="host SIGKILL of its main process"
+    else
+      finding "$label: SIGKILL of its main process from the host did not restart the container"
+    fi
+  else
+    finding "$label: can't SIGKILL its main process from the host (sudo -n unavailable or no PID); trying inside the container"
+  fi
+  if [ -z "$CRASH_HOW" ]; then
+    CRASH_FROM=$(restarts "$cid")
+    docker exec "$cid" kill -9 1 > /dev/null 2>&1
+    if wait_for 120 5 "$label's restart" restarted "$cid" "$CRASH_FROM"; then
+      CRASH_HOW="kill -9 1 inside the container"
+    else
+      fail "b $label: neither a host SIGKILL of its main process nor 'kill -9 1' inside the container restarted it (restart count still $(restarts "$cid"), running: $(docker inspect -f '{{.State.Running}}' "$cid" 2> /dev/null)); the restart policy is unproven"
+    fi
+  fi
+  CRASH_TO=$(restarts "$cid")
+}
+
 phase_b() {
   [ -s "$SMOKE_SEED" ] || fail "b needs phase a's synthetic accounts"
   local cid count n before label t
   local marker
   marker=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["users"][0]["marker"])' "$SMOKE_SEED")
 
-  # The app killed: the restart policy brings it back.
-  cid=$(container app); count=$(restarts "$cid")
-  docker kill "$cid" > /dev/null
-  wait_for 120 5 "the app's restart" restarted "$cid" "$count" || fail "b the app did not restart after docker kill (restart policy)"
+  # The app crashed: the restart policy brings it back. Simulated by killing the container's main process
+  # (docker kill would count as a manual stop, which the restart policy may not undo).
+  crash app "the app"
   wait_for 300 10 "staging's /up" staging_up || fail "b the app did not answer /up after its restart"
-  pass "b docker kill app: restarted by its policy and answers /up"
+  pass "b app crashed ($CRASH_HOW): restarted by its policy (restart count $CRASH_FROM → $CRASH_TO) and answers /up"
 
-  # The database killed: both recover.
-  cid=$(container db); count=$(restarts "$cid")
-  docker kill "$cid" > /dev/null
-  wait_for 120 5 "the database's restart" restarted "$cid" "$count" || fail "b the database did not restart after docker kill"
+  # The database crashed: both recover.
+  crash db "the database"
   wait_for 300 10 "the app to reach the database" db_answers || fail "b the app did not reach the database again"
   staging_up || fail "b /up after the database's restart"
-  pass "b docker kill db: restarted by its policy; the app reconnects"
+  pass "b database crashed ($CRASH_HOW): restarted by its policy (restart count $CRASH_FROM → $CRASH_TO); the app reconnects"
 
   # A scrobble while the source is paused: 503 (retry later), then accepted once on resume.
   before=$(plays_of 0)
