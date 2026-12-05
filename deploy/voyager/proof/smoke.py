@@ -214,7 +214,7 @@ def isolation(seed):
 
 def send(seed, idx, label, timeout):
     u = seed["users"][int(idx)]
-    at = int(time.time()) - 3600 - int(hashlib.sha256(label.encode()).hexdigest()[:4], 16)
+    at = int(os.environ.get("SMOKE_EPOCH") or time.time()) - 3600 - int(hashlib.sha256(label.encode()).hexdigest()[:4], 16)
     code = submit(u, listen(u["marker"] + " Recovery " + label, u["marker"] + " Band", at), timeout=float(timeout))
     print(code if code else "no-answer")
 

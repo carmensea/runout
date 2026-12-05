@@ -73,8 +73,10 @@ SWITCHES_OFF=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED NAVIDROME
 
 # Before any write: the disposable root is a real directory of boss's, mode 0700 (created so if absent).
 # Everything prove.sh and the profile name resolves under it (lib.sh checks the profile's paths).
+migration_paths=()
+if [ "${1:-}" != teardown ]; then migration_paths=("$PMIG"/* "$PMIG"/.[!.]*); fi
 instance_paths "$PROOF" "$STATE" "$RESULTS" "$KEYS_ENV" "$PV/.docker-resources" "$OFF/.docker-resources" "$PROOF"/* "$PROOF"/.[!.]* "$PV"/* "$PV"/.[!.]* "$PV/secrets"/* \
-  "$PMIG"/* "$PMIG"/.[!.]* "$OFF"/* "$OFF/secrets"/* "$PROOF/audit"/* "$PROOF/audit/secrets"/* \
+  "${migration_paths[@]}" "$OFF"/* "$OFF/secrets"/* "$PROOF/audit"/* "$PROOF/audit/secrets"/* \
   "$PMIG" "$PMIG/rehearsal.result" "$PROOF/prove.lock" "$PROOF/teardown.pending" \
   "$PV/.proof-navidrome" "$TARGET.tmp" "$PROOF/project.journal.tmp" || exit 2
 instance_paths "$STAGING" "$STAGING/secrets" "$SMOKE_SEED" "$SMOKE_SEED.tmp" || exit 2
@@ -288,7 +290,7 @@ staging_smoke() {
   SMOKE_PORT=3001 python3 "$HERE/proof/smoke.py" "$action" "$@"
 }
 plays_of() { staging_smoke total "$SMOKE_SEED" "$1"; }
-send_as() { staging_smoke send "$SMOKE_SEED" "$1" "$2" "${3:-20}"; }
+send_as() { SMOKE_EPOCH="${4:-}" staging_smoke send "$SMOKE_SEED" "$1" "$2" "${3:-20}"; }
 staging_container_owned() {
   [[ "$1" =~ ^[0-9a-f]{64}$ ]] &&
     grep -Fxq "$GENERATION container $1" "$STAGING/.docker-resources"
@@ -372,14 +374,23 @@ phase_b() {
   before=$(plays_of 0)
   [[ "$before" =~ ^[0-9]+$ ]] || no b_frozen "can't count the account's plays"
   label=frozen-$RUN_STAMP
+  local epoch submissions
+  epoch=$(date +%s) || no b_frozen "could not fix the scrobble timestamp"
+  submissions="ListenSubmission.where(user: User.find_by!(display_name: '$marker')).where('body LIKE ?', '% Recovery $label%')"
   cid=$(container app)
   rcs pause app > /dev/null || no b_frozen "could not pause the app"
-  n=$(send_as 0 "$label" 5)
+  n=$(send_as 0 "$label" 5 "$epoch")
   rcs unpause app > /dev/null || no b_frozen "could not unpause the app"
   [ "$n" = no-answer ] || no b_frozen "a paused app answered '$n'"
-  [ "$(send_as 0 "$label")" = 200 ] || no b_frozen "the retry after unpausing was not accepted"
+  [ "$(send_as 0 "$label" 20 "$epoch")" = 200 ] || no b_frozen "the retry after unpausing was not accepted"
   wait_for 180 10 "the retried scrobble" plays_are 0 $((before + 1)) || no b_frozen "the retry was not ingested"
-  [ "$(send_as 0 "$label")" = 200 ] && sleep 20
+  n=$(staging_runner "puts $submissions.count")
+  [[ "$n" =~ ^[0-9]+$ ]] || no b_frozen "could not count the stored submissions"
+  [ "$(send_as 0 "$label" 20 "$epoch")" = 200 ] || no b_frozen "the final resend was not accepted"
+  resend_processed() {
+    [ "$(staging_runner "scope = $submissions; puts(scope.count > $n && scope.where.not(state: 'processed').none?)")" = true ]
+  }
+  wait_for 180 10 "the final resend to be processed" resend_processed || no b_frozen "the final resend was not processed"
   plays_are 0 $((before + 1)) || no b_frozen "a resend after recovery made a second play"
   ok b_frozen
 
@@ -1186,7 +1197,7 @@ resources_left() {
   [ -f "$PROOF/project.journal" ] && echo "  Railway project recorded in $PROOF/project.journal"
   [ -d "$PV" ] && echo "  the proof instance $PV (compose project runout-proof)"
   [ -d "$OFF" ] && echo "  the offline instance $OFF with the REAL restored archive (compose project runout-proof-offline)"
-  compgen -G "$PMIG/*" > /dev/null && echo "  files in $PMIG (the REAL dump and its manifest included)"
+  compgen -G "$PMIG/*" > /dev/null && echo "  files in $PMIG (including any owner-supplied backup files)"
   [ -f "$KEYS_ENV" ] && echo "  the proof keys $KEYS_ENV"
   [ -f "$SMOKE_SEED" ] && echo "  the smoke accounts' tokens $SMOKE_SEED"
   [ "${KEEP_STAGING:-0}" = 1 ] || { [ -n "$(rcs ps -q 2> /dev/null)" ] && echo "  staging (running)"; }
@@ -1199,44 +1210,153 @@ proof_delete_project() {
     return
   fi
   project_record && initialize_target || { bad f_project "project journal needs reconciliation"; return 1; }
-  project_absent() {
-    railway_clean list --json | python3 -c '
-import json, sys, uuid
-projects = json.load(sys.stdin)
-assert isinstance(projects, list)
-ids = [str(uuid.UUID(project["id"])) for project in projects]
-sys.exit(sys.argv[1] in ids)' "$id" 2>/dev/null
-  }
   delete_proof_project() {
+    local status
     proof_project_matches || return 1
-    if [ "$(state_get railway_delete_pending)" = "$id" ] && project_absent; then return 0; fi
-    railway_status > /dev/null && state_set railway_delete_pending "$id" || return 1
-    railway_linked delete --project "$id" --yes || project_absent
+    if [ "$(state_get railway_delete_pending)" = "$id" ]; then
+      status=$(railway_linked status --project "$id" --json 2>&1) && return 1
+      status=${status#Error: }
+      status=${status%.}
+      [[ "$status" == "Project $id not found" || "$status" == "Project with ID $id not found" ]]
+      return
+    fi
+    state_set railway_delete_pending "$id" && railway_status > /dev/null &&
+      railway_linked delete --project "$id" --yes
   }
   if in_proof delete_proof_project 2>&1 | logged && [ "${PIPESTATUS[0]}" = 0 ]; then
-    remove_proof_path "$PROOF/project.journal" || return 1
+    remove_proof_path "$PROOF/project.journal" && state_set railway_delete_pending "" || return 1
     ok f_project
   else
-    bad f_project "railway delete failed: check the dashboard for $name"
+    bad f_project "delete $name ($id) in the Railway dashboard, then run prove.sh teardown again"
     return 1
   fi
 }
 
 removed() { local p; for p in "$@"; do [ ! -e "$p" ] && [ ! -L "$p" ] || return 1; done; }
 
+# Older runs journaled the containing directories but not every generated file.
+generated_proof_entry() {
+  local path=$1 kind=$2 relative pg
+  case "$path" in
+    "$PMIG"/*)
+      relative=${path#"$PMIG/"}
+      [ "$kind" = f ] || return 1
+      case "$relative" in
+        target.conf|target.conf.tmp|rehearsal.result|offline.fp|stdin-probe.bin|stdout-probe.bin|final.dump|final-source.fp|final.manifest|\
+        cutover.state|cutover.state.lock|railway.fp|voyager.fp|credentials.json|railway-after.fp|voyager.counts|railway.counts|railway-again.counts) return 0 ;;
+      esac
+      [[ "$relative" =~ ^(rollback-[[:alnum:]]{8}\.ndjson|cutover\.state\.(aborted-|rolled-back-)[0-9]{8}T[0-9]{6}Z|cutover\.state\.tmp\.[[:alnum:]]{8})$ ]]
+      ;;
+    "$PV"/postgres/*|"$OFF"/postgres/*)
+      pg=${path#*/postgres/}
+      case "$kind:$pg" in
+        d:18|d:18/docker) return 0 ;;
+        *:18/docker/*) pg=${pg#18/docker/} ;;
+        *) return 1 ;;
+      esac
+      case "$kind:$pg" in
+        d:base|d:global|d:pg_*)
+          [[ "$pg" =~ ^(base|global|pg_(commit_ts|dynshmem|logical(/(mappings|snapshots))?|multixact(/(members|offsets))?|notify|replslot|serial|snapshots|stat|stat_tmp|subtrans|tblspc|twophase|wal(/(archive_status|summaries))?|xact))$ ]] && return 0 ;;
+        f:PG_VERSION|f:postgresql.conf|f:postgresql.auto.conf|f:pg_hba.conf|f:pg_ident.conf|f:postmaster.opts|f:postmaster.pid|\
+        f:global/pg_control|f:global/pg_filenode.map|f:global/pg_internal.init|f:pg_logical/replorigin_checkpoint|f:pg_stat/pgstat.stat) return 0 ;;
+      esac
+      [[ "$kind:$pg" =~ ^(d:base/[0-9]+|f:base/[0-9]+/(PG_VERSION|pg_filenode\.map|pg_internal\.init)|f:(base/[0-9]+|global)/[0-9]+(_(fsm|vm|init))?(\.[0-9]+)?|f:pg_(xact|subtrans|multixact/(members|offsets))/[0-9A-F]{4,8}|f:pg_wal/([0-9A-F]{24}(\.partial)?|archive_status/[0-9A-F]{24}\.(ready|done)|summaries/[0-9A-F]{40}\.summary))$ ]]
+      ;;
+    "$PV"/*)
+      relative=${path#"$PV/"}
+      [[ "$kind" = f && "$relative" =~ ^(compose\.yaml|archive_fingerprint\.sql|run-backup\.sh|instance\.env|runout\.env|\.docker-resources|\.proof-navidrome|\.runout-restored(\.tmp)?|secrets/(db_password|nav_(token|header)_[01]))$ ]]
+      ;;
+    "$OFF"/*|"$PROOF"/audit/*)
+      relative=${path#"$tree/"}
+      [[ "$kind" = f && "$relative" =~ ^(compose\.yaml|runout\.env|instance\.env|\.docker-resources|secrets/db_password)$ ]]
+      ;;
+    "$PROOF"/src/.git|"$PROOF"/src/.git/*)
+      relative=${path#"$PROOF/src/"}
+      case "$kind:$relative" in
+        d:.git) return 0 ;;
+        d:.git/*)
+          [[ "$relative" =~ ^\.git/(branches|hooks|info|objects(/(info|pack|[0-9a-f]{2}))?|refs(/(heads|remotes(/origin)?|tags))?|logs(/refs(/(heads|remotes(/origin)?))?)?)$ ]] ;;
+        f:.git/*)
+          [[ "$relative" =~ ^\.git/(HEAD|ORIG_HEAD|FETCH_HEAD|config|description|index|packed-refs|info/exclude|logs/HEAD|hooks/(applypatch-msg|commit-msg|fsmonitor-watchman|post-update|pre-applypatch|pre-commit|pre-merge-commit|pre-push|pre-rebase|pre-receive|prepare-commit-msg|push-to-checkout|sendemail-validate|update)\.sample|objects/([0-9a-f]{2}/[0-9a-f]{38}|pack/pack-[0-9a-f]{40}\.(pack|idx|rev)))$ ||
+            "$relative" == .git/refs/remotes/origin/HEAD || "$relative" == .git/logs/refs/remotes/origin/HEAD ||
+            ( -n "$default_branch" && ( "$relative" == ".git/refs/heads/$default_branch" ||
+              "$relative" == ".git/refs/remotes/origin/$default_branch" || "$relative" == ".git/logs/refs/heads/$default_branch" ||
+              "$relative" == ".git/logs/refs/remotes/origin/$default_branch" ) ) ]] ;;
+        *) return 1 ;;
+      esac
+      ;;
+    "$PROOF"/upload/server/REVISION|"$PROOF"/upload/Dockerfile.proof-merge) [ "$kind" = f ] ;;
+    "$PROOF"/src/*|"$PROOF"/upload/*) [ "${release_entries[${path#"$tree/"}]:-}" = "$kind" ] ;;
+    *) return 1 ;;
+  esac
+}
+
 remove_proof_path() {
-  local path=$1
-  removed "$path" && return 0
-  local child children
-  children=$(awk -v generation="$GENERATION" -v prefix="$path/" '
-    $1 == generation && index($4, prefix) == 1 { print $4 }
-  ' "$PROOF/paths.journal" | sort -u) || return 1
-  while IFS= read -r child; do
-    if ! removed "$child"; then proof_path_owned "$child" || return 1; fi
-  done <<< "$children"
-  proof_path_owned "$path" || return 1
-  if [ "${2:-}" = privileged ]; then sudo -n rm -rf -- "$path"
-  else rm -rf -- "$path"; fi && removed "$path"
+  local tree=$1 entry path kind parent deferred default_branch= failed=0
+  local -a command=() inventory=() files=() dirs=()
+  local -A release_entries=() keep_dirs=() journaled=()
+  removed "$tree" && return 0
+  proof_path_owned "$tree" || return 1
+  if [ "${2:-}" = privileged ]; then command=(sudo -n); fi
+  if [ ! -d "$tree" ]; then
+    "${command[@]}" rm -f -- "$tree" && removed "$tree"
+    return
+  fi
+  if [[ "$tree" == "$PROOF/src" || "$tree" == "$PROOF/upload" ]]; then
+    mapfile -d '' -t inventory < <(git -C "$HERE" ls-tree --full-tree -rtz "$SHA" && printf '\0')
+    [ "${#inventory[@]}" -gt 0 ] && [ -z "${inventory[-1]}" ] || return 1
+    unset 'inventory[-1]'
+    for entry in "${inventory[@]}"; do
+      case "$entry" in
+        '040000 '*) release_entries["${entry#*$'\t'}"]=d ;;
+        '100644 '*|'100755 '*) release_entries["${entry#*$'\t'}"]=f ;;
+        '120000 '*) release_entries["${entry#*$'\t'}"]=l ;;
+      esac
+    done
+  fi
+  if [ "$tree" = "$PROOF/src" ] && [ -d "$tree/.git" ] && [ ! -L "$tree/.git" ]; then
+    default_branch=$(git -C "$tree" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null) || default_branch=
+    default_branch=${default_branch#refs/remotes/origin/}
+  fi
+  local journal_generation device inode
+  while read -r journal_generation device inode path; do
+    if [[ "$journal_generation" == "$GENERATION" && "$path" == "$tree/"* ]]; then journaled["$path"]=1; fi
+  done < "$PROOF/paths.journal"
+  mapfile -d '' -t inventory < <("${command[@]}" find "$tree" -xdev -depth -printf '%y %p\0' && printf '\0')
+  [ "${#inventory[@]}" -gt 0 ] && [ -z "${inventory[-1]}" ] || return 1
+  unset 'inventory[-1]'
+  deferred=$(state_get r_deferred)
+  for entry in "${inventory[@]}"; do
+    kind=${entry%% *} path=${entry#* }
+    if [[ "$path" == "$tree" || -n "${journaled[$path]:-}" ]]; then
+      proof_path_owned "$path" || return 1
+    elif ! generated_proof_entry "$path" "$kind"; then
+      log "Keeping entry in $tree: ${path#"$tree/"}"
+      parent=${path%/*}
+      while [[ "$parent" == "$tree" || "$parent" == "$tree/"* ]]; do
+        keep_dirs["$parent"]=1
+        parent=${parent%/*}
+      done
+      if [[ "$tree" != "$PMIG" || "$deferred" != 1 ||
+        ( "$path" != "$PMIG/proof.dump" && "$path" != "$PMIG/proof.manifest" ) || "$kind" != f ]]; then
+        failed=1
+      fi
+      continue
+    fi
+    if [ "$kind" = d ]; then
+      [ -n "${keep_dirs[$path]:-}" ] || dirs+=("$path")
+    else
+      files+=("$path")
+    fi
+  done
+  [[ "$failed" = 0 || "$tree" == "$PMIG" ]] || return 1
+  if [ "${#files[@]}" -gt 0 ]; then
+    printf '%s\0' "${files[@]}" | xargs -0 "${command[@]}" rm -f -- || return 1
+  fi
+  if [ "${#dirs[@]}" -gt 0 ]; then
+    printf '%s\0' "${dirs[@]}" | xargs -0 "${command[@]}" rmdir -- || return 1
+  fi
+  [ "$failed" = 0 ]
 }
 
 remove_proof_instance() {
