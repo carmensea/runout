@@ -91,9 +91,11 @@ processed_since() { runner "puts ListenSubmission.where(user_id: \"$USER_ID\", s
 # A count read back, as a positive number; an empty or failed query is never "some".
 positive() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 arrived_since() { positive "$(processed_since "$1")"; }
+# The newest processed submission since a time: this run's (its id is kept in the state for a resumed run).
+latest_processed_since() { runner "puts ListenSubmission.where(user_id: \"$USER_ID\", state: \"processed\").where(\"received_at > ?\", Time.iso8601(\"$1\")).order(:received_at, :id).last&.id"; }
 S6_SINCE=$(now_utc)
 if [ "${STAGING_SYNTHETIC:-0}" = 1 ]; then
-  if [ -z "$(state_get s6)" ]; then
+  if [ -z "$(state_get s6)" ] || [ -z "$(state_get s6_submission)" ]; then
     HDR=$STAGING/secrets/navidrome_auth_header
     (umask 077 && printf 'Authorization: Token %s\n' "$(cat "$STAGING/secrets/navidrome_token")" > "$HDR")
     BODY=$(printf '{"listen_type":"single","payload":[{"listened_at":%s,"track_metadata":{"artist_name":"Staging Proof","track_name":"Synthetic %s","release_name":"Proof","additional_info":{"submission_client":"Runout proof","duration_ms":200000}}}]}' "$(date +%s)" "$(openssl rand -hex 4)")
@@ -101,9 +103,10 @@ if [ "${STAGING_SYNTHETIC:-0}" = 1 ]; then
     rm -f "$HDR"
     [ "$CODE" = 200 ] || fail "S6 the synthetic scrobble answered $CODE, not 200"
     wait_for 300 10 "the synthetic submission to be processed" arrived_since "$S6_SINCE" || fail "S6 the synthetic scrobble was not processed within 5 minutes"
+    state_set s6_submission "$(latest_processed_since "$S6_SINCE")"
     state_set s6 synthetic
   fi
-elif [ "$(state_get s6)" != navidrome ]; then
+elif [ "$(state_get s6)" != navidrome ] || [ -z "$(state_get s6_submission)" ]; then
   cat << EOF
 
 S5, in Navidrome (§3 S5): ND_LISTENBRAINZ_ENABLED: "true", ND_LISTENBRAINZ_BASEURL: "http://runout-staging:3000/api/listenbrainz/1/",
@@ -112,11 +115,17 @@ S6: play a track past half its length (or 4 minutes), then stop. Waiting up to 3
 EOF
   wait_for 1800 30 "a processed Navidrome submission" arrived_since "$S6_SINCE" ||
     fail "S6 no Navidrome play arrived within 30 minutes (check Navidrome's log for 'Scrobbled')"
+  state_set s6_submission "$(latest_processed_since "$S6_SINCE")"
   state_set s6 navidrome
 fi
 STATUS=$(runner "puts({ submissions: ListenSubmission.where(user_id: \"$USER_ID\").group(:state).count, plays: Scrobble.where(user_id: \"$USER_ID\", source: \"navidrome\").count, failed: ListenSubmission.where(state: %w[failed rejected]).count, polls: ListeningPoll.count }.to_json)")
 log "  $STATUS"
-positive "$(runner "puts Scrobble.where(user_id: \"$USER_ID\", source: \"navidrome\").count")" || fail "S6 the submission produced no play"
+# This run's submission, and a play for each listen in it: its observation (keyed by the listen's second,
+# as Navidrome::Mapping keys it) linked to a play.
+SUB_ID=$(state_get s6_submission)
+[[ "$SUB_ID" =~ ^[1-9][0-9]*$ ]] || fail "S6 this run's submission wasn't recorded"
+positive "$(runner "s = ListenSubmission.find($SUB_ID); ats = Array(JSON.parse(s.body)[\"payload\"]).map { _1[\"listened_at\"] }; obs = ListeningObservation.where(user_id: s.user_id, provider: \"navidrome\").where.not(scrobble_id: nil); puts(ats.any? && ats.all? { |at| obs.where(\"source_event_id LIKE ?\", \"#{at.to_i}:%\").exists? } ? ats.size : 0)")" ||
+  fail "S6 this run's submission produced no play"
 [ "$(runner 'puts ListenSubmission.where(state: %w[failed rejected]).count')" = "0" ] || fail "S6 a submission failed or was rejected"
 [ "$(runner 'puts ListeningPoll.count')" = "0" ] || fail "S6 staging polled Spotify"
 pass "S6 a $(state_get s6) Navidrome scrobble became one play; no failure; Spotify untouched"

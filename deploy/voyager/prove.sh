@@ -63,12 +63,16 @@ SWITCHES_OFF=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED NAVIDROME
   LASTFM_SYNC_ENABLED LASTFM_SYNC_AUTOMATIC METADATA_ENRICHMENT_ENABLED LASTFM_LOVED_IMPORT_ENABLED CATALOGUE_DECISIONS_ENABLED
   RUNOUT_PASSKEYS_ENABLED)
 
-mkdir -p "$PROOF" "$PMIG" && chmod 700 "$PROOF" "$PMIG"
-case "$(realpath "$PROOF")" in /srv/services/runout-proof) ;; *) echo "REFUSED: $PROOF is not /srv/services/runout-proof" >&2; exit 2 ;; esac
+# Before any write: the disposable root is a real directory of boss's, mode 0700 (created so if absent).
+# Everything prove.sh and the profile name resolves under it (lib.sh checks the profile's paths).
+if [ ! -e "$PROOF" ] && [ ! -L "$PROOF" ]; then mkdir -m 700 "$PROOF" || { echo "REFUSED: could not create $PROOF" >&2; exit 2; }; fi
+[ -d "$PROOF" ] && [ ! -L "$PROOF" ] && [ "$(stat -c '%U %a' "$PROOF")" = "$(id -un) 700" ] ||
+  { echo "REFUSED: $PROOF must be a directory (not a link) of $(id -un)'s with mode 700" >&2; exit 2; }
 
-# One proof run at a time.
+# One proof run at a time: the lock is the first write.
 exec 8>> "$PROOF/prove.lock"
 flock -n 8 || { echo "Another prove.sh holds $PROOF/prove.lock." >&2; exit 1; }
+mkdir -p -m 700 "$PMIG"
 
 RUN_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 LOG=$PROOF/prove-$RUN_STAMP.log
@@ -159,14 +163,19 @@ no() { bad "$@"; exit 1; }
 skipped() { record "$1" SKIP; log "SKIPPED  $1: ${MSG[$1]}"; }
 logged() { while IFS= read -r line; do log "  $line"; done; }
 
+checkout_is() {
+  [ "$(git -C "$HERE" rev-parse HEAD 2> /dev/null)" = "$1" ] && [ -z "$(git -C "$HERE" status --porcelain --untracked-files=no 2> /dev/null)" ]
+}
 SHA=$(state_get sha)
 if [ -z "$SHA" ]; then
   SHA=$(git -C "$HERE" rev-parse HEAD 2> /dev/null)
-  [ -z "$(git -C "$HERE" status --porcelain 2> /dev/null)" ] || { log "FAIL  $HERE has local changes: prove.sh proves a pushed commit"; exit 1; }
   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { log "FAIL  can't read the SHA of $HERE"; exit 1; }
+  checkout_is "$SHA" || { log "FAIL  $HERE has local changes: prove.sh proves a pushed commit"; exit 1; }
   : > "$RESULTS"
   state_set sha "$SHA"
 fi
+# A resumed run proves the same commit it started with, or nothing.
+checkout_is "$SHA" || { log "FAIL  $HERE is not a clean checkout of the recorded release $SHA: check it out again, or tear down and start over"; exit 1; }
 log "Proving $SHA (log: $LOG)"
 
 # --- instances ---
@@ -290,6 +299,7 @@ phase_b() {
   ok b_paused
 
   before=$(plays_of 0)
+  [[ "$before" =~ ^[0-9]+$ ]] || no b_dbdown "can't count the account's plays"
   label=dbdown-$RUN_STAMP
   rcs stop db > /dev/null 2>&1 || no b_dbdown "could not stop the database"
   n=$(send_as 0 "$label" 30)
@@ -301,6 +311,7 @@ phase_b() {
   ok b_dbdown
 
   before=$(plays_of 0)
+  [[ "$before" =~ ^[0-9]+$ ]] || no b_frozen "can't count the account's plays"
   label=frozen-$RUN_STAMP
   cid=$(container app)
   docker pause "$cid" > /dev/null || no b_frozen "could not pause the app"
@@ -368,11 +379,23 @@ phase_c() {
   fi
   skipped c_router
 
-  if out=$(docker ps --format '{{.Names}}|{{.Ports}}' 2>&1); then
-    if grep -qE '(0\.0\.0\.0|\[::\]|:::)[0-9]*:?[0-9]+->' <<< "$out"; then
-      bad c_docker_ports "containers publishing beyond loopback: $(grep -E '(0\.0\.0\.0|\[::\]|:::)[0-9]*:?[0-9]+->' <<< "$out" | cut -d'|' -f1 | sort -u | tr '\n' ' ')"; failed=1
-    else
+  # Every running container's structured port bindings: HostIp must be 127.0.0.1 or ::1 (empty means all).
+  local ids exposed
+  if ids=$(docker ps -q 2> /dev/null); then
+    if [ -z "$ids" ]; then
       ok c_docker_ports
+    elif exposed=$(xargs docker inspect <<< "$ids" 2> /dev/null | python3 -c '
+import json, sys
+bad = []
+for c in json.load(sys.stdin):
+    for port, bindings in ((c.get("NetworkSettings") or {}).get("Ports") or {}).items():
+        for b in bindings or []:
+            if b.get("HostIp") not in ("127.0.0.1", "::1"):
+                bad.append(c.get("Name", "?").lstrip("/") + " " + port)
+print(" ".join(sorted(set(bad))))'); then
+      if [ -z "$exposed" ]; then ok c_docker_ports; else bad c_docker_ports "published beyond loopback: $exposed"; failed=1; fi
+    else
+      bad c_docker_ports "docker inspect could not be read"; failed=1
     fi
   else
     bad c_docker_ports "docker ps failed"; failed=1
@@ -431,13 +454,24 @@ phase_c() {
 }
 
 # ============ r. the owner's real backup, offline ============
+# The two images phase r uses, present before it starts and pinned by ID: phase r never pulls or builds.
+pin_images() {
+  local id
+  docker image inspect "runout:$SHA" > /dev/null 2>&1 || { log "FAIL  images: runout:$SHA is missing (phase a builds it)"; return 1; }
+  docker image inspect postgres:18 > /dev/null 2>&1 || docker pull -q postgres:18 > /dev/null || { log "FAIL  images: could not pull postgres:18"; return 1; }
+  id=$(docker image inspect -f '{{.Id}}' "runout:$SHA") && [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] && state_set img_app "$id" || return 1
+  id=$(docker image inspect -f '{{.Id}}' postgres:18) && [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] && state_set img_db "$id" || return 1
+}
+
 offline_compose() {
   cat > "$OFF/compose.yaml" << EOF
 # prove.sh's offline instance (docs/voyager-migration.md §4b): the owner's real backup, with no route out.
+# Images pinned by ID, never pulled; one internal network; nothing published.
 name: runout-proof-offline
 services:
   db:
-    image: postgres:18
+    image: $(state_get img_db)
+    pull_policy: never
     restart: "no"
     environment:
       POSTGRES_USER: runout
@@ -453,7 +487,8 @@ services:
       interval: 5s
       retries: 30
   app:
-    image: runout:$SHA
+    image: $(state_get img_app)
+    pull_policy: never
     restart: "no"
     env_file: [ $OFF/runout.env ]
     depends_on:
@@ -469,32 +504,75 @@ networks:
 EOF
 }
 
-# Both must fail: a raw address (no DNS needed) and Spotify's API by name.
+# Every route out must fail from the app's own container: a raw IPv4 address and an arbitrary public host
+# (no DNS needed), IPv6, Spotify's API by name and its DNS lookup alone, the Docker host's default bridge,
+# and this network's own gateway on the host (GW). A refused connection means the host answered: reachable.
 EGRESS_PROBE='require "socket"
-def reach(host)
-  Socket.tcp(host, 443, connect_timeout: 5).close
-  "open"
+def tcp(host, port = 443)
+  Socket.tcp(host, port, connect_timeout: 5).close
+  "reachable"
+rescue Errno::ECONNREFUSED, Errno::ECONNRESET
+  "reachable"
 rescue StandardError
   "blocked"
 end
-puts [reach("1.1.1.1"), reach("api.spotify.com")].join(" ")'
+def dns(name)
+  Addrinfo.getaddrinfo(name, 443, nil, :STREAM)
+  "reachable"
+rescue StandardError
+  "blocked"
+end
+def host(ip) = (ip.to_s.empty? ? "blocked" : (%w[22 80 443].map { tcp(ip, _1.to_i) }.include?("reachable") ? "reachable" : "blocked"))
+r = { "ipv4" => tcp("1.1.1.1"), "public" => tcp("9.9.9.9"), "ipv6" => tcp("2606:4700:4700::1111"), "dns" => dns("api.spotify.com"),
+      "spotify" => tcp("api.spotify.com"), "docker0" => host("172.17.0.1"), "gateway" => host(ENV["GW"]) }
+puts r.map { |k, v| "#{k}=#{v}" }.join(" ")'
+EGRESS_EXPECTED="ipv4=blocked public=blocked ipv6=blocked dns=blocked spotify=blocked docker0=blocked gateway=blocked"
 
 offline_runner() { pc exec -T app bin/rails runner "$1" 2> /dev/null | sed '/^\s*$/d' | tail -n 1; }
 offline_up() { pc exec -T app ruby -rnet/http -e 'exit Net::HTTP.get_response(URI("http://127.0.0.1:3000/up")).is_a?(Net::HTTPSuccess)' > /dev/null 2>&1; }
 offline_db_ready() { pc exec -T db pg_isready -U runout -d runout > /dev/null 2>&1; }
+offline_psql() { pc exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -A -t -q "$@"; }
+offline_gateway() { docker network inspect runout-proof-offline_offline -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2> /dev/null; }
+# Containers (or volumes) still carrying a compose project's label.
+project_containers() { docker ps -aq --filter "label=com.docker.compose.project=$1" 2> /dev/null; }
+project_volumes() { docker volume ls -q --filter "label=com.docker.compose.project=$1" 2> /dev/null; }
+
+# On every exit from phase r, PASS or FAIL: production's keys out of the env file, the containers and
+# network removed, and checked gone. The restored database files stay (bind mount) until the teardown.
+offline_cleanup() {
+  local status=$? k
+  for k in "${KEYS[@]}"; do sed -i "/^$k=/d" "$OFF/runout.env" 2> /dev/null; done
+  [ -f "$OFF/compose.yaml" ] && pc down -v --remove-orphans > /dev/null 2>&1
+  if [ -n "$(project_containers runout-proof-offline)" ] || grep -qE "^($(IFS='|'; echo "${KEYS[*]}"))=" "$OFF/runout.env" 2> /dev/null; then
+    log "FAIL  r the offline instance's containers or keys could not be removed: docker ps -a --filter label=com.docker.compose.project=runout-proof-offline"
+    status=1
+  fi
+  exit "$status"
+}
+
+# Production's four keys: a regular file of boss's, mode 0600, each key exactly once with a value.
+check_keys_file() {
+  local k
+  [ -f "$KEYS_FILE" ] && [ ! -L "$KEYS_FILE" ] && [ "$(stat -c '%U %a' "$KEYS_FILE")" = "$(id -un) 600" ] ||
+    no r_config "$KEYS_FILE must be a regular file (not a link), $(id -un)'s, mode 600 (§2.3)"
+  for k in "${KEYS[@]}"; do
+    [ "$(grep -c "^$k=" "$KEYS_FILE")" = 1 ] && grep -q "^$k=." "$KEYS_FILE" || no r_config "$KEYS_FILE must hold $k exactly once, with a value"
+  done
+}
 
 phase_r() {
-  local dump=$PMIG/proof.dump manifest=$PMIG/proof.manifest v tables rows pw out
+  local dump=$PMIG/proof.dump manifest=$PMIG/proof.manifest v tables rows pw out gw
   # The input comes only from under the disposable root (fetch-backup.sh proof writes it there).
   for f in "$dump" "$manifest"; do
-    [ -f "$f" ] && [ ! -L "$f" ] || no r_dump "$f missing (or a link): run fetch-backup.sh proof on your machine first (§4b)"
+    [ -f "$f" ] || no r_dump "$f missing: run fetch-backup.sh proof on your machine first (§4b)"
     case "$(realpath "$f")" in "$PROOF"/*) ;; *) no r_dump "$f resolves outside $PROOF" ;; esac
   done
   [ "$(sha256sum "$dump" | cut -d' ' -f1)" = "$(sed -n 's/^dump_sha256=//p' "$manifest")" ] || no r_dump "the dump's SHA-256 doesn't match its manifest"
   ok r_dump "$(stat -c %s "$dump")"
-  docker image inspect "runout:$SHA" > /dev/null 2>&1 || no r_compose "the image runout:$SHA is missing (phase a builds it)"
+  [ -n "$(state_get img_app)" ] && [ -n "$(state_get img_db)" ] || no r_compose "the images were not pinned before phase r"
+  check_keys_file
 
-  mkdir -p "$OFF/secrets" "$OFF/postgres" && chmod 700 "$OFF" "$OFF/secrets"
+  mkdir -p -m 700 "$OFF" "$OFF/secrets" "$OFF/postgres"
   [ -s "$OFF/secrets/db_password" ] || openssl rand -hex 32 | tr -d '\n' > "$OFF/secrets/db_password"
   pw=$(cat "$OFF/secrets/db_password")
   # Without keys until egress is proven blocked.
@@ -504,28 +582,28 @@ phase_r() {
   unset pw
   chmod 600 "$OFF/runout.env" "$OFF/secrets/db_password"
   offline_compose
+  trap offline_cleanup EXIT
   pc config --quiet || no r_compose "the offline configuration was refused (line above)"
   ok r_compose
 
   pc up -d db > /dev/null 2>&1 || no r_egress "the offline database did not start"
   wait_for 120 5 "the offline database" offline_db_ready || no r_egress "the offline database did not become ready"
-  out=$(pc run --rm --no-deps -T --entrypoint ruby app -e "$EGRESS_PROBE" 2> /dev/null | tail -n 1)
-  [ "$out" = "blocked blocked" ] || { pc down > /dev/null 2>&1; no r_egress "egress is not blocked (${out:-no answer}): stopped before anything boots with real data"; }
+  gw=$(offline_gateway)
+  out=$(pc run --rm --no-deps -T -e "GW=$gw" --entrypoint ruby app -e "$EGRESS_PROBE" 2> /dev/null | tail -n 1)
+  [ "$out" = "$EGRESS_EXPECTED" ] || no r_egress "egress is not blocked (${out:-no answer}): stopped before the keys are written or anything boots with real data"
   ok r_egress
 
-  # Production's four keys, by name only, from the boss-only file of §2.3; never shown.
-  [ -f "$KEYS_FILE" ] && [ "$(stat -c '%U %a' "$KEYS_FILE")" = "$(id -un) 600" ] || no r_config "$KEYS_FILE must exist, $(id -un)'s, mode 600 (§2.3)"
-  [ "$(grep -cE "^($(IFS='|'; echo "${KEYS[*]}"))=." "$KEYS_FILE")" = 4 ] || no r_config "$KEYS_FILE doesn't hold the four keys"
-  grep -q '^SECRET_KEY_BASE=' "$OFF/runout.env" || grep -E "^($(IFS='|'; echo "${KEYS[*]}"))=." "$KEYS_FILE" >> "$OFF/runout.env"
+  # Production's four keys, by name only, into the instance's 0600 env file; never shown, removed on exit.
+  grep -E "^($(IFS='|'; echo "${KEYS[*]}"))=." "$KEYS_FILE" >> "$OFF/runout.env" || no r_config "could not copy the keys"
 
   if [ -z "$(state_get r_restored)" ]; then
-    [ "$(pc exec -T db psql -U runout -d runout -X -A -t -c "select count(*) from pg_tables where schemaname = 'public'" 2> /dev/null)" = 0 ] ||
+    [ "$(offline_psql -c "select count(*) from pg_tables where schemaname = 'public'" 2> /dev/null)" = 0 ] ||
       no r_restore "the offline database isn't empty and isn't recorded as restored: tear down and run again"
     pc exec -T db pg_restore -U runout -d runout --no-owner --no-privileges --exit-on-error < "$dump" > /dev/null 2>&1
     v=$?
     [ "$v" = 0 ] || no r_restore "pg_restore exited $v"
   fi
-  pc exec -T db psql -U runout -d runout -X -A -t -q < "$HERE/archive_fingerprint.sql" > "$PMIG/offline.fp" 2> /dev/null || no r_restore "the fingerprint failed"
+  offline_psql < "$HERE/archive_fingerprint.sql" > "$PMIG/offline.fp" 2> /dev/null || no r_restore "the fingerprint failed"
   tables=$(grep -c '^rows ' "$PMIG/offline.fp")
   rows=$(awk -F'|' '/^rows /{s+=$2} END{print s+0}' "$PMIG/offline.fp")
   [ "$tables" = "$(sed -n 's/^tables=//p' "$manifest")" ] && [ "$rows" = "$(sed -n 's/^rows=//p' "$manifest")" ] ||
@@ -543,12 +621,18 @@ phase_r() {
   pc up -d app > /dev/null 2>&1 || no r_app "the offline app did not start"
   wait_for 300 10 "the offline app" offline_up || no r_app "the offline app did not answer /up"
   migrations_all_up pc exec -T app bin/rails db:migrate:status || no r_app "a migration is down, or the status is unreadable"
+  [ "$(offline_psql -c "select count(*) from pg_database where datname = 'runout_queue'" 2> /dev/null)" = 1 ] || no r_app "the queue database runout_queue doesn't exist"
+  # The running app's own container, once more.
+  out=$(pc exec -T -e "GW=$gw" app ruby -e "$EGRESS_PROBE" 2> /dev/null | tail -n 1)
+  [ "$out" = "$EGRESS_EXPECTED" ] || no r_egress "egress from the running app is not blocked (${out:-no answer})"
   ok r_app
 
-  out=$(pc exec -T app bin/rails deploy:verify_credentials 2> /dev/null | grep '^{' | tail -n 1)
+  out=$(pc exec -T app bin/rails deploy:verify_credentials 2> /dev/null)
+  v=$?
+  [ "$v" = 0 ] || no r_credentials "deploy:verify_credentials exited $v: not every credential decrypts with production's keys"
   v=$(python3 -c '
 import json, sys
-c = json.loads(sys.argv[1])
+c = json.loads([l for l in sys.argv[1].splitlines() if l.startswith("{")][-1])
 i, s = c["identities"], c["listening_sources"]
 print(i["stored"], i["decrypted"], s["stored"], s["decrypted"], i["failed"] + s["failed"])' "$out" 2> /dev/null)
   read -r -a v <<< "$v"
@@ -558,9 +642,9 @@ print(i["stored"], i["decrypted"], s["stored"], s["decrypted"], i["failed"] + s[
 
   out=$(offline_runner 'n = ListeningSource.spotify.where(state: "connected", paused_at: nil).group(:user_id).count; puts [n.size, n.values.sum].join(" ")')
   [[ "$out" =~ ^[0-9]+\ [0-9]+$ ]] || no r_sources "could not count active Spotify sources per account"
-  ok r_sources ${out}
+  # shellcheck disable=SC2086  # two numbers
+  ok r_sources $out
 
-  pc stop > /dev/null 2>&1 || no r_app "could not stop the offline instance"
   printf '%s\n' result=PASS "proof run: the owner's backup restored offline and checked" > "$PMIG/rehearsal.result"
 }
 
@@ -608,14 +692,14 @@ phase_d_project() {
     [ -z "$linked" ] || no d_project "a Railway link already covers $link: refusing to create the project there"
     out=$(cd "$link" && railway init --name "$name" ${RAILWAY_WORKSPACE:+--workspace "$RAILWAY_WORKSPACE"} --json 2>&1)
     v=$?
-    [ "$v" = 0 ] || { log "  $(tail -n 3 <<< "$out" | tr '\n' ' ')"; no d_project "railway init exited $v"; }
+    [ "$v" = 0 ] || { log "  $(tail -n 3 <<< "$out" | tr '\n' ' ')"; log "CLEAN UP BY HAND: if a Railway project named $name exists, delete it in the dashboard"; no d_project "railway init exited $v"; }
     # init's JSON ("id", or "project"."id"); else the project URL it prints (…/project/<uuid>).
     id=$(json_project_id <<< "$out")
     [ -n "$id" ] || id=$(grep -oE 'project/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<< "$out" | head -n 1 | cut -d/ -f2)
-    [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || no d_project "no project ID in railway init's output: nothing else was done; delete $name in the dashboard"
+    [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { log "CLEAN UP BY HAND: delete the Railway project named $name in the dashboard (nothing else was done)"; no d_project "no project ID in railway init's output"; }
     out=$(cd "$link" && railway status --json 2> /dev/null)
     [ "$(json_project_id <<< "$out")" = "$id" ] && [ "$(json_project_name <<< "$out")" = "$name" ] ||
-      no d_project "the new directory isn't linked to the project init created: nothing else was done; delete $name in the dashboard"
+      { log "CLEAN UP BY HAND: delete the Railway project named $name in the dashboard (nothing else was done)"; no d_project "the new directory isn't linked to the project init created"; }
     state_set proof_project "$id"
     state_set proof_project_name "$name"
     state_set proof_link "$link"
@@ -626,7 +710,7 @@ phase_d_project() {
 
 # Steps on Railway, run with the profile loaded.
 proof_railway_setup() {
-  local v out major remote local_sha probe=$PMIG/stdin-probe.bin
+  local v out major remote local_sha probe=$PMIG/stdin-probe.bin probe_failed=0
   if [ -z "$(state_get done_railway_services)" ]; then
     rw add --database postgres 2>&1 | logged
     [ "${PIPESTATUS[0]}" = 0 ] || no d_pg "railway add --database postgres failed"
@@ -638,10 +722,10 @@ proof_railway_setup() {
   wait_for 900 20 "the proof project's Postgres" pg_ready || no d_pg "Postgres did not answer within 15 minutes (railway ssh)"
 
   out=$(rw_ssh "$RAILWAY_DB_SERVICE" echo 'x  y' 2> /dev/null | tr -d '\r' | tail -n 1)
-  case "$out" in "x  y") ok d_cli_args 1 ;; "x y") ok d_cli_args 2 ;; *) bad d_cli_args "unexpected output" 0 ;; esac
+  case "$out" in "x  y") ok d_cli_args 1 ;; "x y") ok d_cli_args 2 ;; *) bad d_cli_args "unexpected output" 0; probe_failed=1 ;; esac
   rw_ssh "$RAILWAY_DB_SERVICE" false > /dev/null 2>&1; v=$?
   rw_ssh "$RAILWAY_DB_SERVICE" true > /dev/null 2>&1
-  if [ $? = 0 ] && [ "$v" != 0 ]; then ok d_cli_exit "$v"; else bad d_cli_exit "not propagated: scripts check outputs, not only exit codes" "$v"; fi
+  if [ $? = 0 ] && [ "$v" != 0 ]; then ok d_cli_exit "$v"; else bad d_cli_exit "not propagated" "$v"; probe_failed=1; fi
   [ -s "$probe" ] || openssl rand -out "$probe" $((4 * 1024 * 1024)) || no d_cli_stdin "could not write a probe file"
   local_sha=$(sha256sum < "$probe" | cut -d' ' -f1)
   remote=$(rw_ssh "$RAILWAY_DB_SERVICE" sha256sum < "$probe" 2> /dev/null | tr -d '\r' | tail -n 1 | cut -d' ' -f1)
@@ -655,10 +739,14 @@ proof_railway_setup() {
   major=$(rw_ssh "$RAILWAY_DB_SERVICE" postgres --version 2> /dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n 1 | cut -d. -f1)
   [ "${major:-0}" -ge 18 ] || no d_pg "PostgreSQL ${major:-unknown}: set the Postgres service's image to PostgreSQL 18 in the dashboard and run prove.sh again" "${major:-0}"
   ok d_pg "$major"
-  if [ "$(echo "select count(*) from pg_database where datname = '$RAILWAY_DATABASE'" | rw_ssh "$RAILWAY_DB_SERVICE" psql -X -A -t -d postgres 2> /dev/null | tr -d '\r' | tail -n 1)" = 0 ]; then
+  if [ "$(echo "select count(*) from pg_database where datname = '$RAILWAY_DATABASE'" | rw_ssh "$RAILWAY_DB_SERVICE" psql -v ON_ERROR_STOP=1 -X -A -t -d postgres 2> /dev/null | tr -d '\r' | tail -n 1)" = 0 ]; then
     printf 'create database %s;\ncreate database runout_queue;\n' "$RAILWAY_DATABASE" | rw_ssh "$RAILWAY_DB_SERVICE" psql -X -q -v ON_ERROR_STOP=1 -d postgres > /dev/null 2>&1 ||
       no d_pg "could not create the proof databases"
   fi
+  [ "$(echo "select count(*) from pg_database where datname in ('$RAILWAY_DATABASE', 'runout_queue')" | rw_ssh "$RAILWAY_DB_SERVICE" psql -v ON_ERROR_STOP=1 -X -A -t -d postgres 2> /dev/null | tr -d '\r' | tail -n 1)" = 2 ] ||
+    no d_pg "the databases $RAILWAY_DATABASE and runout_queue don't both exist"
+  # A CLI probe that failed fails the phase (after the others ran, so the report shows each).
+  [ "$probe_failed" = 0 ] || exit 1
 }
 
 # Fresh keys for the proof (never production's), set from a 0600 file through --stdin, read back unseen.
@@ -791,6 +879,7 @@ phase_d() {
   in_proof proof_final_dump || exit 1
   RUNOUT_TARGET=$TARGET "$HERE/cutover.sh" finish 2>&1 | logged
   [ "${PIPESTATUS[0]}" = 0 ] || no d_finish "lines above"
+  [ "$(in_proof db_value "select count(*) from pg_database where datname = 'runout_queue'" 2> /dev/null)" = 1 ] || no d_finish "the proof instance's queue database runout_queue doesn't exist"
   ok d_finish
   skipped d_skip_c7; skipped d_skip_c8; skipped d_skip_c9; skipped d_skip_p
 }
@@ -896,7 +985,8 @@ proof_delete_project() {
   name=$(state_get proof_project_name)
   [ -n "$id" ] || return 0
   [[ "$name" =~ ^runout-proof-[0-9]+$ ]] || { bad f_project "the recorded name isn't runout-proof-*: delete it in the dashboard"; return 1; }
-  json=$(cd "$(state_get proof_link)" && railway status --json 2> /dev/null)
+  json=$(cd "$(state_get proof_link)" && railway status --json 2> /dev/null) ||
+    { bad f_project "railway status failed in the link directory: delete $name in the dashboard"; return 1; }
   [ "$(json_project_id <<< "$json")" = "$id" ] && [ "$(json_project_name <<< "$json")" = "$name" ] ||
     { bad f_project "the link no longer names the recorded project: delete $name in the dashboard"; return 1; }
   if (cd "$(state_get proof_link)" && railway delete --project "$id" --yes) 2>&1 | logged && [ "${PIPESTATUS[0]}" = 0 ]; then
@@ -922,11 +1012,22 @@ teardown() {
     return 3
   fi
   proof_delete_project || okall=1
-  # The instances: their compose configuration checked first (down -v included), then their database files.
-  if [ -f "$PV/compose.yaml" ] && [ -f "$TARGET" ]; then in_proof rc down -v > /dev/null 2>&1 || okall=1; fi
-  if [ -f "$OFF/compose.yaml" ]; then pc down -v > /dev/null 2>&1 || okall=1; fi
-  for f in "$PV" "$OFF"; do [ -d "$f" ] && sudo -n rm -rf -- "$f"; done
-  if removed "$PV" "$OFF"; then ok f_instances; else bad f_instances "could not remove $PV or $OFF"; okall=1; fi
+  # The instances: their compose configuration checked first (down -v included). An instance whose `down`
+  # failed keeps its directory and configuration, so the teardown can simply be run again.
+  local down_pv=0 down_off=0 left
+  if [ -f "$PV/compose.yaml" ] && [ -f "$TARGET" ]; then in_proof rc down -v --remove-orphans > /dev/null 2>&1 || down_pv=1; fi
+  if [ -f "$OFF/compose.yaml" ]; then pc down -v --remove-orphans > /dev/null 2>&1 || down_off=1; fi
+  [ -n "$(project_containers runout-proof)$(project_volumes runout-proof)" ] && down_pv=1
+  [ -n "$(project_containers runout-proof-offline)$(project_volumes runout-proof-offline)" ] && down_off=1
+  [ "$down_pv" = 0 ] && [ -d "$PV" ] && sudo -n rm -rf -- "$PV"
+  [ "$down_off" = 0 ] && [ -d "$OFF" ] && sudo -n rm -rf -- "$OFF"
+  left=$(project_containers runout-proof; project_containers runout-proof-offline; project_volumes runout-proof; project_volumes runout-proof-offline)
+  if [ "$down_pv$down_off" = 00 ] && [ -z "$left" ] && removed "$PV" "$OFF"; then
+    ok f_instances
+  else
+    bad f_instances "containers, volumes or directories remain (docker ps -a / docker volume ls --filter label=com.docker.compose.project=runout-proof[-offline]); run '$0 teardown' again"
+    okall=1
+  fi
   rm -rf -- "$PMIG" "$KEYS_ENV" "$SMOKE_SEED" "$PROOF/src" "$PROOF/audit" "$PROOF/cutover.state" "$PROOF/cutover.state.lock"
   if removed "$PMIG" "$KEYS_ENV" "$SMOKE_SEED"; then ok f_files; else bad f_files "some files remain"; okall=1; fi
   # The project's link directory and profile go only once the project is gone (they are how it is found).
@@ -946,7 +1047,7 @@ teardown() {
 
 # ============ g. report ============
 report() {
-  local file tmp me
+  local file tmp me pipe
   me=$(id -un)
   if [ -e "$REPORT_DIR" ] || [ -L "$REPORT_DIR" ]; then
     [ ! -L "$REPORT_DIR" ] && [ -d "$REPORT_DIR" ] && [ "$(stat -c '%U %a' "$REPORT_DIR")" = "$me 755" ] ||
@@ -958,6 +1059,8 @@ report() {
   tmp=$(umask 022 && mktemp "$REPORT_DIR/.report-XXXXXX") || { log "FAIL  could not create a file in $REPORT_DIR"; return 1; }
   local version
   version=$(railway --version 2> /dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+  # The release reported is the one recorded, and the checkout still is it.
+  [ "$(state_get sha)" = "$SHA" ] && checkout_is "$SHA" || { rm -f "$tmp"; log "FAIL  the checkout is no longer the recorded release: no report written"; return 1; }
   {
     echo "Runout proof run (docs/voyager-migration.md §4b)"
     echo "Release: $SHA"
@@ -974,14 +1077,18 @@ report() {
         [[ "$nums" =~ ^[0-9?,]*$ ]] || nums=""
         printf '%-18s %-5s %s%s\n' "$id" "$status" "${MSG[$id]}" "${nums:+ [$nums]}"
       done
+    pipe=("${PIPESTATUS[@]}")
+    [ "${pipe[0]}" = 0 ] && [ "${pipe[1]}" = 0 ]
   } > "$tmp"
+  local rendered=$?
+  [ "$rendered" = 0 ] && [ -s "$tmp" ] || { rm -f "$tmp"; log "FAIL  the report could not be rendered: no report written"; return 1; }
   chmod 644 "$tmp" && mv -f "$tmp" "$file" || { rm -f "$tmp"; log "FAIL  could not write $file"; return 1; }
   log "Report: $file"
 }
 
 # ============ main ============
 case "${1:-}" in
-  teardown) sudo -v || exit 1; teardown; v=$?; report; exit "$v" ;;
+  teardown) sudo -v || exit 1; teardown; v=$?; report || v=1; exit "$v" ;;
   report) report; exit $? ;;
   "") ;;
   *) sed -n '2,10p' "$0" >&2; exit 2 ;;
@@ -997,6 +1104,7 @@ trap 'kill "$KEEPALIVE" 2> /dev/null' EXIT
 phase a phase_a
 phase b phase_b
 phase c phase_c
+pin_images || OVERALL=1
 phase r phase_r
 phase d phase_d
 phase e phase_e

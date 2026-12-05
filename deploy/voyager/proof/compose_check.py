@@ -4,14 +4,17 @@
 Reads `docker compose ... config --format json` on stdin. Prints nothing on success; prints one line per problem
 and exits 1 otherwise. Never prints environment values.
 
-  compose_check.py --project NAME --root DIR [--port N] [--offline]
+  compose_check.py --project NAME --root DIR [--port N] [--networks a,b,c] [--offline]
   compose_check.py --audit       (any instance, production's included: only that nothing publishes beyond 127.0.0.1)
 
---project  the compose project name it must have
---root     every bind mount and secret file must resolve (realpath) under this directory
---port     the one host port it may publish, on 127.0.0.1 only (never 3000)
---offline  no published port at all, and every network internal (no egress)
-Without --offline, the networks allowed are db (internal), runout-net (external) and egress.
+--project   the compose project name it must have
+--root      every bind mount, secret, config and env_file must resolve (realpath) under this directory
+--port      the one host port it may publish, on 127.0.0.1 only (never 3000)
+--networks  the networks it may declare (default db,runout-net,egress); db must be internal
+--offline   exactly one network, internal; nothing published; every image used as present (pull_policy never,
+            no build)
+Always refused: network_mode, host pid/ipc, privileged, named volumes with a non-default driver or driver
+options, and external volumes.
 """
 import argparse
 import json
@@ -19,7 +22,7 @@ import os
 import sys
 
 PRODUCTION_PORT = "3000"
-ALLOWED_NETWORKS = {"db", "runout-net", "egress"}
+DEFAULT_NETWORKS = "db,runout-net,egress"
 
 
 def under(path, root):
@@ -31,34 +34,74 @@ def audit(config):
     problems = []
     for name, service in (config.get("services") or {}).items():
         for published in service.get("ports") or []:
-            if published.get("host_ip") != "127.0.0.1":
-                problems.append("service " + name + " publishes port " + str(published.get("published", "")) + " beyond 127.0.0.1")
+            if published.get("host_ip") not in ("127.0.0.1", "::1"):
+                problems.append("service " + name + " publishes port " + str(published.get("published", "")) + " beyond loopback")
     return problems
 
 
-def check(config, project, root, port, offline):
+def env_files(service):
+    value = service.get("env_file")
+    if value is None:
+        return []
+    if isinstance(value, (str, dict)):
+        value = [value]
+    paths = []
+    for entry in value:
+        paths.append(entry.get("path", "") if isinstance(entry, dict) else entry)
+    return paths
+
+
+def check(config, project, root, port, allowed_networks, offline):
     problems = []
     if config.get("name") != project:
         problems.append("project name is " + repr(config.get("name")) + ", expected " + repr(project))
 
     networks = config.get("networks") or {}
-    for key, net in networks.items():
-        net = net or {}
-        if offline:
-            if not net.get("internal"):
+    if offline:
+        if len(networks) != 1:
+            problems.append("an offline instance has exactly one network, found " + str(len(networks)))
+        for key, net in networks.items():
+            if not (net or {}).get("internal"):
                 problems.append("network " + key + " is not internal (offline instances have no egress)")
-        else:
-            if key not in ALLOWED_NETWORKS:
+    else:
+        for key, net in networks.items():
+            if key not in allowed_networks:
                 problems.append("unexpected network " + key)
-            if key == "db" and not net.get("internal"):
+            if key == "db" and not (net or {}).get("internal"):
                 problems.append("network db is not internal")
 
-    for name, secret in (config.get("secrets") or {}).items():
-        source = (secret or {}).get("file")
-        if source and not under(source, root):
-            problems.append("secret " + name + " is outside " + root)
+    for key, volume in (config.get("volumes") or {}).items():
+        volume = volume or {}
+        if volume.get("external"):
+            problems.append("volume " + key + " is external")
+        if volume.get("driver") not in (None, "local") or volume.get("driver_opts"):
+            problems.append("volume " + key + " has a driver or driver options")
+
+    for kind in ("secrets", "configs"):
+        for name, item in (config.get(kind) or {}).items():
+            item = item or {}
+            if item.get("external"):
+                problems.append(kind[:-1] + " " + name + " is external")
+            source = item.get("file")
+            if source and not under(source, root):
+                problems.append(kind[:-1] + " " + name + " is outside " + root)
 
     for name, service in (config.get("services") or {}).items():
+        if "network_mode" in service:
+            problems.append("service " + name + " sets network_mode")
+        for key in ("pid", "ipc"):
+            if service.get(key) == "host":
+                problems.append("service " + name + " shares the host's " + key)
+        if service.get("privileged"):
+            problems.append("service " + name + " is privileged")
+        if offline:
+            if service.get("pull_policy") != "never":
+                problems.append("service " + name + " may pull its image (pull_policy must be never)")
+            if service.get("build"):
+                problems.append("service " + name + " builds an image")
+        for path in env_files(service):
+            if not under(path, root):
+                problems.append("service " + name + " reads an env_file outside " + root)
         for volume in service.get("volumes") or []:
             if volume.get("type") == "bind" and not under(volume.get("source", ""), root):
                 problems.append("service " + name + " mounts something outside " + root)
@@ -73,8 +116,7 @@ def check(config, project, root, port, offline):
                 problems.append("service " + name + " publishes production's port 3000")
             elif port is not None and host_port != str(port):
                 problems.append("service " + name + " publishes port " + host_port + ", expected " + str(port))
-        service_networks = service.get("networks") or {}
-        for key in service_networks:
+        for key in service.get("networks") or {}:
             if key not in networks:
                 problems.append("service " + name + " joins an undeclared network " + key)
     return problems
@@ -86,6 +128,7 @@ def main():
     parser.add_argument("--project")
     parser.add_argument("--root")
     parser.add_argument("--port")
+    parser.add_argument("--networks", default=DEFAULT_NETWORKS)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
     try:
@@ -99,7 +142,8 @@ def main():
         print("--project and --root are required")
         return 2
     else:
-        problems = check(config, args.project, os.path.realpath(args.root), args.port, args.offline)
+        allowed = set(n for n in args.networks.split(",") if n)
+        problems = check(config, args.project, os.path.realpath(args.root), args.port, allowed, args.offline)
     for problem in problems:
         print(problem)
     return 1 if problems else 0

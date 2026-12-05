@@ -340,7 +340,7 @@ c5() {
   local rows manifest_rows
   railway_psql < "$PROD/archive_fingerprint.sql" > "$MIGRATION/railway.fp" 2> /dev/null ||
     fail "C5 could not read Railway's fingerprint"
-  rc exec -T db psql -U runout -d runout -X -A -t -q < "$PROD/archive_fingerprint.sql" > "$MIGRATION/voyager.fp" ||
+  rc exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -A -t -q < "$PROD/archive_fingerprint.sql" > "$MIGRATION/voyager.fp" ||
     fail "C5 could not read Voyager's fingerprint"
   [ -s "$MIGRATION/railway.fp" ] || fail "C5 Railway's fingerprint is empty"
   if ! cmp -s "$MIGRATION/railway.fp" "$MIGRATION/voyager.fp"; then
@@ -469,7 +469,7 @@ setup_backup() {
     # The password reaches psql on stdin (\set), never on a command line that `ps` would show.
     { printf '\\set pw %s\n' "$(cat "$PROD/secrets/backup_db_password")"
       echo "CREATE ROLE runout_backup LOGIN PASSWORD :'pw' IN ROLE pg_read_all_data;"
-    } | rc exec -T db psql -U runout -d runout -X -q -v ON_ERROR_STOP=1 > /dev/null || fail "C9 could not create the backup role"
+    } | rc exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -q -v ON_ERROR_STOP=1 > /dev/null || fail "C9 could not create the backup role"
   fi
   rw_vars_json "$RAILWAY_BACKUP_SERVICE" | python3 -c '
 import json, sys

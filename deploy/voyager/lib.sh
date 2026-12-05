@@ -83,11 +83,8 @@ fi
 LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Compose with a clean environment: only instance.env decides the interpolated values, never a variable
-# exported in the caller's shell.
-compose() {
-  env -i PATH="$PATH" HOME="$HOME" ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} \
-    docker compose "$@"
-}
+# exported in the caller's shell, and always the local Docker daemon (no DOCKER_HOST or DOCKER_CONFIG).
+compose() { env -i PATH="$PATH" HOME="$HOME" docker compose "$@"; }
 # Checks the effective configuration before acting on it (proof/compose_check.py), every time:
 # compose_checked <project> <root> <port or ""> <offline 0|1> <-f/--env-file arguments...> -- <action...>
 compose_checked() {
@@ -203,19 +200,18 @@ if isinstance(v, dict):
 json_project_id() { json_project_field id; }
 json_project_name() { json_project_field name; }
 
-RW_LINK_CHECKED=""
+# Checked before every link-scoped command, never cached; `railway status` itself must succeed.
 railway_link_ok() {
-  [ -n "$RW_LINK_CHECKED" ] && return 0
   local json linked name
   [ -d "$RAILWAY_LINK_DIR" ] || { echo "REFUSED: $RAILWAY_LINK_DIR does not exist" >&2; return 1; }
-  json=$(cd "$RAILWAY_LINK_DIR" && railway status --json 2> /dev/null)
+  json=$(cd "$RAILWAY_LINK_DIR" && railway status --json 2> /dev/null) ||
+    { echo "REFUSED: railway status failed in $RAILWAY_LINK_DIR" >&2; return 1; }
   linked=$(json_project_id <<< "$json")
   name=$(json_project_name <<< "$json")
   if [ -z "$linked" ] || [ "$linked" != "$RAILWAY_PROJECT_ID" ] || [ "$name" != "$RAILWAY_PROJECT_NAME" ]; then
     echo "REFUSED: $RAILWAY_LINK_DIR is not linked to the recorded proof project" >&2
     return 1
   fi
-  RW_LINK_CHECKED=1
 }
 
 rw() {

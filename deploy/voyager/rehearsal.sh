@@ -61,14 +61,14 @@ pass "instance configured: production's keys, every switch off, no Spotify crede
 rcr up -d db
 rcr_db_ready() { rcr exec -T db pg_isready -U runout -d runout > /dev/null 2>&1; }
 wait_for 120 5 "the database" rcr_db_ready || fail "the database did not start"
-[ "$(rcr exec -T db psql -U runout -d runout -X -A -t -c "select count(*) from pg_tables where schemaname = 'public'")" = "0" ] ||
+[ "$(rcr exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -A -t -c "select count(*) from pg_tables where schemaname = 'public'")" = "0" ] ||
   fail "the rehearsal database isn't empty (an earlier run?)"
 T0=$(date +%s)
 rcr exec -T db pg_restore -U runout -d runout --no-owner --no-privileges --exit-on-error < "$MIGRATION/rehearsal.dump" > /dev/null 2>&1 || fail "pg_restore failed"
 T1=$(date +%s)
 pass "restored in $((T1 - T0)) s"
 
-rcr exec -T db psql -U runout -d runout -X -A -t -q < "$PROD/archive_fingerprint.sql" > "$MIGRATION/rehearsal.fp" || fail "fingerprint failed"
+rcr exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -A -t -q < "$PROD/archive_fingerprint.sql" > "$MIGRATION/rehearsal.fp" || fail "fingerprint failed"
 ROWS=$(awk -F'|' '/^rows /{s+=$2} END{print s}' "$MIGRATION/rehearsal.fp")
 [ "$ROWS" = "$(sed -n 's/^rows=//p' "$MIGRATION/rehearsal.manifest")" ] || fail "$ROWS rows restored, the manifest says otherwise"
 rcr exec -T db pg_amcheck -U runout -d runout --heapallindexed > /dev/null 2>&1 || fail "pg_amcheck found a problem"
