@@ -163,8 +163,19 @@ source (`consecutive_failures`, `last_error`) and in `/api/listening-sources` un
   retried. A play Navidrome drops before sending can't be recovered from Runout's side.
 - **Ambiguous play time.** Timing differs per player (§1.3). Plays keep the reported time and do not
   pretend to know the start.
-- **The players' rules decide what counts as a play.** Navidrome's threshold is half the track or 4
-  minutes. Skips below it are never sent. Navidrome reports no listened duration.
+- **The playback client's threshold decides what counts as a play; Runout can't enforce 50%.** Runout
+  receives only the track's length, never the time listened, so it accepts every scrobble it is sent.
+  What reaches it depends on the client:
+  - Navidrome's web player (OpenSubsonic `reportPlayback`) scrobbles once the playhead reaches
+    min(50% of the track, 240 s). Tracks over 8 minutes therefore count before half, and seeking past
+    half counts even if little was heard.
+  - A Subsonic client's `scrobble` with `submission=true` is forwarded as it comes: Navidrome applies no
+    threshold of its own there, so each client's setting decides.
+  - **Owner policy:** set clients to 50% where it is configurable (Feishin: percentage mode, 50;
+    Supersonic: `ThresholdPercent=50`, `ThresholdTimeSeconds=-1`; Symfonium: its minimum play
+    percentage, 50) and accept the 4-minute cap elsewhere (the web player, Amperfy, DSub).
+  - There is no review queue or guard for closely spaced repeats (owner decision); the read-only query
+    in §1.8 finds candidates.
 - **Retries are counted.** A reprocessed submission adds to `times_seen` on observations it already
   recorded.
 - **Two plays in one second collapse.** The same track with the same names in the same second is one

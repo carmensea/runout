@@ -67,4 +67,8 @@ Rails.application.configure do
   # Navidrome reaches over the private network under an internal name (docs/navidrome-plan.md §1.6).
   config.hosts = Runout::Origins.hosts
   config.host_authorization = { exclude: ->(request) { Runout::Origins.host_check_exempt?(request) } }
+
+  # The ListenBrainz-compatible API answers only under internal names, never under a browser origin
+  # such as the public domain (ListenbrainzApiController#refuse_browser_hosts).
+  config.x.listenbrainz_api_internal_only = true
 end

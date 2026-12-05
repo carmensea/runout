@@ -13,7 +13,14 @@
 # CSRF check applies, as no browser is involved. While NAVIDROME_INGESTION_ENABLED is off both
 # answer 503 and store nothing: Navidrome keeps its scrobbles and retries, so a deployment that
 # forgot the switch loses no play (a 404 would make Navidrome drop them).
+#
+# Internal only where configured (production: config.x.listenbrainz_api_internal_only). Navidrome
+# reaches Runout over the private network under an internal name, never under a browser origin, so a
+# request under one of the APP_ORIGIN/APP_ORIGINS hosts, the public domain included, answers 404
+# before the token is even read (docs/voyager-migration.md §2.5). The public tunnel blocks the path as
+# well; this is the second line.
 class ListenbrainzApiController < ActionController::API
+  before_action :refuse_browser_hosts
   before_action :require_enabled
   before_action { response.headers["Cache-Control"] = "no-store" }
 
@@ -50,6 +57,13 @@ class ListenbrainzApiController < ActionController::API
   end
 
   private
+
+  def refuse_browser_hosts
+    return unless Rails.configuration.x.listenbrainz_api_internal_only == true
+    return unless Runout::Origins.hosts.include?(request.host)
+
+    error(404, "Not found.")
+  end
 
   def require_enabled
     error(503, "Runout is not accepting listens right now; try again later.") unless ListeningStorage.enabled?("navidrome")

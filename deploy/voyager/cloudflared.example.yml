@@ -1,0 +1,25 @@
+# DISABLED EXAMPLE: the Cloudflare Tunnel's ingress rules for step P (docs/voyager-migration.md §2.5).
+# Copied by the owner to /srv/services/runout/cloudflared.yml only with that approval.
+#
+# A locally managed tunnel: the rules live in this file, reviewed in the repository, not in Cloudflare's
+# dashboard. Rules are matched top to bottom.
+tunnel: CHANGE_ME_tunnel_uuid
+credentials-file: /etc/cloudflared/credentials.json
+no-autoupdate: true
+
+ingress:
+  # Navidrome's ListenBrainz-compatible API is internal (runout-net). Never public, whatever the token.
+  # (The app also answers 404 to it under any browser origin's host: ListenbrainzApiController.)
+  - hostname: runout.idlewinny.com
+    path: ^/api/listenbrainz(/|$)
+    service: http_status:404
+  # Runout, and only Runout. The Host header stays runout.idlewinny.com, which the app's host
+  # authorization accepts (APP_ORIGIN).
+  - hostname: runout.idlewinny.com
+    service: http://runout-public:3000
+    originRequest:
+      # Plain HTTP inside the tunnel's network; Cloudflare terminates TLS. The app runs with assume_ssl
+      # and force_ssl, so cookies stay Secure (__Host-) and HSTS is sent.
+      connectTimeout: 10s
+  # Required last rule. Not a service: any other hostname that reaches this tunnel gets 404.
+  - service: http_status:404

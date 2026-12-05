@@ -32,6 +32,15 @@ select 'webauthn_credentials', user_id, count(*) from webauthn_credentials group
 select 'sources', id, user_id, provider, state, paused_at is not null, credentials is not null, high_water_at, plays_added
   from listening_sources order by id;
 
+-- Per user, so every account's archive is compared on its own, not only in the totals above.
+select 'user_plays', user_id, source, count(*), min(played_at), max(played_at), count(removed_at) from scrobbles group by 1, 2, 3 order by 2, 3;
+select 'user_observations', user_id, provider, link_state, count(*), max(received_at) from listening_observations group by 1, 2, 3, 4 order by 2, 3, 4;
+select 'user_polls', user_id, count(*), max(started_at) from listening_polls group by 1, 2 order by 2;
+select 'user_gaps', user_id, count(*), max(gap_to) from listening_gaps group by 1, 2 order by 2;
+select 'user_loved', user_id, count(*), max(loved_at) from loved_tracks group by 1, 2 order by 2;
+select 'user_memories', user_id, count(*) from memories group by 1, 2 order by 2;
+select 'user_sessions', user_id, count(*) from sessions group by 1, 2 order by 2;
+
 -- What the person wrote or decided.
 select 'loved_tracks', count(*), md5(string_agg(id || '|' || name_variant_id || '|' || loved_at || '|' || coalesce(unloved_at::text, ''), ',' order by id)) from loved_tracks;
 select 'memories', count(*), md5(string_agg(id || '|' || track_id || '|' || md5(body), ',' order by id)) from memories;

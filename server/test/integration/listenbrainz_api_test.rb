@@ -210,4 +210,22 @@ class ListenbrainzApiTest < ActionDispatch::IntegrationTest
     refute_includes log.string, "Secretive Artist"
     refute_includes log.string, @token
   end
+
+  test "where internal only, a browser origin's host gets 404 before the token is read; an internal name still works" do
+    previous = Rails.configuration.x.listenbrainz_api_internal_only
+    Rails.configuration.x.listenbrainz_api_internal_only = true
+    host! URI(Rails.configuration.x.app_origin).host
+    validate
+    assert_response :not_found
+    assert_equal 404, json["code"]
+    submit("{}")
+    assert_response :not_found
+
+    host! "runout"
+    validate
+    assert_response :ok
+    assert json["valid"]
+  ensure
+    Rails.configuration.x.listenbrainz_api_internal_only = previous
+  end
 end

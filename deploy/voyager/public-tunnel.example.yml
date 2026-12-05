@@ -1,0 +1,43 @@
+# DISABLED EXAMPLE. Not used by anything until the owner approves step P of Gate A
+# (docs/voyager-migration.md §2.5) and copies it to /srv/services/runout/public-tunnel.yml.
+#
+# A Compose override that serves exactly one thing publicly, https://runout.idlewinny.com, through a
+# Cloudflare Tunnel: an outbound-only connection from this container to Cloudflare. Voyager opens no
+# port. The tunnel container sits on its own network with the Runout app and nothing else: it can't
+# reach the database, Navidrome, Docker, SSH or any other service on Voyager.
+#
+#   docker compose -f compose.yaml -f public-tunnel.yml --env-file instance.env up -d app tunnel
+#
+# Needs, in /srv/services/runout (boss, 0600):
+#   cloudflared.yml          from cloudflared.example.yml: the ingress rules (one hostname, the
+#                            ListenBrainz API blocked, everything else 404)
+#   secrets/cloudflared.json the tunnel's credentials file (`cloudflared tunnel create runout` on the
+#                            owner's machine); never committed, never printed
+services:
+  app:
+    networks:
+      public:
+        # The only name the tunnel uses for the app.
+        aliases: [ runout-public ]
+
+  tunnel:
+    # Pin a reviewed release; update deliberately, like the app's image.
+    image: cloudflare/cloudflared:CHANGE_ME_pinned_version
+    profiles: [ public ]
+    restart: unless-stopped
+    command: [ "tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run" ]
+    read_only: true
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
+    user: "65532:65532"
+    volumes:
+      - ${RUNOUT_DIR:?}/cloudflared.yml:/etc/cloudflared/config.yml:ro
+      - ${RUNOUT_DIR:?}/secrets/cloudflared.json:/etc/cloudflared/credentials.json:ro
+    # Its own network only: the app (as runout-public) and the internet (to reach Cloudflare). Not `db`,
+    # not `runout-net` (Navidrome), not the host network. No published port; its metrics stay inside.
+    networks: [ public ]
+    depends_on: [ app ]
+
+networks:
+  # A plain bridge: outbound internet for the tunnel, the app reachable by alias. Nothing published.
+  public: {}
