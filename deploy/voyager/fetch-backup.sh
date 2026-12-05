@@ -69,7 +69,7 @@ fi
 DEST=/srv/services/runout/migration
 if [ "$MODE" = proof ]; then
   DEST=/srv/services/runout-proof/migration
-  ssh "$VOYAGER" "umask 077 && mkdir -p $DEST && chmod 700 /srv/services/runout-proof $DEST" || stop "could not create $DEST on Voyager"
+  ssh "$VOYAGER" "test -d $DEST && test -f /srv/services/runout-proof/prove.state" || stop "run prove.sh init on Voyager before copying the proof backup"
 fi
 scp -q "$WORK/bk/manifest.txt" "$VOYAGER:$DEST/$MODE.manifest" || stop "copy failed"
 scp -q "$WORK/db.dump" "$VOYAGER:$DEST/$MODE.dump" || stop "copy failed"

@@ -13,15 +13,40 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 # shellcheck source=/dev/null
 . "$PROD/cutover.conf"
+[ "$REHEARSAL" = /srv/services/runout-rehearsal ] || fail "unexpected rehearsal root"
 : "${SHA:?set SHA in $PROD/cutover.conf}"
 RESULT=$MIGRATION/rehearsal.result
 instance_paths "$MIGRATION" "$RESULT" "$MIGRATION"/{rehearsal.dump,rehearsal.manifest,rehearsal.fp} || exit 2
 
+rehearsal_env_pinned() {
+  local_path "$REHEARSAL" "$REHEARSAL/instance.env" &&
+    [ "$(sed -n 's/^RUNOUT_PROJECT=//p' "$REHEARSAL/instance.env")" = runout-rehearsal ] &&
+    [ "$(sed -n 's/^RUNOUT_DIR=//p' "$REHEARSAL/instance.env")" = "$REHEARSAL" ]
+}
+
+rehearsal_db_id() {
+  rcr exec -T db psql -U runout -d runout -X -A -t -v ON_ERROR_STOP=1 -c 'select system_identifier::text from pg_control_system()'
+}
+
+rehearsal_db_owned() {
+  local cid pin running recorded_cid
+  cid=$(rcr ps -a -q --no-trunc db) || return 1
+  [ -n "$cid" ] || return 0
+  db_container_mount "$cid" runout-rehearsal "$REHEARSAL" &&
+    local_path "$REHEARSAL" "$REHEARSAL/.db-identity" || return 1
+  read -r pin recorded_cid < "$REHEARSAL/.db-identity" || return 1
+  [[ "$pin" =~ ^[0-9]+$ && "$cid" = "$recorded_cid" ]] || return 1
+  running=$(local_docker inspect --format '{{.State.Running}}' "$cid") || return 1
+  [ "$running" = false ] || [ "$(rehearsal_db_id)" = "$pin" ]
+}
+
 if [ "${1:-}" = cleanup ]; then
   instance_paths "$REHEARSAL" "$REHEARSAL/instance.env" || fail "unsafe rehearsal paths"
   if [ -d "$REHEARSAL" ]; then
+    rehearsal_env_pinned && rehearsal_db_owned || fail "rehearsal project, path or database identity is unverified"
     rcr down > /dev/null 2>&1 || fail "could not stop the rehearsal containers"
   fi
+  local_path "$REHEARSAL" "$REHEARSAL" || fail "unsafe rehearsal cleanup path"
   sudo rm -rf -- "$REHEARSAL" && [ ! -e "$REHEARSAL" ] || fail "could not remove the rehearsal directory"
   rm -f "$MIGRATION"/rehearsal.dump "$MIGRATION"/rehearsal.manifest "$MIGRATION"/rehearsal.fp
   for f in rehearsal.dump rehearsal.manifest rehearsal.fp; do
@@ -54,7 +79,14 @@ pass "dump present and matching its manifest"
 # The instance: production's keys, a new database password, every switch off, never a spotify.env.
 instance_paths "$REHEARSAL" "$REHEARSAL"/{postgres,secrets,runout.env,spotify.env,instance.env} \
   "$REHEARSAL/secrets/db_password" || fail "unsafe rehearsal paths"
+if [ -e "$REHEARSAL/instance.env" ]; then
+  rehearsal_env_pinned && rehearsal_db_owned || fail "rehearsal project, path or database identity is unverified"
+fi
+local_path "$REHEARSAL" "$REHEARSAL/.db-identity" && local_path "$REHEARSAL" "$REHEARSAL/compose.yaml" ||
+  fail "unsafe rehearsal identity or Compose path"
 mkdir -p "$REHEARSAL/secrets"
+local_path "$PROD" "$PROD/compose.yaml" || fail "unsafe Compose source"
+cp "$PROD/compose.yaml" "$REHEARSAL/compose.yaml"
 chmod 700 "$REHEARSAL" "$REHEARSAL/secrets"
 [ ! -e "$REHEARSAL/spotify.env" ] || fail "$REHEARSAL/spotify.env must never exist"
 printf '%s\n' RUNOUT_PROJECT=runout-rehearsal "RUNOUT_DIR=$REHEARSAL" "RUNOUT_TAG=$SHA" RUNOUT_PORT=3002 RUNOUT_ALIAS=runout-rehearsal > "$REHEARSAL/instance.env"
@@ -78,6 +110,15 @@ pass "instance configured: production's keys, every switch off, no Spotify crede
 rcr up -d db
 rcr_db_ready() { rcr exec -T db pg_isready -U runout -d runout > /dev/null 2>&1; }
 wait_for 120 5 "the database" rcr_db_ready || fail "the database did not start"
+CID=$(rcr ps -q --no-trunc db)
+db_container_mount "$CID" runout-rehearsal "$REHEARSAL" || fail "unexpected rehearsal database mount"
+DB_ID=$(rehearsal_db_id)
+[[ "$DB_ID" =~ ^[0-9]+$ ]] || fail "could not identify the rehearsal database"
+if [ -e "$REHEARSAL/.db-identity" ]; then
+  rehearsal_db_owned || fail "rehearsal database identity changed"
+else
+  (set -o noclobber; printf '%s %s\n' "$DB_ID" "$CID" > "$REHEARSAL/.db-identity")
+fi
 [ "$(rcr exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -A -t -c "select count(*) from pg_tables where schemaname = 'public'")" = "0" ] ||
   fail "the rehearsal database isn't empty (an earlier run?)"
 T0=$(date +%s)
@@ -92,7 +133,7 @@ rcr exec -T db pg_amcheck -U runout -d runout --heapallindexed > /dev/null 2>&1 
 pass "$ROWS rows as in the manifest; $(grep -c '^users|' "$MIGRATION/rehearsal.fp") users; per-user plays: $(grep -c '^user_plays|' "$MIGRATION/rehearsal.fp") lines; amcheck clean"
 
 rcr up -d app
-wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3002/up || fail "the app did not answer /up within 5 minutes"
+wait_for 300 10 "the app" curl -q --noproxy '*' -fsS -o /dev/null http://127.0.0.1:3002/up || fail "the app did not answer /up within 5 minutes"
 T2=$(date +%s)
 pass "app up $((T2 - T1)) s after the restore"
 migrations_all_up rcr exec -T app bin/rails db:migrate:status || fail "migration status unreadable, or a migration is still down"

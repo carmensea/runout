@@ -4,7 +4,8 @@
 # production cutover. Run by boss on Voyager, from a clone of the branch under test (the SHA it proves is that
 # clone's HEAD):
 #
-#   prove.sh              every phase, resumable (passed phases are skipped); asks for sudo once at the start,
+#   prove.sh init         create the journaled workspace before copying a backup
+#   prove.sh [--saas]     every phase, resumable (passed phases are skipped); asks for sudo once at the start,
 #                         and once before the teardown
 #   prove.sh teardown     the teardown alone (asks first)
 #   prove.sh report       writes the report again from the recorded results
@@ -27,11 +28,11 @@
 # phase r, by name, never shown); switch traffic; call Spotify, Last.fm or ListenBrainz; give any disposable
 # environment a provider credential or switch.
 #
-# Needs: the owner's latest backup copied here first, on the owner's own machine:
+# For phase r, run prove.sh init before copying the owner's latest backup from the owner's own machine:
 #   deploy/voyager/fetch-backup.sh proof --repo … --key … --voyager boss@<voyager>
 # Optional environment: PROOF_KEYS_FILE (default /srv/services/runout/runout.env, §2.3), RAILWAY_WORKSPACE (for
 # `railway init`), PROVE_DEFER_R=1 (run every phase but r, recorded as deferred: the proof stays INCOMPLETE, exit 4,
-# until a later run without it, after fetch-backup.sh proof), KEEP_STAGING=1 (teardown leaves staging running for Navidrome), PROVE_SAAS=1, SAAS_HOST, SAAS_TARGET,
+# until a later run without it, after fetch-backup.sh proof), KEEP_STAGING=1 (teardown leaves staging running for Navidrome), SAAS_HOST, SAAS_TARGET,
 # SAAS_FALLBACK (saas-check.sh resolve, once the custom hostname is Active and a tunnel answers),
 # CLOUDFLARED_IMAGE (offline ingress tests; default cloudflare/cloudflared:latest).
 set -uo pipefail
@@ -42,6 +43,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 set +e
 umask 077
+SAAS_MODE=0
+if [ "${1:-}" = --saas ]; then SAAS_MODE=1; shift; fi
+unset PROVE_SAAS
+case "${1:-}" in ""|init|report|teardown) [ "$#" -le 1 ] || exit 2 ;; *) exit 2 ;; esac
 saas_host=${SAAS_HOST:-} saas_target=${SAAS_TARGET:-} saas_fallback=${SAAS_FALLBACK:-}
 unset SAAS_HOST SAAS_TARGET SAAS_FALLBACK
 export -n saas_host saas_target saas_fallback
@@ -49,10 +54,10 @@ export -n saas_host saas_target saas_fallback
 PROOF=/srv/services/runout-proof
 PV=$PROOF/voyager
 OFF=$PROOF/offline
-TARGET=$PROOF/target.conf
 STATE=$PROOF/prove.state
 RESULTS=$PROOF/results.tsv
 PMIG=$PROOF/migration
+TARGET=$PMIG/target.conf
 KEYS_ENV=$PROOF/keys.env
 PORT_PROOF=3003
 REPORT_DIR=/tmp/runout-proof
@@ -70,7 +75,7 @@ SWITCHES_OFF=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED NAVIDROME
 # Everything prove.sh and the profile name resolves under it (lib.sh checks the profile's paths).
 instance_paths "$PROOF" "$STATE" "$RESULTS" "$KEYS_ENV" "$PV/.docker-resources" "$OFF/.docker-resources" "$PROOF"/* "$PROOF"/.[!.]* "$PV"/* "$PV"/.[!.]* "$PV/secrets"/* \
   "$PMIG"/* "$PMIG"/.[!.]* "$OFF"/* "$OFF/secrets"/* "$PROOF/audit"/* "$PROOF/audit/secrets"/* \
-  "$PMIG" "$PMIG/rehearsal.result" "$PROOF/prove.lock" "$PROOF/teardown.pending" "$PROOF/src/server/REVISION" \
+  "$PMIG" "$PMIG/rehearsal.result" "$PROOF/prove.lock" "$PROOF/teardown.pending" \
   "$PV/.proof-navidrome" "$TARGET.tmp" "$PROOF/project.journal.tmp" || exit 2
 instance_paths "$STAGING" "$STAGING/secrets" "$SMOKE_SEED" "$SMOKE_SEED.tmp" || exit 2
 if [ ! -e "$PROOF" ] && [ ! -L "$PROOF" ]; then mkdir -m 700 "$PROOF" || { echo "REFUSED: could not create $PROOF" >&2; exit 2; }; fi
@@ -80,9 +85,19 @@ if [ ! -e "$PROOF" ] && [ ! -L "$PROOF" ]; then mkdir -m 700 "$PROOF" || { echo 
 # One proof run at a time: the lock is the first write.
 exec 8>> "$PROOF/prove.lock"
 flock -n 8 || { echo "Another prove.sh holds $PROOF/prove.lock." >&2; exit 1; }
-mkdir -p -m 700 "$PMIG" || exit 2
-
 RUN_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+GENERATION=$(state_get generation)
+new_generation=0
+if [ -z "$GENERATION" ]; then
+  proof_first_run "$PROOF" "$STAGING" ||
+    { echo "REFUSED: first run requires empty proof and staging targets and no project resources." >&2; exit 2; }
+  suffix=$(openssl rand -hex 16) && GENERATION=$RUN_STAMP-$suffix && state_set generation "$GENERATION" || exit 1
+  new_generation=1
+fi
+[[ "$GENERATION" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}$ ]] || exit 1
+export PROOF_GENERATION=$GENERATION PROOF_PATH_ROOT=$PROOF
+if [ "$new_generation" = 1 ]; then proof_path_record "$PROOF" || exit 2; fi
+proof_path_owned "$PROOF" && proof_dir "$PMIG" || exit 2
 LOG=$PROOF/prove-$RUN_STAMP.log
 local_path "$PROOF" "$LOG" || exit 2
 exec > >(tee -a "$LOG") 2>&1
@@ -164,7 +179,7 @@ record() {
   shift 2
   [ -n "${MSG[$id]+x}" ] || { log "INTERNAL unknown check id"; return 0; }
   for n in "$@"; do [[ "$n" =~ ^[0-9]{1,15}$ ]] && nums+=("$n") || nums+=("?"); done
-  printf '%s\t%s\t%s\t%s\n' "$(date -u +%s)" "$id" "$status" "$(IFS=,; echo "${nums[*]}")" >> "$RESULTS"
+  printf '%s\t%s\t%s\t%s\n' "$GENERATION" "$id" "$status" "$(IFS=,; echo "${nums[*]}")" >> "$RESULTS"
 }
 # ok <id> [numbers]; bad <id> <console detail> [numbers] (no exit); no <id> <console detail> [numbers] (exits the phase)
 ok() { record "$1" PASS "${@:2}"; log "PASS  $1: ${MSG[$1]}${2:+ (${*:2})}"; }
@@ -190,7 +205,7 @@ log "Proving $SHA (log: $LOG)"
 
 # --- instances ---
 staging_runner() { rcs exec -T app bin/rails runner "$1" 2> /dev/null | sed '/^\s*$/d' | tail -n 1; }
-staging_up() { [ "$(curl -s -o /dev/null -w '%{http_code}' -m 10 -H 'Host: runout-staging:3000' http://127.0.0.1:3001/up)" = 200 ]; }
+staging_up() { [ "$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' -m 10 -H 'Host: runout-staging:3000' http://127.0.0.1:3001/up)" = 200 ]; }
 # Runs a command with the proof profile loaded (lib.sh's rw/rc then act on the disposable environment only).
 in_proof() (
   expected_sha=$SHA
@@ -201,7 +216,7 @@ in_proof() (
   "$@"
 )
 # The offline instance: its configuration checked (internal networks only, nothing published) before every action.
-pc() { compose_checked runout-proof-offline "$OFF" "" 1 -f "$OFF/compose.yaml" -- "$@"; }
+pc() { proof_path_owned "$OFF/secrets" && proof_path_owned "$OFF/postgres" && compose_checked runout-proof-offline "$OFF" "" 1 -f "$OFF/compose.yaml" -- "$@"; }
 
 # Effective switches and credentials, as booleans, from `bin/rails proof:effective_config`'s last line: every
 # switch off (except those named), no credential present.
@@ -220,10 +235,14 @@ sys.exit(1 if on or present else 0)' "$@"
 # --- phase bookkeeping ---
 phase_passed() { [ "$(state_get "phase_$1")" = "PASS $SHA $GENERATION" ]; }
 phase() {
-  local id=$1 started status
+  local id=$1 started status remaining
   shift
   # A complete record binds a pass to this release and proof run.
-  if phase_passed "$id" && { [ "$id" != c ] || [ "$(state_get saas_mode)" = "${PROVE_SAAS:-0}" ]; }; then log "PHASE $id already PASS for this release; skipped"; return 0; fi
+  if phase_passed "$id" && { [ "$id" != c ] || [ "$(state_get saas_mode)" = "$SAAS_MODE" ]; }; then log "PHASE $id already PASS for this release; skipped"; return 0; fi
+  # A retried phase reports its new observations only.
+  remaining=$(mktemp "$PROOF/results.XXXXXXXX") || exit 1
+  awk -F'\t' -v phase="$id" '$2 != "phase_" phase && index($2, phase "_") != 1' "$RESULTS" > "$remaining" &&
+    mv -T "$remaining" "$RESULTS" || exit 1
   log "PHASE $id: ${MSG[phase_$id]}"
   started=$(date +%s)
   ( "$@" )
@@ -239,6 +258,7 @@ phase() {
 
 # ============ a. staging and live smoke tests ============
 phase_a() {
+  proof_dir "$STAGING" || no a_staging "staging root is not owned by this generation"
   env -u RUNOUT_TARGET STAGING_SYNTHETIC=1 "$HERE/staging.sh" "$SHA" 2>&1 | logged
   [ "${PIPESTATUS[0]}" = 0 ] || no a_staging "staging.sh did not pass"
   state_set staging_started 1 || no a_staging "could not record staging setup"
@@ -248,8 +268,9 @@ phase_a() {
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d["users"]) == 2' "$SMOKE_SEED.tmp" 2> /dev/null ||
     { rm -f "$SMOKE_SEED.tmp"; no a_seed "the synthetic accounts could not be created"; }
   chmod 600 "$SMOKE_SEED.tmp" && mv "$SMOKE_SEED.tmp" "$SMOKE_SEED" || no a_seed "could not store the seed file"
+  proof_path_record "$SMOKE_SEED" || no a_seed "could not journal the seed file"
   ok a_seed
-  SMOKE_PORT=3001 python3 "$HERE/proof/smoke.py" isolation "$SMOKE_SEED" 2>&1 | logged
+  staging_smoke isolation "$SMOKE_SEED" 2>&1 | logged
   [ "${PIPESTATUS[0]}" = 0 ] || no a_smoke "a smoke test failed (lines above)"
   ok a_smoke
 }
@@ -260,8 +281,18 @@ restarts() { local_docker inspect -f '{{.RestartCount}}' "$1" 2> /dev/null; }
 running() { [ "$(local_docker inspect -f '{{.State.Running}}' "$1" 2> /dev/null)" = true ]; }
 restarted() { running "$1" && [ "$(restarts "$1")" -gt "$2" ]; }
 db_answers() { [[ "$(staging_runner 'puts User.count')" =~ ^[0-9]+$ ]]; }
-plays_of() { SMOKE_PORT=3001 python3 "$HERE/proof/smoke.py" total "$SMOKE_SEED" "$1"; }
-send_as() { SMOKE_PORT=3001 python3 "$HERE/proof/smoke.py" send "$SMOKE_SEED" "$1" "$2" "${3:-20}"; }
+staging_smoke() {
+  local action=$1 cid
+  shift
+  cid=$(container app) && staging_container_owned "$cid" && published_by "$cid" 3001 || return 1
+  SMOKE_PORT=3001 python3 "$HERE/proof/smoke.py" "$action" "$@"
+}
+plays_of() { staging_smoke total "$SMOKE_SEED" "$1"; }
+send_as() { staging_smoke send "$SMOKE_SEED" "$1" "$2" "${3:-20}"; }
+staging_container_owned() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]] &&
+    grep -Fxq "$GENERATION container $1" "$STAGING/.docker-resources"
+}
 plays_are() { [ "$(plays_of "$1")" = "$2" ]; }
 queue_resumed() {
   [ "$(staging_runner "puts [SolidQueue::Job.where(class_name: 'NavidromeSweepJob').where('created_at > ?', Time.iso8601('$1')).exists?, SolidQueue::Process.where('last_heartbeat_at > ?', 2.minutes.ago).exists?].all?")" = true ]
@@ -271,7 +302,7 @@ queue_resumed() {
 crash() {
   local id=$1 svc=$2 cid pid from details
   cid=$(container "$svc")
-  [[ "$cid" =~ ^[0-9a-f]{64}$ ]] || no "$id" "no full container ID"
+  staging_container_owned "$cid" || no "$id" "container was not recorded by this generation"
   from=$(restarts "$cid")
   [[ "$from" =~ ^[0-9]+$ ]] || no "$id" "can't read the restart count"
   details=$(local_docker inspect -f '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Pid}}' "$cid")
@@ -285,7 +316,12 @@ crash() {
 }
 
 recover_staging() {
-  local paused
+  local paused service cid
+  proof_path_owned "$STAGING" && local_path "$STAGING" "$STAGING/state" &&
+    [ "$(sed -n 's/^s6=//p' "$STAGING/state")" != navidrome ] || return 1
+  for service in app db; do
+    cid=$(rcs ps -a -q --no-trunc "$service") && staging_container_owned "$cid" || return 1
+  done
   paused=$(rcs ps --status paused --services) || return 1
   if grep -qx app <<< "$paused"; then rcs unpause app || return 1; fi
   rcs start db >/dev/null || return 1
@@ -420,7 +456,8 @@ for line in sys.stdin:
   # Production's compose file as reviewed in the repository, with a throwaway instance directory: nothing
   # of production's instance is read.
   local audit=$PROOF/audit problems
-  mkdir -p "$audit/secrets" && touch "$audit/runout.env" "$audit/secrets/db_password"
+  proof_dir "$audit" && proof_dir "$audit/secrets" && touch "$audit/runout.env" "$audit/secrets/db_password" ||
+    no c_compose_prod "could not prepare the disposable audit directory"
   printf '%s\n' RUNOUT_PROJECT=runout "RUNOUT_DIR=$audit" RUNOUT_TAG=audit RUNOUT_PORT=3000 RUNOUT_ALIAS=runout > "$audit/instance.env"
   if problems=$(compose -f "$HERE/compose.yaml" --env-file "$audit/instance.env" config --no-env-resolution --format json 2> /dev/null | python3 "$HERE/proof/compose_check.py" --audit); then
     ok c_compose_prod
@@ -460,7 +497,7 @@ for line in sys.stdin:
     bad c_ingress "the cloudflared image $CLOUDFLARED_IMAGE is unavailable"; failed=1
   fi
 
-  if [ "${PROVE_SAAS:-0}" = 1 ] && [ -n "$saas_host" ] && [ -n "$saas_target" ] && [ -n "$saas_fallback" ]; then
+  if [ "$SAAS_MODE" = 1 ] && [ -n "$saas_host" ] && [ -n "$saas_target" ] && [ -n "$saas_fallback" ]; then
     "$HERE/saas-check.sh" resolve "$saas_host" "$saas_target" "$saas_fallback" 2>&1 | logged
     if [ "${PIPESTATUS[0]}" = 0 ]; then ok c_saas; else bad c_saas "lines above"; failed=1; fi
   else
@@ -554,6 +591,7 @@ offline_gateway() { local_docker network inspect runout-proof-offline_offline -f
 # Remove the four keys even if the Docker cleanup fails.
 offline_cleanup() {
   local status=$? k
+  proof_path_owned "$OFF" && local_path "$OFF" "$OFF/runout.env" || exit 1
   for k in "${KEYS[@]}"; do sed -i "/^$k=/d" "$OFF/runout.env" || status=1; done
   proof_remove_resources runout-proof-offline "$OFF" || status=1
   [ "$status" = 0 ] || log "FAIL  r: offline phase or cleanup failed"
@@ -584,8 +622,8 @@ phase_r() {
 
   instance_paths "$PROOF" "$OFF" "$OFF"/{secrets,postgres,compose.yaml,runout.env} "$OFF/secrets/db_password" ||
     no r_compose "unsafe offline paths"
+  proof_dir "$OFF" && proof_dir "$OFF/secrets" && proof_dir "$OFF/postgres" || no r_compose "could not prepare owned offline directories"
   if [ -e "$OFF/runout.env" ]; then disposable_env "$OFF" offline || no r_config "unsafe existing offline environment"; fi
-  mkdir -p -m 700 "$OFF" "$OFF/secrets" "$OFF/postgres" || no r_compose "could not create offline directories"
   [ -s "$OFF/secrets/db_password" ] || openssl rand -hex 32 | tr -d '\n' > "$OFF/secrets/db_password"
   pw=$(cat "$OFF/secrets/db_password")
   # Without keys until egress is proven blocked.
@@ -669,7 +707,7 @@ TARGET_MODE=proof
 PROOF_ROOT=$PROOF
 PROD=$PV
 SRC=$PROOF/src
-STATE_FILE=$PROOF/cutover.state
+STATE_FILE=$PMIG/cutover.state
 MIGRATION=$PMIG
 REHEARSAL_RESULT=$PMIG/rehearsal.result
 REHEARSAL=$PROOF/rehearsal-unused
@@ -719,6 +757,7 @@ proof_project_matches() {
 # The journal is the source of truth for both resume and deletion.
 project_record() {
   local extra
+  proof_path_owned "$PROOF/project.journal" || return 1
   read -r journal_status name id environment link extra < "$PROOF/project.journal" || return 1
   [[ "$name" =~ ^runout-proof-[0-9]+$ && -z "$extra" ]] || return 1
   if [ "$journal_status" = creating ]; then
@@ -726,18 +765,21 @@ project_record() {
     return 1
   fi
   [ "$journal_status" = created ] && uuid "$id" && uuid "$environment" &&
-    [[ "$link" == "$PROOF"/railway-* ]] && local_path "$PROOF" "$link"
+    [[ "$link" == "$PROOF"/railway-* ]] && proof_path_owned "$link"
 }
 
 phase_d_project() {
   local journal_status name id environment link out
   if [ ! -f "$PROOF/project.journal" ]; then
+    [ -z "$(state_get railway_link_dir)" ] || no d_project "link directory already journaled; finish teardown first"
     [ -z "$(state_get proof_project)" ] || no d_project "legacy project record: reconcile it in the Railway dashboard first"
     name=runout-proof-$(date -u +%Y%m%d%H%M%S)
     link=$(mktemp -d "$PROOF/railway-XXXXXX") || no d_project "could not create a directory"
+    proof_path_record "$link" && state_set railway_link_dir "$link" || no d_project "could not journal link directory"
     railway_local_link "$link" "" "" || no d_project "a Railway link already covers the new directory"
     printf 'creating %s\n' "$name" > "$PROOF/project.journal.tmp" &&
-      mv -T "$PROOF/project.journal.tmp" "$PROOF/project.journal" || no d_project "could not journal project creation"
+      mv -T "$PROOF/project.journal.tmp" "$PROOF/project.journal" &&
+      proof_path_record "$PROOF/project.journal" || no d_project "could not journal project creation"
     out=$(cd "$link" && railway_clean init --name "$name" ${RAILWAY_WORKSPACE:+--workspace "$RAILWAY_WORKSPACE"} --json) ||
       no d_project "railway init failed: check the dashboard for $name"
     id=$(json_project_id <<< "$out")
@@ -749,7 +791,8 @@ phase_d_project() {
     [ "$(json_project_id <<< "$out")" = "$id" ] && [ "$(json_project_name <<< "$out")" = "$name" ] ||
       no d_project "the link did not name the new project: check the dashboard for $name"
     printf 'created %s %s %s %s\n' "$name" "$id" "$environment" "$link" > "$PROOF/project.journal.tmp" &&
-      mv -T "$PROOF/project.journal.tmp" "$PROOF/project.journal" || no d_project "could not finish the project journal"
+      mv -T "$PROOF/project.journal.tmp" "$PROOF/project.journal" &&
+      proof_path_record "$PROOF/project.journal" || no d_project "could not finish the project journal"
   fi
   project_record || no d_project "project journal needs reconciliation"
   initialize_target && in_proof proof_project_matches || no d_project "could not write the proof profile"
@@ -821,13 +864,21 @@ proof_railway_setup() {
 }
 
 # Fresh keys for the proof (never production's), set from a 0600 file through --stdin, read back unseen.
+validate_proof_keys() {
+  local digest
+  proof_path_owned "$KEYS_ENV" && python3 "$HERE/proof/local_check.py" keys "$KEYS_ENV" &&
+    digest=$(sha256sum < "$KEYS_ENV" | cut -d' ' -f1) && [ "$digest" = "$(state_get keys_digest)" ]
+}
+
 proof_railway_variables() {
   local k v
-  if [ ! -s "$KEYS_ENV" ]; then
-    { echo "SECRET_KEY_BASE=$(openssl rand -hex 64)"
-      for k in "${KEYS[@]:1}"; do echo "$k=$(openssl rand -hex 32)"; done; } > "$KEYS_ENV"
-    chmod 600 "$KEYS_ENV"
+  if [ ! -e "$KEYS_ENV" ] && [ ! -L "$KEYS_ENV" ]; then
+    local digest
+    proof_keys_create "$KEYS_ENV" && proof_path_record "$KEYS_ENV" &&
+      digest=$(sha256sum < "$KEYS_ENV" | cut -d' ' -f1) && state_set keys_digest "$digest" ||
+      no d_variables "could not create and journal the proof keys"
   fi
+  validate_proof_keys || no d_variables "proof keys lack valid generation ownership, mode or schema"
   local service offs=()
   for v in "${SWITCHES_OFF[@]}"; do offs+=("$v=false"); done
   for service in "$RAILWAY_APP_SERVICE" "$RAILWAY_MERGE_SERVICE"; do
@@ -861,21 +912,31 @@ sys.exit(1 if problems else 0)' "$KEYS_ENV" <(rw_vars_json "$service") "${SWITCH
 }
 
 proof_deploy() {
-  local v service
+  local v service status payload=$PROOF/upload
+  proof_dir "$SRC" || no d_deploy "unsafe proof checkout directory"
   local_path "$PROOF" "$SRC/.git" || no d_deploy "unsafe proof checkout path"
   [ -d "$SRC/.git" ] || git clone -q "$REPO_URL" "$SRC" || no d_deploy "git clone failed"
   disposable_checkout "$PROOF" "$SRC" || no d_deploy "unsafe proof checkout"
+  status=$(git -C "$SRC" status --porcelain --ignored) && [ -z "$status" ] ||
+    no d_deploy "proof checkout has modified, untracked or ignored files"
   git -C "$SRC" fetch -q origin && git -C "$SRC" checkout -q --detach "$SHA" || no d_deploy "could not check out the release"
-  [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] && [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ] || no d_deploy "$SRC is not a clean checkout of the release"
-  local_path "$PROOF" "$SRC/server/REVISION" && echo "$SHA" > "$SRC/server/REVISION" || no d_deploy "could not write the proof revision"
-  local dockerfile=$SRC/Dockerfile.proof-merge
-  local_path "$PROOF" "$dockerfile" || no d_deploy "unsafe maintenance Dockerfile path"
-  { cat "$SRC/Dockerfile" && printf '\nCMD ["sleep", "infinity"]\n'; } > "$dockerfile" ||
+  status=$(git -C "$SRC" status --porcelain --ignored) &&
+    [ -z "$status" ] && [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] ||
+    no d_deploy "proof checkout is not clean at the release"
+  remove_proof_path "$payload" && proof_dir "$payload" ||
+    no d_deploy "could not create a fresh upload directory"
+  git -C "$SRC" archive "$SHA" | tar -xf - -C "$payload" ||
+    no d_deploy "could not extract the reviewed release"
+  local_path "$payload" "$payload/server/REVISION" &&
+    printf '%s\n' "$SHA" > "$payload/server/REVISION" || no d_deploy "could not write the proof revision"
+  local dockerfile=$payload/Dockerfile.proof-merge
+  local_path "$payload" "$dockerfile" &&
+    { cat "$payload/Dockerfile" && printf '\nCMD ["sleep", "infinity"]\n'; } > "$dockerfile" ||
     no d_deploy "could not prepare the maintenance image"
   for service in "$RAILWAY_APP_SERVICE" "$RAILWAY_MERGE_SERVICE"; do
     deployed() { [ "$(railway_release_revision "$service")" = "$SHA" ]; }
     if ! deployed; then
-      rw up "$SRC" --path-as-root --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$service" --ci 2>&1 | tail -n 5 | logged
+      rw up "$payload" --path-as-root --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$service" --ci 2>&1 | tail -n 5 | logged
       v=${PIPESTATUS[0]}
       [ "$v" = 0 ] || no d_deploy "railway up exited $v"
     fi
@@ -883,6 +944,7 @@ proof_deploy() {
   done
   [ "$(rw_ssh "$RAILWAY_MERGE_SERVICE" cat /proc/1/comm | tr -d '\r' | tail -n 1)" = sleep ] ||
     no d_deploy "the maintenance service must run sleep as PID 1"
+  remove_proof_path "$payload" || no d_deploy "could not remove the upload directory"
   ok d_deploy
 }
 
@@ -909,11 +971,22 @@ proof_voyager_instance() {
   local pw v out
   instance_paths "$PROOF" "$PV" "$PV"/{compose.yaml,archive_fingerprint.sql,run-backup.sh,instance.env,runout.env,spotify.env,secrets} \
     "$PV/secrets/db_password" "$KEYS_ENV" || no d_instance "unsafe instance path"
+  proof_dir "$PV" && proof_dir "$PV/secrets" && proof_dir "$PV/postgres" && proof_path_owned "$SRC" && validate_proof_keys || no d_instance "unsafe instance paths or proof keys"
   if [ -e "$PV/runout.env" ]; then disposable_env "$PV" proof || no d_instance "unsafe existing environment"; fi
-  mkdir -p "$PV/secrets" && chmod 700 "$PV" "$PV/secrets" || no d_instance "could not prepare instance directories"
   instance_paths "$PROOF" "$SRC/deploy/voyager"/{compose.yaml,archive_fingerprint.sql,run-backup.sh} ||
     no d_instance "unsafe release files"
   cp "$SRC/deploy/voyager/compose.yaml" "$SRC/deploy/voyager/archive_fingerprint.sql" "$SRC/deploy/voyager/run-backup.sh" "$PV/" || no d_instance "could not copy the release's files"
+  python3 - "$PV/compose.yaml" <<'PYCOMPOSE' || no d_instance "could not isolate the proof network"
+import sys
+import yaml
+path = sys.argv[1]
+with open(path) as source:
+    config = yaml.safe_load(source)
+del config["services"]["app"]["networks"]["runout-net"]
+del config["networks"]["runout-net"]
+with open(path, "w") as destination:
+    yaml.safe_dump(config, destination)
+PYCOMPOSE
   printf '%s\n' RUNOUT_PROJECT=runout-proof "RUNOUT_DIR=$PV" "RUNOUT_TAG=$SHA" "RUNOUT_PORT=$PORT_PROOF" RUNOUT_ALIAS=runout-proof > "$PV/instance.env"
   [ -s "$PV/secrets/db_password" ] || openssl rand -hex 32 | tr -d '\n' > "$PV/secrets/db_password"
   if [ ! -s "$PV/runout.env" ]; then
@@ -985,7 +1058,7 @@ phase_d() {
   [ -f "$PMIG/rehearsal.result" ] || no d_project "no rehearsal result"
   phase_d_project
   # Once fencing starts, resume the cutover without uploading or changing the writer service.
-  if ! grep -qs '^railway_fence_started=' "$PROOF/cutover.state"; then
+  if ! grep -qs '^railway_fence_started=' "$PMIG/cutover.state"; then
     in_proof proof_railway_setup || exit 1
     in_proof proof_railway_variables || exit 1
     in_proof proof_deploy || exit 1
@@ -993,6 +1066,8 @@ phase_d() {
     in_proof proof_voyager_instance || exit 1
     in_proof proof_pin_databases || exit 1
   fi
+  proof_path_owned "$PV" && proof_path_owned "$SRC" && validate_proof_keys ||
+    no d_a0 "proof instance, checkout or keys are not owned"
   RUNOUT_TARGET=$TARGET "$HERE/cutover.sh" a0 2>&1 | logged
   [ "${PIPESTATUS[0]}" = 0 ] || no d_a0 "lines above"
   ok d_a0
@@ -1022,7 +1097,7 @@ sys.exit(1 if diff or dups != [0, 0] else 0)' "$1" "$2"
 }
 
 proof_rollback() {
-  local frozen uids i uid hdr code n since out track exists
+  local frozen uids i uid hdr code n since out track exists cid
   frozen=$(sed -n 's/^frozen_at=//p' "$STATE_FILE")
   [ -n "$frozen" ] || no e_events "no freeze recorded"
   if [ -z "$(state_get done_events)" ]; then
@@ -1053,7 +1128,10 @@ proof_rollback() {
           no e_events "could not check for a recorded event"
         if [ "$exists" = true ]; then continue; fi
         [ "$exists" = false ] || no e_events "could not check for a recorded event"
-        code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: runout-proof:3000' -H "@$hdr" -H 'Content-Type: application/json' \
+        cid=$(rc ps -q --no-trunc app) &&
+          grep -Fxq "$GENERATION container $cid" "$PV/.docker-resources" &&
+          published_by "$cid" "$APP_PORT" || no e_events "proof loopback publication was not verified"
+        code=$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' -H 'Host: runout-proof:3000' -H "@$hdr" -H 'Content-Type: application/json' \
           --data "{\"listen_type\":\"single\",\"payload\":[{\"listened_at\":$(( since - 600 * n - 60 * i )),\"track_metadata\":{\"artist_name\":\"Proof Artist\",\"track_name\":\"$track\",\"release_name\":\"Proof LP\",\"additional_info\":{\"submission_client\":\"Runout proof\",\"duration_ms\":200000}}}]}" \
           "http://127.0.0.1:$APP_PORT/api/listenbrainz/1/submit-listens")
         [ "$code" = 200 ] || no e_events "a synthetic Navidrome scrobble answered $code"
@@ -1121,11 +1199,22 @@ proof_delete_project() {
     return
   fi
   project_record && initialize_target || { bad f_project "project journal needs reconciliation"; return 1; }
+  project_absent() {
+    railway_clean list --json | python3 -c '
+import json, sys, uuid
+projects = json.load(sys.stdin)
+assert isinstance(projects, list)
+ids = [str(uuid.UUID(project["id"])) for project in projects]
+sys.exit(sys.argv[1] in ids)' "$id" 2>/dev/null
+  }
   delete_proof_project() {
-    proof_project_matches && railway_status > /dev/null && railway_linked delete --project "$id" --yes
+    proof_project_matches || return 1
+    if [ "$(state_get railway_delete_pending)" = "$id" ] && project_absent; then return 0; fi
+    railway_status > /dev/null && state_set railway_delete_pending "$id" || return 1
+    railway_linked delete --project "$id" --yes || project_absent
   }
   if in_proof delete_proof_project 2>&1 | logged && [ "${PIPESTATUS[0]}" = 0 ]; then
-    rm -- "$PROOF/project.journal" || return 1
+    remove_proof_path "$PROOF/project.journal" || return 1
     ok f_project
   else
     bad f_project "railway delete failed: check the dashboard for $name"
@@ -1134,6 +1223,31 @@ proof_delete_project() {
 }
 
 removed() { local p; for p in "$@"; do [ ! -e "$p" ] && [ ! -L "$p" ] || return 1; done; }
+
+remove_proof_path() {
+  local path=$1
+  removed "$path" && return 0
+  local child children
+  children=$(awk -v generation="$GENERATION" -v prefix="$path/" '
+    $1 == generation && index($4, prefix) == 1 { print $4 }
+  ' "$PROOF/paths.journal" | sort -u) || return 1
+  while IFS= read -r child; do
+    if ! removed "$child"; then proof_path_owned "$child" || return 1; fi
+  done <<< "$children"
+  proof_path_owned "$path" || return 1
+  if [ "${2:-}" = privileged ]; then sudo -n rm -rf -- "$path"
+  else rm -rf -- "$path"; fi && removed "$path"
+}
+
+remove_proof_instance() {
+  local project=$1 path=$2 inventory
+  if removed "$path"; then
+    inventory=$(proof_inventory "$project") && [ -z "$inventory" ]
+    return
+  fi
+  proof_path_owned "$path" && proof_remove_resources "$project" "$path" &&
+    remove_proof_path "$path" privileged
+}
 
 teardown() {
   local answer okall=0 f
@@ -1149,30 +1263,32 @@ teardown() {
   # Invalidate before any resource can disappear, including on an interrupted teardown.
   local preserve_rehearsal=""
   phase_passed r && preserve_rehearsal=1
+  if [ ! -e "$PROOF/teardown.pending" ]; then
+    (set -o noclobber; : > "$PROOF/teardown.pending") &&
+      proof_path_record "$PROOF/teardown.pending" || return 1
+  fi
+  proof_path_owned "$PROOF/teardown.pending" || return 1
   for f in phase_d phase_e r_restored done_railway_seed done_final_dump done_events events_epoch; do
     state_set "$f" "" || return 1
   done
-  : > "$PROOF/teardown.pending" || return 1
   proof_delete_project || okall=1
-  local_paths_for_cleanup() {
-    instance_paths "$PROOF" "$PV" "$OFF" "$PMIG" "$KEYS_ENV" "$PROOF/src" "$PROOF/audit" \
-      "$PROOF/cutover.state" "$PROOF/cutover.state.lock" "$PROOF"/railway-* "$TARGET"
-  }
-  local_paths_for_cleanup && local_path "$STAGING" "$SMOKE_SEED" || return 1
-  if proof_remove_resources runout-proof "$PV" && proof_remove_resources runout-proof-offline "$OFF" &&
-    sudo -n rm -rf -- "$PV" "$OFF" && removed "$PV" "$OFF"; then
+  if remove_proof_instance runout-proof "$PV" &&
+    { [ "$(state_get r_deferred)" = 1 ] && ! proof_path_journaled "$OFF" > /dev/null ||
+      remove_proof_instance runout-proof-offline "$OFF"; }; then
     ok f_instances
   else
     bad f_instances "Docker inventory, resource ownership or directory cleanup failed"
     okall=1
   fi
   if [ "$okall" = 0 ]; then
-    if rm -rf -- "$PMIG" "$KEYS_ENV" "$PROOF/src" "$PROOF/audit" "$PROOF/cutover.state" "$PROOF/cutover.state.lock" &&
-      removed "$PMIG" "$KEYS_ENV" "$PROOF/src" "$PROOF/audit" "$PROOF/cutover.state" "$PROOF/cutover.state.lock" &&
-      rm -f -- "$SMOKE_SEED" && removed "$SMOKE_SEED"; then
+    if remove_proof_path "$PMIG" && remove_proof_path "$KEYS_ENV" &&
+      remove_proof_path "$PROOF/src" && remove_proof_path "$PROOF/upload" && remove_proof_path "$PROOF/audit" &&
+      { removed "$SMOKE_SEED" || { proof_path_owned "$STAGING/secrets" &&
+        remove_proof_path "$SMOKE_SEED"; }; }; then
       state_set phase_a "" && state_set phase_b "" || okall=1
+      proof_dir "$PMIG" || okall=1
       if [ -n "$preserve_rehearsal" ]; then
-        mkdir -m 700 "$PMIG" && printf '%s\n' result=PASS "proof run: offline completion recorded" > "$PMIG/rehearsal.result" || okall=1
+        printf '%s\n' result=PASS "proof run: offline completion recorded" > "$PMIG/rehearsal.result" || okall=1
       fi
       [ "$okall" = 1 ] || ok f_files
     else
@@ -1180,8 +1296,12 @@ teardown() {
     fi
   fi
   if [ ! -f "$PROOF/project.journal" ] && [ -z "$(state_get proof_project)" ]; then
-    local links=("$PROOF"/railway-*)
-    rm -rf -- "${links[@]}" "$TARGET" && removed "${links[@]}" "$TARGET" || okall=1
+    local link
+    link=$(state_get railway_link_dir)
+    if [ -n "$link" ]; then
+      [[ "$link" == "$PROOF"/railway-* && "$link" != "$PROOF"/railway-*/* ]] &&
+        remove_proof_path "$link" && state_set railway_link_dir "" || okall=1
+    fi
   fi
   if [ "${KEEP_STAGING:-0}" = 1 ]; then
     if recover_staging &&
@@ -1190,7 +1310,7 @@ teardown() {
   elif [ -f "$STAGING/compose.yaml" ]; then
     if recover_staging && rcs stop > /dev/null 2>&1; then ok f_staging; else bad f_staging "could not stop staging"; okall=1; fi
   fi
-  if [ "$okall" = 0 ]; then rm -- "$PROOF/teardown.pending" || okall=1; fi
+  if [ "$okall" = 0 ]; then remove_proof_path "$PROOF/teardown.pending" || okall=1; fi
   if [ "$okall" = 0 ]; then record phase_f PASS; state_set phase_f PASS; else record phase_f FAIL; state_set phase_f FAIL; echo "Resources left:"; resources_left; fi
   return "$okall"
 }
@@ -1216,6 +1336,8 @@ report() {
     echo "Release: $SHA"
     echo "Railway CLI: ${version:-unknown}"
     echo "Written: $(now_utc)"
+    echo "Overall outcome: $(if [ -e "$PROOF/teardown.pending" ]; then echo "FAIL (teardown pending)"
+      else state_get overall | sed '/^$/d' | grep -E '^(PASS|FAIL|INCOMPLETE)$' || echo INCOMPLETE; fi)"
     if ! phase_passed r && [ "$(state_get r_deferred)" = 1 ]; then
       echo "Status: INCOMPLETE: phase r (the owner's real backup, offline) is deferred; the proof is not complete until it passes"
     fi
@@ -1223,9 +1345,12 @@ report() {
     echo "Each line: check, result, fixed description, values (numbers only). The latest result of each check."
     echo
     # Only ids from the fixed table, statuses from a fixed set and numbers reach the report.
-    awk -F'\t' '{ last[$2] = $3 "\t" $4; if (!($2 in seen)) { seen[$2] = 1; order[++n] = $2 } } END { for (i = 1; i <= n; i++) print order[i] "\t" last[order[i]] }' "$RESULTS" 2> /dev/null |
+    awk -F'\t' -v generation="$GENERATION" '$1 == generation { last[$2] = $3 "\t" $4; if (!($2 in seen)) { seen[$2] = 1; order[++n] = $2 } } END { for (i = 1; i <= n; i++) print order[i] "\t" last[order[i]] }' "$RESULTS" 2> /dev/null |
       while IFS=$'\t' read -r id status nums; do
         [ -n "${MSG[$id]+x}" ] || continue
+        if [ -e "$PROOF/teardown.pending" ]; then
+          case "$id" in a_*|b_*|d_*|e_*|r_*|phase_[abder]) continue ;; esac
+        fi
         case "$status" in PASS | FAIL | SKIP) ;; *) continue ;; esac
         [[ "$nums" =~ ^[0-9?,]*$ ]] || nums=""
         printf '%-18s %-5s %s%s\n' "$id" "$status" "${MSG[$id]}" "${nums:+ [$nums]}"
@@ -1240,15 +1365,9 @@ report() {
 }
 
 # ============ main ============
-GENERATION=$(state_get generation)
-if [ -z "$GENERATION" ]; then
-  suffix=$(openssl rand -hex 16) && GENERATION=$RUN_STAMP-$suffix && state_set generation "$GENERATION" || exit 1
-fi
-[[ "$GENERATION" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}$ ]] || exit 1
-export PROOF_GENERATION=$GENERATION
-
 case "${1:-}" in
-  teardown) sudo -v || exit 1; teardown; v=$?; report || v=1; exit "$v" ;;
+  init) log "Proof workspace initialized at $PMIG"; exit 0 ;;
+  teardown) sudo -v || exit 1; teardown; v=$?; [ "$v" = 0 ] || state_set overall FAIL; report || v=1; exit "$v" ;;
   report) report; exit $? ;;
   "") ;;
   *) sed -n '2,10p' "$0" >&2; exit 2 ;;
@@ -1263,9 +1382,10 @@ trap 'kill "$KEEPALIVE" 2> /dev/null' EXIT
 
 [ ! -e "$PROOF/teardown.pending" ] || { log "Finish teardown before resuming the proof."; exit 1; }
 if [ -n "$(state_get staging_started)" ]; then recover_staging || { log "FAIL  staging recovery"; exit 1; }; fi
+state_set overall INCOMPLETE || exit 1
 phase a phase_a
 phase b phase_b
-phase c phase_c && state_set saas_mode "${PROVE_SAAS:-0}"
+phase c phase_c && state_set saas_mode "$SAAS_MODE"
 pin_images || OVERALL=1
 if [ "${PROVE_DEFER_R:-0}" = 1 ]; then
   if ! phase_passed r; then
@@ -1280,6 +1400,9 @@ fi
 phase d phase_d
 phase e phase_e
 teardown || OVERALL=1
+if [ "$OVERALL" != 0 ]; then state_set overall FAIL
+elif phase_passed r; then state_set overall PASS
+else state_set overall INCOMPLETE; fi || OVERALL=1
 report || OVERALL=1
 if [ "$OVERALL" != 0 ]; then
   log "RESULT: FAIL (see the report and the FAIL lines above)"

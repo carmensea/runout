@@ -262,10 +262,20 @@ cmd_freeze() {
       fail "C0 Railway app uses a different database"
     pass "C0 Railway still runs $SHA, with the rollback tool"
   fi
+  local_path "$STAGING" "$STAGING/state" || fail "C0 unsafe staging state"
   [ "$(sed -n 's/^result=//p' "$STAGING/state" 2> /dev/null)" = "PASS" ] || fail "staging (§3) has not passed: run staging.sh first"
   # Production needs staging's S6 proven with a real Navidrome play; a proof run accepts prove.sh's synthetic one.
-  if ! proof_mode && [ "$(sed -n 's/^s6=//p' "$STAGING/state" 2> /dev/null | tail -n 1)" = "synthetic" ]; then
-    fail "staging's S6 passed with a synthetic scrobble only: run staging.sh again with Navidrome pointed at staging (§3 S5)"
+  if ! proof_mode; then
+    local s6_id s6_db s6_cid
+    [ "$(sed -n 's/^s6=//p' "$STAGING/state")" = navidrome ] &&
+      [ "$(sed -n 's/^s6_sha=//p' "$STAGING/state")" = "$SHA" ] ||
+      fail "C0 staging needs a real Navidrome play at this release (§3 S5)"
+    s6_id=$(sed -n 's/^s6_submission=//p' "$STAGING/state")
+    s6_db=$(sed -n 's/^s6_db=//p' "$STAGING/state")
+    [[ "$s6_id" =~ ^[1-9][0-9]*$ && "$s6_db" =~ ^[0-9]+$ ]] &&
+      s6_cid=$(rcs ps -q --no-trunc db) && db_container_mount "$s6_cid" runout-staging "$STAGING" &&
+      [ "$(rcs exec -T db psql -U runout -d runout -X -A -t -v ON_ERROR_STOP=1 -c "select system_identifier::text from pg_control_system() where exists (select 1 from listen_submissions where id = $s6_id and state = 'processed')")" = "$s6_db" ] ||
+      fail "C0 staging's recorded submission was not found in the recorded database"
   fi
   rehearsal_passed || fail "the rehearsal (§4) has not passed"
   pass "C0 staging and rehearsal passed"
@@ -344,17 +354,22 @@ c4() {
   rc up -d db
   wait_for 120 5 "the database" db_ready ||
     fail "C4 the database did not become ready"
-  local tables
-  tables=$(db_value "select count(*) from pg_tables where schemaname = 'public'") || fail "C4 can't read production's database"
-  [ "$tables" = "0" ] || fail "C4 production's database already has $tables tables but this attempt hasn't restored it (an earlier attempt's copy?). Nothing was removed. If no attempt ever recorded events, it is a disposable copy: $0 reset-db"
-  voyager_db_identity && stop_voyager && restore_cluster_empty || fail "C4 requires a pinned and empty restore cluster with no app or worker"
-  state_set started_C4 "$(now_utc)"
-  # Hold the verified inode open through restore, even if final.dump is replaced.
-  local dump_fd C3_SHA
+  local tables pending dump_fd C3_SHA
+  voyager_db_identity && stop_voyager || fail "C4 requires the pinned cluster with no app or worker"
+  tables=$(db_value "select count(*) from pg_tables where schemaname = 'public'") || fail "C4 can't read the database"
   exec {dump_fd}< "$MIGRATION/final.dump" || fail "C4 could not open final.dump"
   c3 "/proc/$$/fd/$dump_fd"
-  rc exec -T db pg_restore --single-transaction -U runout -d runout --no-owner --no-privileges --exit-on-error <&"$dump_fd" > /dev/null 2>&1 ||
-    fail "C4 pg_restore failed"
+  pending="$VOYAGER_DB_SYSTEM_ID $C3_SHA $(state_get frozen_at)"
+  if [ "$tables" = 0 ]; then
+    restore_cluster_empty || fail "C4 requires an empty restore cluster"
+    state_set started_C4 "$(now_utc)" && state_set restore_pending "$pending" || fail "C4 could not record the pending restore"
+    rc exec -T db pg_restore --single-transaction -U runout -d runout --no-owner --no-privileges --exit-on-error <&"$dump_fd" > /dev/null 2>&1 ||
+      fail "C4 pg_restore failed"
+  else
+    [ "$(state_get restore_pending)" = "$pending" ] || fail "C4 nonempty database has no matching pending restore"
+    restore_provenance "$C3_SHA" || { restore_cluster_layout && c4_resume_fingerprint; } ||
+      fail "C4 pending restore differs from the recorded restore and frozen source"
+  fi
   exec {dump_fd}<&-
   voyager_archive_identity || fail "C4 restored database identity or Rails environment does not match"
   local logical system
@@ -362,8 +377,16 @@ c4() {
   system=$(db_value "select system_identifier::text from pg_control_system()") || fail "C4 could not identify the restored cluster"
   printf '%s\n' "$system $C3_SHA $logical" > "$PROD/.runout-restored.tmp" &&
     mv -T "$PROD/.runout-restored.tmp" "$PROD/.runout-restored" || fail "C4 could not record restore provenance"
-  mark_done C4
+  mark_done C4 && state_set restore_pending "" || fail "C4 could not finish recording the restore"
   pass "C4 restored into production's database"
+}
+
+c4_resume_fingerprint() {
+  local source restored
+  railway_fence_intact || return 1
+  source=$(railway_psql < "$PROD/archive_fingerprint.sql") && [ -n "$source" ] || return 1
+  restored=$(rc exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -A -t -q < "$PROD/archive_fingerprint.sql") &&
+    [ "$restored" = "$source" ]
 }
 
 c5() {
@@ -388,6 +411,9 @@ c5() {
 
 c6() {
   done_step C6 && return
+  if ! proof_mode; then
+    voyager_app_database_identity || fail "C6 Rails primary or queue target does not match the pinned Voyager database"
+  fi
   rc up -d app
   wait_for 300 10 "the app" app_up || fail "C6 the app did not answer /up within 5 minutes"
   migrations_all_up rc exec -T app bin/rails db:migrate:status || fail "C6 migration status unreadable, or a migration is down"
@@ -567,7 +593,7 @@ cmd_public() {
   rc up -d --force-recreate app || fail "P could not restart the app"
   rc up -d tunnel || fail "P could not start the tunnel"
   wait_for 300 10 "the app" app_up || fail "P the app did not come back"
-  curl -sS -o /dev/null -D - "http://127.0.0.1:$APP_PORT/up" | grep -qi "^x-runout-instance: $tag" || fail "P the app doesn't send this run's tag"
+  curl -q --noproxy '*' -sS -o /dev/null -D - "http://127.0.0.1:$APP_PORT/up" | grep -qi "^x-runout-instance: $tag" || fail "P the app doesn't send this run's tag"
   state_set started_P "$(now_utc)"
   # Recorded before asking: from here a rollback always checks the domain is back on Railway.
   state_set dns_switch_pending "$(now_utc)"
@@ -590,7 +616,7 @@ cmd_public() {
   local headers
   headers=$(curl -s -o /dev/null -D - -H "Host: other.invalid" "https://$PUBLIC_HOST/" || true)
   if grep -qi "^x-runout-instance:" <<< "$headers" || grep -q '^HTTP/[0-9.]* 200' <<< "$headers"; then fail "P another hostname reaches Voyager"; fi
-  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: other.invalid" "http://127.0.0.1:$APP_PORT/")" = "403" ] || fail "P the app doesn't refuse another hostname"
+  [ "$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' -H "Host: other.invalid" "http://127.0.0.1:$APP_PORT/")" = "403" ] || fail "P the app doesn't refuse another hostname"
   # Railway after the dump: anything written there since C5 is listed (counts only), never lost silently.
   if railway_psql < "$PROD/archive_fingerprint.sql" > "$MIGRATION/railway-after.fp" 2> /dev/null &&
      [ -s "$MIGRATION/railway-after.fp" ] && ! cmp -s "$MIGRATION/railway.fp" "$MIGRATION/railway-after.fp"; then
@@ -648,6 +674,7 @@ restore_provenance() {
   instance_paths "$PROD" "$marker" || return 1
   read -r system dump logical extra < "$marker" || return 1
   [[ "$system" =~ ^[0-9]+$ && "$dump" =~ ^[0-9a-f]{64}$ && "$logical" =~ ^[0-9a-f]{64}$ && -z "$extra" ]] || return 1
+  [ "$dump" = "${1:-$dump}" ] || return 1
   [ "$(db_value "select system_identifier::text from pg_control_system()")" = "$system" ] &&
     restore_cluster_layout && [ "$(restore_fingerprint)" = "$logical" ]
 }

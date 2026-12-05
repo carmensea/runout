@@ -20,6 +20,11 @@ namespace :archive do
   task export_since: :environment do
     since = Time.iso8601(ENV.fetch("SINCE"))
     path = ENV.fetch("FILE")
+    if (expected = ENV["EXPECT_SOURCE_ID"])
+      connection = ApplicationRecord.connection
+      actual = connection.select_value("select system_identifier::text from pg_control_system()")
+      abort "REFUSED: export source does not match the pinned database" unless connection.current_database == "runout" && actual == expected
+    end
     export = Listening::DeltaExport.new(since: since)
     result = if path == "-"
       export.write($stdout)

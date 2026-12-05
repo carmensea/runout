@@ -32,10 +32,37 @@ def path(root, candidate):
     with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
         for line in mounts:
             mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
-            if mount.startswith(root + "/") and (
+            if mount != "/srv/services" and (mount == root or mount.startswith(root + "/")
+                    or (mount.startswith("/srv/services/") and root.startswith(mount + "/"))) and (
                 mount == candidate or mount.startswith(candidate + "/") or candidate.startswith(mount + "/")
             ):
                 raise ValueError("unexpected nested mount")
+
+
+def proof_keys(filename):
+    info = os.lstat(filename)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValueError("unsafe keys file")
+    keys = {
+        "SECRET_KEY_BASE": 128,
+        "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY": 64,
+        "ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY": 64,
+        "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT": 64,
+    }
+    with open(filename, encoding="utf-8") as source:
+        for line in source.read().splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key not in keys or not re.fullmatch(r"[0-9a-f]{%d}" % keys.pop(key), value):
+                raise ValueError("invalid proof key")
+    if keys:
+        raise ValueError("missing proof keys")
+
+
+def clean_slate(root, staging):
+    path(root, root)
+    path(staging, staging)
+    if os.path.lexists(staging) or (os.path.exists(root) and set(os.listdir(root)) - {"prove.lock"}):
+        raise ValueError("pre-existing proof or staging files")
 
 
 def railway(directory, expected, environment):
@@ -122,6 +149,6 @@ def compose_file(filename):
 if __name__ == "__main__":
     try:
         mode, *args = sys.argv[1:]
-        {"path": path, "railway": railway, "env": disposable_env, "compose": compose_file}[mode](*args)
+        {"path": path, "railway": railway, "env": disposable_env, "compose": compose_file, "keys": proof_keys, "clean-slate": clean_slate}[mode](*args)
     except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
         sys.exit("REFUSED: local " + mode + " validation failed")

@@ -64,6 +64,71 @@ instance_paths() {
   shift
   for d in "$@"; do local_path "$root" "$d" || return; done
 }
+# The proof lock serializes the parent and its staging/cutover subprocesses.
+proof_path_entry() {
+  local path=$1 root=$PROOF_PATH_ROOT identity
+  if [[ "$path" == "$STAGING" || "$path" == "$STAGING/"* ]]; then root=$STAGING; fi
+  local_path "$root" "$path" && identity=$(stat -c '%d %i' -- "$path") || return 1
+  printf '%s %s %s\n' "$PROOF_GENERATION" "$identity" "$path"
+}
+
+proof_path_record() {
+  local entry
+  local_path "$PROOF_PATH_ROOT" "$PROOF_PATH_ROOT/paths.journal" &&
+    entry=$(proof_path_entry "$1") &&
+    printf '%s\n' "$entry" >> "$PROOF_PATH_ROOT/paths.journal"
+}
+
+proof_path_owned() {
+  local entry
+  local_path "$PROOF_PATH_ROOT" "$PROOF_PATH_ROOT/paths.journal" &&
+    entry=$(proof_path_entry "$1") &&
+    [ "$(proof_path_journaled "$1")" = "$entry" ]
+}
+
+proof_path_journaled() {
+  local_path "$PROOF_PATH_ROOT" "$PROOF_PATH_ROOT/paths.journal" &&
+    awk -v generation="$PROOF_GENERATION" -v path="$1" '
+      $1 == generation && $4 == path { entry = $0 }
+      END { if (entry == "") exit 1; print entry }
+    ' "$PROOF_PATH_ROOT/paths.journal"
+}
+
+proof_dir() {
+  local dir=$1
+  if [ -e "$dir" ] || [ -L "$dir" ]; then
+    [ -d "$dir" ] && proof_path_owned "$dir"
+  else
+    local root=$PROOF_PATH_ROOT
+    if [[ "$dir" == "$STAGING" || "$dir" == "$STAGING/"* ]]; then root=$STAGING; fi
+    local_path "$root" "$dir" && mkdir -m 700 -- "$dir" && proof_path_record "$dir"
+  fi
+}
+
+proof_first_run() {
+  local root=$1 staging=$2 project current
+  python3 "$LIB_DIR/proof/local_check.py" clean-slate "$root" "$staging" || return 1
+  for project in runout-staging runout-proof runout-proof-offline; do
+    current=$(proof_inventory "$project") && [ -z "$current" ] || return 1
+  done
+}
+
+proof_keys_create() (
+  set -o noclobber
+  umask 077
+  local key value
+  for key in SECRET_KEY_BASE ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT; do
+    if [ "$key" = SECRET_KEY_BASE ]; then value=$(openssl rand -hex 64) || exit 1
+    else value=$(openssl rand -hex 32) || exit 1; fi
+    printf '%s=%s\n' "$key" "$value" || exit 1
+  done > "$1"
+)
+
+published_by() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]] &&
+    local_docker port "$1" 3000/tcp | grep -Fxq "127.0.0.1:$2"
+}
+
 disposable_checkout() {
   local root=$1 src=$2
   local_path "$root" "$src/.git" || return 1
@@ -131,9 +196,10 @@ compose_checked() {
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done
   shift
   [ -n "$port" ] && extra+=(--port "$port")
-  if [[ "$project" == runout-staging || "$project" == runout-proof ]]; then
+  if [[ "$project" == runout-staging || "$project" == runout-rehearsal ]]; then
     [ "$(local_docker network inspect --format '{{.Internal}}' runout-net)" = true ] || return 96
   fi
+  if [ "$project" = runout-proof ]; then extra+=(--networks db,egress); fi
   [ "$offline" = 1 ] && extra+=(--offline)
   local_path "$root" "$root" || return 96
   for path in "${files[@]}"; do
@@ -152,7 +218,7 @@ compose_checked() {
     echo "REFUSED: the compose configuration is not the expected disposable one: ${problems:-unreadable}" >&2
     return 96
   fi
-  if [ -n "${PROOF_GENERATION:-}" ] && [[ "$project" == runout-proof* ]]; then
+  if [ -n "${PROOF_GENERATION:-}" ] && [[ "$project" == runout-proof* || "$project" == runout-staging ]]; then
     proof_compose "$project" "$root" "${#files[@]}" "${files[@]}" "$@"
   else
     compose "${files[@]}" "$@"
@@ -186,6 +252,7 @@ proof_compose() {
   shift 3
   files=("${@:1:n}")
   shift "$n"
+  proof_path_owned "$root" || return 96
   local record=$root/.docker-resources
   proof_owned_inventory "$project" "$record" > /dev/null ||
     { echo "REFUSED: unrecorded Docker resources or inventory failure for $project" >&2; return 96; }
@@ -231,6 +298,7 @@ rc() {
   local files=(-f "$PROD/compose.yaml")
   [ -f "$PROD/public-tunnel.yml" ] && files+=(-f "$PROD/public-tunnel.yml")
   if proof_mode; then
+    proof_path_owned "$PROD" && proof_path_owned "$PROD/secrets" && proof_path_owned "$PROD/postgres" || return 96
     instance_paths "$PROD" "$PROD/secrets/db_password" "$PROD/.proof-navidrome" || return 96
     disposable_env "$PROD" proof || return 96
     [ ! -e "$PROD/spotify.env" ] && [ ! -L "$PROD/spotify.env" ] &&
@@ -242,13 +310,19 @@ rc() {
 }
 # Staging always uses the disposable preflight.
 rcs() {
+  if [ -n "${PROOF_GENERATION:-}" ]; then
+    proof_path_owned "$STAGING" && proof_path_owned "$STAGING/secrets" &&
+      proof_path_owned "$STAGING/postgres" || return 96
+  fi
   instance_paths "$STAGING" "$STAGING/runout.env" "$STAGING/secrets/db_password" || return 96
   [ ! -e "$STAGING/backup.env" ] && [ ! -L "$STAGING/backup.env" ] || return 96
   disposable_env "$STAGING" staging || return 96
   [ ! -e "$STAGING/spotify.env" ] && [ ! -L "$STAGING/spotify.env" ] || return 96
   compose_checked runout-staging "$STAGING" 3001 0 -f "$STAGING/compose.yaml" --env-file "$STAGING/instance.env" -- "$@"
 }
-rcr() { compose -f "$PROD/compose.yaml" --env-file "$REHEARSAL/instance.env" "$@"; }
+rcr() {
+  compose_checked runout-rehearsal "$REHEARSAL" 3002 0 -f "$REHEARSAL/compose.yaml" --env-file "$REHEARSAL/instance.env" -- "$@"
+}
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log()  { printf '%s  %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -333,6 +407,7 @@ json_project_name() { json_project_field name; }
 
 # Verify the on-disk link before authentication, then inspect the pinned environment.
 railway_status() {
+  if proof_mode; then proof_path_owned "$RAILWAY_LINK_DIR" || return 97; fi
   uuid "$RAILWAY_PROJECT_ID" && uuid "$RAILWAY_ENVIRONMENT" && [ -n "$RAILWAY_PROJECT_NAME" ] || return 97
   railway_local_link "$RAILWAY_LINK_DIR" "$RAILWAY_PROJECT_ID" "$RAILWAY_ENVIRONMENT" > /dev/null || return 97
   local status
@@ -365,6 +440,7 @@ if matches:
 }
 
 railway_linked() {
+  if proof_mode; then proof_path_owned "$RAILWAY_LINK_DIR" || return 97; fi
   railway_local_link "$RAILWAY_LINK_DIR" "$RAILWAY_PROJECT_ID" "$RAILWAY_ENVIRONMENT" > /dev/null || return 97
   (cd "$RAILWAY_LINK_DIR" && railway_clean "$@")
 }
@@ -419,7 +495,7 @@ railway_psql() { rw_ssh "$RAILWAY_DB_SERVICE" psql -X -A -t -q -v ON_ERROR_STOP=
 
 # Production's (or the profile instance's) Rails runner on Voyager, last line only.
 voyager_runner() { rc exec -T app bin/rails runner "$1" 2> /dev/null | sed '/^\s*$/d' | tail -n 1; }
-app_up() { curl -fsS -o /dev/null "http://127.0.0.1:$APP_PORT/up"; }
+app_up() { curl -q --noproxy '*' -fsS -o /dev/null "http://127.0.0.1:$APP_PORT/up"; }
 db_ready() { rc exec -T db pg_isready -U runout -d runout > /dev/null 2>&1; }
 
 # Voyager's app container: prints running, stopped, or unknown when Compose can't be asked. Callers
@@ -508,6 +584,30 @@ railway_db_identity() {
     (select value from ar_internal_metadata where key = 'environment') from pg_control_system()" |
     railway_psql | tr -d '\r') || return 1
   [ "$identity" = "$RAILWAY_DATABASE|$RAILWAY_DB_SYSTEM_ID|production" ]
+}
+
+db_container_mount() {
+  local cid=$1 project=$2 root=$3 actual
+  [[ "$cid" =~ ^[0-9a-f]{64}$ ]] && local_path "$root" "$root/postgres" || return 1
+  actual=$(local_docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}|{{.Type}}:{{.Source}}{{end}}{{end}}' "$cid") || return 1
+  [ "$actual" = "$project|db|bind:$root/postgres" ]
+}
+
+voyager_app_database_identity() {
+  local cid identity
+  cid=$(rc ps -q --no-trunc db) && db_container_mount "$cid" runout "$PROD" || return 1
+  identity=$(rollback_runner runner '
+    abort if ENV["PGHOSTADDR"].to_s != "" || ENV["PGSERVICE"].to_s != ""
+    configs = ActiveRecord::Base.configurations.configs_for(env_name: Rails.env, include_hidden: true)
+    %w[primary queue].zip(%w[runout runout_queue]).each do |name, database|
+      c = configs.find { |config| config.name == name }&.configuration_hash || abort
+      abort unless c[:host] == "db" && c[:database] == database && c.fetch(:port, 5432).to_s == "5432"
+      abort if c[:hostaddr] || c[:service]
+    end
+    c = ApplicationRecord.connection
+    puts [c.current_database, c.select_value("select system_identifier::text from pg_control_system()")].join("|")
+  ' 2>/dev/null | tail -n 1) || return 1
+  [ "$identity" = "runout|$VOYAGER_DB_SYSTEM_ID" ]
 }
 
 voyager_db_identity() {

@@ -152,17 +152,21 @@ stop_voyager_writers() {
 export_events() {
   local since file
   voyager_writers_fenced || fail "Voyager writer fence was lost"
+  if ! proof_mode; then
+    voyager_app_database_identity || fail "rollback Rails primary or queue target does not match the pinned Voyager database"
+  fi
   done_step R_export && return
   since=$(state_get started_C1)
   [ -n "$since" ] || fail "no freeze time in $STATE"
   file=$(mktemp "$MIGRATION/rollback-XXXXXXXX.ndjson") || fail "could not allocate an export file"
-  (set -o noclobber; rollback_runner archive:export_since SINCE="$since" FILE=- >| "$file" 2> "$file.log") ||
+  (set -o noclobber; rollback_runner archive:export_since SINCE="$since" FILE=- EXPECT_SOURCE_ID="$VOYAGER_DB_SYSTEM_ID" >| "$file" 2> "$file.log") ||
     { sed 's/^/    /' "$file.log"; fail "the export failed"; }
   sed 's/^/    /' "$file.log"
-  python3 -c 'import json,sys; l=open(sys.argv[1]).read().splitlines(); h=json.loads(l[0]); e=json.loads(l[-1]); assert h["type"]=="header" and e["type"]=="end"' "$file" ||
+  python3 -c 'import json,sys; l=open(sys.argv[1]).read().splitlines(); h=json.loads(l[0]); e=json.loads(l[-1]); assert h["type"]=="header" and e["type"]=="end" and h["database_identity"] == sys.argv[2]' "$file" "$VOYAGER_DB_SYSTEM_ID" ||
     fail "the export file is malformed"
   state_set rollback_file "$file"
   state_set rollback_sha "$(sha256sum < "$file" | cut -d ' ' -f1)"
+  state_set rollback_source "runout/$VOYAGER_DB_SYSTEM_ID"
   state_set rollback_destination "$(rollback_destination)"
   mark_done R_export
   pass "exported every user's events since $since to $file"
@@ -176,8 +180,9 @@ rollback_destination() {
 verify_rollback_export() {
   [[ "$file" == "$MIGRATION"/rollback-*.ndjson ]] && local_path "$MIGRATION" "$file" &&
     [ -f "$file" ] && [ "$(sha256sum < "$file" | cut -d ' ' -f1)" = "$(state_get rollback_sha)" ] &&
+    [ "$(state_get rollback_source)" = "runout/$VOYAGER_DB_SYSTEM_ID" ] &&
     [ "$(rollback_destination)" = "$(state_get rollback_destination)" ] ||
-    fail "rollback export path, checksum or destination does not match this attempt"
+    fail "rollback export path, checksum, source or destination does not match this attempt"
 }
 
 # Compare a fresh read-only export on resume. Only the export time may differ.
@@ -197,7 +202,7 @@ for line in sys.stdin:
 
 check_export_current() {
   local current saved
-  current=$(rollback_runner archive:export_since "SINCE=$(state_get started_C1)" FILE=- 2> /dev/null | export_fingerprint) ||
+  current=$(rollback_runner archive:export_since "SINCE=$(state_get started_C1)" FILE=- EXPECT_SOURCE_ID="$VOYAGER_DB_SYSTEM_ID" 2> /dev/null | export_fingerprint) ||
     fail "could not revalidate the fenced Voyager export"
   saved=$(export_fingerprint < "$file") || fail "could not read the recorded export"
   [ "$current" = "$saved" ] || fail "Voyager changed after the export; reconcile this attempt before merging"

@@ -20,6 +20,11 @@ STATE=$STAGING/state
 
 instance_paths "$STAGING" "$STATE" "$STAGING"/{compose.yaml,instance.env,runout.env,spotify.env,src,postgres,secrets} \
   "$STAGING/secrets"/{db_password,navidrome_token,navidrome_auth_header} || exit 2
+if [ -n "${PROOF_GENERATION:-}" ]; then
+  proof_path_owned "$STAGING" || exit 2
+  if [ -e "$STAGING/runout.env" ]; then proof_path_owned "$STAGING/secrets" || exit 2; fi
+  [ "$(state_get s6)" != navidrome ] || fail "proof staging already has a real Navidrome result"
+fi
 if [ -e "$STAGING/runout.env" ]; then disposable_env "$STAGING" staging || exit 2; fi
 
 on_exit() {
@@ -36,9 +41,14 @@ require docker git curl openssl
 [ ! -e "$STAGING/spotify.env" ] || fail "$STAGING/spotify.env must never exist"
 
 # S1. Code and image, from GitHub at the reviewed SHA (never from /srv/apps).
-mkdir -p "$STAGING/secrets"
+if [ -n "${PROOF_GENERATION:-}" ]; then
+  proof_dir "$STAGING/secrets" && proof_dir "$STAGING/src" && proof_dir "$STAGING/postgres" ||
+    fail "S1 could not prepare owned staging directories"
+else
+  mkdir -p "$STAGING/secrets"
+fi
 chmod 700 "$STAGING" "$STAGING/secrets"
-[ -d "$STAGING/src" ] || git clone -q "$REPO_URL" "$STAGING/src"
+[ -d "$STAGING/src/.git" ] || git clone -q "$REPO_URL" "$STAGING/src"
 disposable_checkout "$STAGING" "$STAGING/src" || fail "S1 unsafe staging checkout"
 git -C "$STAGING/src" fetch -q origin
 git -C "$STAGING/src" checkout -q --detach "$SHA"
@@ -68,10 +78,12 @@ rcs config --quiet || fail "S2 compose configuration invalid"
 pass "S2 configuration (new keys, Spotify off, no Spotify credentials)"
 
 # S3. Start it.
+# In proof mode rcs journals the full app and db IDs in .docker-resources after up.
 rcs up -d
-up() { [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: runout-staging:3000' http://127.0.0.1:3001/up)" = "200" ]; }
+APP_CID=$(rcs ps -q --no-trunc app)
+up() { [ "$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' -H 'Host: runout-staging:3000' http://127.0.0.1:3001/up)" = "200" ]; }
 wait_for 300 10 "staging's app" up || fail "S3 /up did not answer 200 within 5 minutes"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: runout-staging:3000' http://127.0.0.1:3001/)" = "403" ] || fail "S3 / should answer 403 under an internal name"
+[ "$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' -H 'Host: runout-staging:3000' http://127.0.0.1:3001/)" = "403" ] || fail "S3 / should answer 403 under an internal name"
 pass "S3 staging up: /up 200, the web UI refused under an internal name"
 
 runner() { rcs exec -T app bin/rails runner "$1" 2> /dev/null | sed '/^\s*$/d' | tail -n 1; }
@@ -99,12 +111,19 @@ arrived_since() { positive "$(processed_since "$1")"; }
 # The newest processed submission since a time: this run's (its id is kept in the state for a resumed run).
 latest_processed_since() { runner "puts ListenSubmission.where(user_id: \"$USER_ID\", state: \"processed\").where(\"received_at > ?\", Time.iso8601(\"$1\")).order(:received_at, :id).last&.id"; }
 S6_SINCE=$(now_utc)
+S6_DB=$(runner 'puts ApplicationRecord.connection.select_value("select system_identifier::text from pg_control_system()")')
+[[ "$S6_DB" =~ ^[0-9]+$ ]] || fail "S6 could not identify staging's database"
+if [ "$(state_get s6_sha)" != "$SHA" ] || [ "$(state_get s6_db)" != "$S6_DB" ]; then
+  state_set s6 ""
+  state_set s6_submission ""
+fi
 if [ "${STAGING_SYNTHETIC:-0}" = 1 ]; then
   if [ -z "$(state_get s6)" ] || [ -z "$(state_get s6_submission)" ]; then
     HDR=$STAGING/secrets/navidrome_auth_header
     (umask 077 && printf 'Authorization: Token %s\n' "$(cat "$STAGING/secrets/navidrome_token")" > "$HDR")
     BODY=$(printf '{"listen_type":"single","payload":[{"listened_at":%s,"track_metadata":{"artist_name":"Staging Proof","track_name":"Synthetic %s","release_name":"Proof","additional_info":{"submission_client":"Runout proof","duration_ms":200000}}}]}' "$(date +%s)" "$(openssl rand -hex 4)")
-    CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: runout-staging:3000' -H "@$HDR" -H 'Content-Type: application/json' --data "$BODY" http://127.0.0.1:3001/api/listenbrainz/1/submit-listens)
+    published_by "$APP_CID" 3001 || fail "S6 staging loopback publication was not verified"
+    CODE=$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' -H 'Host: runout-staging:3000' -H "@$HDR" -H 'Content-Type: application/json' --data "$BODY" http://127.0.0.1:3001/api/listenbrainz/1/submit-listens)
     rm -f "$HDR"
     [ "$CODE" = 200 ] || fail "S6 the synthetic scrobble answered $CODE, not 200"
     wait_for 300 10 "the synthetic submission to be processed" arrived_since "$S6_SINCE" || fail "S6 the synthetic scrobble was not processed within 5 minutes"
@@ -133,6 +152,8 @@ positive "$(runner "s = ListenSubmission.find($SUB_ID); ats = Array(JSON.parse(s
   fail "S6 this run's submission produced no play"
 [ "$(runner 'puts ListenSubmission.where(state: %w[failed rejected]).count')" = "0" ] || fail "S6 a submission failed or was rejected"
 [ "$(runner 'puts ListeningPoll.count')" = "0" ] || fail "S6 staging polled Spotify"
+state_set s6_sha "$SHA"
+state_set s6_db "$S6_DB"
 pass "S6 a $(state_get s6) Navidrome scrobble became one play; no failure; Spotify untouched"
 
 # Until the cutover: Navidrome keeps what it can't deliver and retries, so plays from now until C8 arrive in production.
