@@ -63,11 +63,14 @@ module HistoryImport
       observed = LastfmEntries.observed(@window.user_id, @range.begin, @range.end)
       observed_by_second = observed.group_by { |o| o.played_at.to_i }
       @linker = LastfmLinker.new(user_id: @window.user_id, range: @range, fetch: @fetch, now: @now)
+      @observed_found = []
+      @observed_missing = []
       refuse_mass_disappearance!(staged, stored_by_second, observed_by_second)
       (staged.keys | stored_by_second.keys | observed_by_second.keys).sort.each do |t|
         reconcile_second(t, staged.fetch(t, []), stored_by_second.fetch(t, []), observed_by_second.fetch(t, []))
       end
 
+      LastfmEntries.mark_missing!(@observed_missing, @observed_found, now: @now)
       inserted = @inserts.each_slice(WindowCommitter::BATCH).flat_map { |batch| Scrobble.insert_all!(batch, returning: %w[id]).rows.flatten }
       ActiveSupport::Notifications.instrument(EVENT, window_id: @window.id, fetch_id: @fetch.id, intended: @inserts, inserted_ids: inserted)
       verify!(stored, observed, staged, inserted)
@@ -169,8 +172,9 @@ module HistoryImport
     end
 
     # Last.fm's reports kept as observations (LastfmEntries) pair with fetched plays like stored plays,
-    # after them. One that the snapshot lacks is left alone: it attests another source's play, which
-    # Last.fm can't remove or dispute. A fetched play with no pair goes through LastfmLinker: inserted,
+    # after them. One that the snapshot lacks attests another source's play, which Last.fm can't
+    # remove or dispute: it is only marked missing from Last.fm, so it stops counting on Last.fm's side,
+    # and unmarked if Last.fm reports it again. A fetched play with no pair goes through LastfmLinker: inserted,
     # or linked to another source's play, or held; held too when its second has a Last.fm observation
     # the snapshot no longer reports as it was (a report edited on Last.fm).
     def reconcile_second(t, staged, stored, observed = [])
@@ -197,6 +201,8 @@ module HistoryImport
       @summary[:matched] += matched.size
       @summary[:matched_observed] += matched_observed.size if matched_observed.any?
       @summary[:observed_missing] += unmatched_observed.size if unmatched_observed.any?
+      @observed_found.concat(matched_observed.select(&:missing).map(&:observation_id))
+      @observed_missing.concat(unmatched_observed.reject(&:missing).map(&:observation_id))
       matched.each { |s| s.removed_at ? reappeared!(s) : seen!(s) }
       taken = [ stored.map(&:seq).max, @other_slots[t] ].compact.max
       next_seq = taken ? taken + 1 : 0

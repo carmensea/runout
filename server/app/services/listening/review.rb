@@ -25,8 +25,10 @@ module Listening
     # A report held as a possible retry (Listening::Recorder) is the earlier report's play, sent again
     # with new tags: it becomes `duplicate`, attests nothing, and the earlier report counts one more
     # sighting. The play is the earlier one, unchanged.
+    # With several candidates (a changed Last.fm report), the earlier report is the chosen candidate's.
     def duplicate!(observation, scrobble_id, by:, source: "person", **details)
-      earlier_id = observation.match_evidence.dig("earlier", "observation_id")
+      chosen = Array(observation.match_evidence["candidates"]).find { |c| c["scrobble_id"] == scrobble_id && c["observation_id"] }
+      earlier_id = chosen&.dig("observation_id") || observation.match_evidence.dig("earlier", "observation_id")
       decide(observation, by, source: source, earlier_observation_id: earlier_id, **details) do |o|
         raise Invalid, "not a possible retry" unless possible_retry?(o)
         raise Invalid, "not one of the candidates" unless Array(o.match_evidence["candidates"]).any? { |c| c["scrobble_id"] == scrobble_id }

@@ -85,11 +85,11 @@ module Api
     end
 
     # POST /api/listening-sources/lastfm/sync: starts one Last.fm synchronisation from where the last
-    # import or sync stopped (HistoryImport::ManualSync). 404 for anyone it isn't switched on for. A
+    # import or sync stopped (HistoryImport::ManualSync). 404 unless its switch, history storage and
+    # the account's listing all hold. A
     # second click while a run is active starts nothing and answers with that run.
     def sync_lastfm
       return render(json: { error: "not_found" }, status: :not_found) unless HistoryImport::ManualSync.available?(Current.user)
-      return render(json: { error: "storage_disabled" }, status: :conflict) unless HistoryImport.enabled?
 
       run, started = HistoryImport::ManualSync.start!(Current.user)
       render json: { started: started, runId: run&.id, sources: Listening::SourceStatus.for(Current.user) }, status: started ? :accepted : :ok

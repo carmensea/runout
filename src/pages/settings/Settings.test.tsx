@@ -592,7 +592,7 @@ describe('Settings: Sync from Last.fm', () => {
   it('starts one sync however often it is clicked, then shows it running', async () => {
     const user = userEvent.setup();
     const sources = fakeSourcesApi(withSync({
-      storageEnabled: true, canStart: true, reason: null, syncedThrough: '2026-11-04T12:00:00Z', activeRun: null,
+      canStart: true, reason: null, syncedThrough: '2026-11-04T12:00:00Z', activeRun: null,
       lastRun: { id: 3, kind: 'sync', state: 'completed', startedAt: '2026-11-04T11:00:00Z', finishedAt: '2026-11-04T11:05:00Z', from: null, to: null, added: 12, linked: { spotify: 30, held: 1 }, error: null },
     }));
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
@@ -603,11 +603,21 @@ describe('Settings: Sync from Last.fm', () => {
     expect(await within(section).findByRole('button', { name: 'Syncing from Last.fm' })).toBeDisabled();
   });
 
-  it('says why it can’t start while history storage is off', async () => {
-    const sources = fakeSourcesApi(withSync({ storageEnabled: false, canStart: false, reason: 'storage_disabled', syncedThrough: null, activeRun: null, lastRun: null }));
+  it('stays disabled after a start until the refreshed status shows the run', async () => {
+    const user = userEvent.setup();
+    const initial = withSync({ canStart: true, reason: null, syncedThrough: null, activeRun: null, lastRun: null });
+    const sources = { ...fakeSourcesApi(initial), syncLastfm: async () => initial }; // the status hasn't caught up yet
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
     const section = await screen.findByRole('region', { name: 'Listening sources' });
-    expect(await within(section).findByText(/Storing Last.fm history is switched off/)).toBeInTheDocument();
+    await user.click(await within(section).findByRole('button', { name: 'Sync from Last.fm' }));
+    expect(await within(section).findByRole('button', { name: 'Syncing from Last.fm' })).toBeDisabled();
+  });
+
+  it('says why it can’t start yet', async () => {
+    const sources = fakeSourcesApi(withSync({ canStart: false, reason: 'not_imported', syncedThrough: null, activeRun: null, lastRun: null }));
+    renderApp({ ...connectedApi(), sources }, '/settings#sources');
+    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    expect(await within(section).findByText(/hasn’t been fully imported yet/)).toBeInTheDocument();
     expect(within(section).getByRole('button', { name: 'Sync from Last.fm' })).toBeDisabled();
   });
 });

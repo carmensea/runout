@@ -260,13 +260,13 @@ again over the same range changes nothing.
 |---|---|
 | `LASTFM_HISTORY_STORAGE_ENABLED=true` | Storing Last.fm history at all. Needed by everything below. |
 | `LASTFM_SYNC_ENABLED=true` | The "Sync from Last.fm" button and `POST /api/listening-sources/lastfm/sync`. |
-| `LASTFM_SYNC_ALLOWED_USERNAMES=<your Last.fm username>` | Who sees the button (comma-separated, any case). Empty: nobody. Everyone else gets 404. |
+| `LASTFM_SYNC_ALLOWED_USERNAMES=<your Last.fm username>` | Who sees the button (comma-separated, any case). Empty: nobody. Unless all three of these hold, the button is hidden and the endpoint answers 404. |
 | `LASTFM_SYNC_AUTOMATIC=true` | The recurring tick (every 30 minutes, daily catch-up, weekly comparison). Leave it off for a sync by hand only. |
 
 Storage on alone no longer schedules anything; it allows syncs started by hand (the button,
 `bin/rails sync:run`).
 
-**1. Dry run (read-only).** Reads Last.fm over the same range, paced, and writes nothing; it needs no
+**1. Dry run (read-only).** Reads Last.fm over the same range, paced in memory, and writes nothing to the database (not even the shared request-pacing row); it needs no
 switch:
 
 ```sh

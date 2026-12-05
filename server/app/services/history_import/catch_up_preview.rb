@@ -12,8 +12,8 @@ module HistoryImport
   # - disputed: its second holds Last.fm plays the snapshot no longer has (a reconciliation dispute);
   # - new: a new Last.fm play.
   #
-  # Needs no storage switch: nothing is written. The request pacer's shared slot row is the only
-  # database write, as for any Last.fm request.
+  # Needs no storage switch: nothing is written to the database. Requests are paced in memory
+  # (Lastfm::LocalPacer), one per second by default, instead of through the shared pacing row.
   class CatchUpPreview
     Row = Data.define(:played_at, :occurrence, :variant_hash, :artist_name, :track_name, :album_name)
     Variant = Data.define(:artist_name, :track_name, :track_id)
@@ -42,7 +42,11 @@ module HistoryImport
 
     private
 
-    def client = @client ||= Lastfm::Config.client(**Lastfm::Client::BACKGROUND_OPTIONS)
+    # Paced in memory (Lastfm::LocalPacer), so not even the shared pacing slot is written.
+    def client
+      @client ||= Lastfm::Config.client(**Lastfm::Client::BACKGROUND_OPTIONS,
+                                        pacer: Lastfm::LocalPacer.new(interval: ENV.fetch("LASTFM_MIN_REQUEST_INTERVAL", Lastfm::RequestPacer::DEFAULT_INTERVAL).to_f))
+    end
 
     def reason
       reason = HistoryImport.enabled? ? Sync.ineligible_reason(@user) : :storage_disabled

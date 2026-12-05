@@ -1,7 +1,7 @@
 module HistoryImport
   # The background half of the constant-cost status (docs/milestone-2-plan.md §15.7): counts the
   # Last.fm plays present in every committed period of a user (LastfmEntries.present_count: its own
-  # plays and its linked or held reports), in one statement, and records the
+  # plays and the reports it still lists), in one statement, and records the
   # result (present_count) and whether it disagrees with the period's committed_count
   # (count_mismatch_at, kept from the first time it was seen). SyncStatus reads those, so status
   # requests never count plays.
@@ -19,7 +19,8 @@ module HistoryImport
                        WHERE s.user_id = w2.user_id AND s.source = 'lastfm' AND s.removed_at IS NULL
                          AND s.played_at >= w2.window_from AND s.played_at < w2.window_to)
                      + (SELECT COUNT(*) FROM listening_observations o
-                         WHERE o.user_id = w2.user_id AND o.provider = 'lastfm' AND o.link_state IN ('linked', 'pending_review')
+                         WHERE o.user_id = w2.user_id AND o.provider = 'lastfm' AND o.link_state IN ('linked', 'pending_review', 'duplicate')
+                           AND o.later_values->>'missing_from_lastfm' IS NULL
                            AND o.reported_at >= w2.window_from AND o.reported_at < w2.window_to) AS present
                 FROM import_windows w2
                WHERE w2.user_id = :user AND w2.state = 'committed') c

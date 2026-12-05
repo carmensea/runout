@@ -169,6 +169,64 @@ class HistoryImport::LastfmReverseRuleTest < ActiveSupport::TestCase
     assert_equal "changed_lastfm_report", held.match_evidence["reason"]
     assert_equal 1, plays("Song").count + plays("Song (Edited)").count
     assert_equal :duplicate, Listening::Review.link!(held, held.match_evidence.dig("earlier", "scrobble_id"), by: @user)
+    assert_equal 1, HistoryImport::LastfmEntries.present_count(@user.id, T, T + 1),
+                 "one Last.fm report, as Last.fm counts it: the edit counts in place of the report it replaced"
+  end
+
+  test "two edited reports in one second offer both earlier reports; the chosen one is the one confirmed" do
+    a = spotify!(T + 200.4, track: "Alpha").observation.scrobble
+    b = spotify!(T + 200.4 + 0.5, track: "Beta").observation.scrobble
+    lastfm!(T, track: "Alpha")
+    lastfm!(T, track: "Beta")
+    sync_at!(T + 1.hour)
+    assert_equal [ a.id, b.id ].sort, lastfm_reports("linked").pluck(:scrobble_id).sort
+    earlier_b = lastfm_reports("linked").find_by(scrobble_id: b.id)
+    @fake.plays.each_index { |i| @fake.replace_at(i, track: "#{@fake.plays[i].track} (Edit)") if @fake.plays[i].played_at == T }
+
+    sync_at!(T + 2.hours)
+    held = lastfm_reports("pending_review").order(:id).to_a
+    assert_equal 2, held.size
+    assert held.all? { |h| h.match_evidence["candidates"].map { |c| c["scrobble_id"] }.sort == [ a.id, b.id ].sort }, "all plausible, none guessed"
+    assert held.none? { |h| h.match_evidence.key?("earlier") }
+    beta = held.find { |h| h.name_variant.track_name == "Beta (Edit)" }
+    assert_equal :duplicate, Listening::Review.link!(beta, b.id, by: @user)
+    assert_equal earlier_b.times_seen + 1, earlier_b.reload.times_seen, "the chosen candidate's report"
+    assert_equal 2, Scrobble.where(user: @user).where("played_at >= ?", T).count
+  end
+
+  test "a linked report deleted on Last.fm stops counting on Last.fm's side; the other source's play stays" do
+    spotify = spotify!(T + 200.4).observation.scrobble
+    lastfm!(T)
+    sync_at!(T + 1.hour)
+    removed = @fake.plays.select { |p| p.played_at == T }
+    @fake.remove_if { |p| p.played_at == T }
+
+    sync_at!(T + 2.hours)
+    report = lastfm_reports("linked").sole
+    assert report.later_values["missing_from_lastfm"]
+    assert_nil spotify.reload.removed_at
+    HistoryImport::CountCheck.run!(@user.id)
+    assert ImportWindow.live.where(user: @user).all? { |w| w.count_mismatch_at.nil? }, "no lasting count difference"
+
+    @fake.add(removed.first)
+    sync_at!(T + 3.hours)
+    assert_nil report.reload.later_values, "reported again: counted again"
+    HistoryImport::CountCheck.run!(@user.id)
+    assert ImportWindow.live.where(user: @user).all? { |w| w.count_mismatch_at.nil? }
+  end
+
+  test "Last.fm commits take the same per-user lock as Spotify and Navidrome reports" do
+    seen = []
+    callback = ->(*, payload) { seen << payload[:sql] if payload[:sql].include?("pg_advisory_xact_lock") }
+    spotify!(T + 200.4)
+    lastfm!(T)
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { sync_at!(T + 1.hour) }
+    assert seen.any? { |sql| sql.include?("history:#{@user.id}") }, "the commit took the history lock"
+    assert_equal "history:#{@user.id}", format(Listening::Recorder::LOCK, @user.id)
+    assert_raises(HistoryImport::Sync::Busy) do
+      HistoryImport::Sync.start!(@user, kind: "sync")
+      HistoryImport::Sync.start!(@user, kind: "sync")
+    end
   end
 
   test "the dry run reports what the sync then does, and writes nothing" do
@@ -192,6 +250,23 @@ class HistoryImport::LastfmReverseRuleTest < ActiveSupport::TestCase
     assert_equal "lastfm", plays("New one").sole.source
     again = HistoryImport::CatchUpPreview.new(user: @user, client: stub_client).call
     assert_equal({ already_present: 4 }, again.counts)
+  end
+
+  test "the dry run's own client paces in memory: not even the shared pacing slot is written" do
+    lastfm!(T)
+    travel_to T + 1.hour
+    slots = -> { ActiveRecord::Base.connection.select_value("SELECT count(*) FROM api_request_slots").to_i }
+    before = [ slots.call, ActiveRecord::Base.connection.select_value("SELECT max(updated_at) FROM api_request_slots") ]
+    with_env("LASTFM_MIN_REQUEST_INTERVAL" => "0") { assert_equal({ new: 1 }, HistoryImport::CatchUpPreview.new(user: @user).call.counts) }
+    assert_equal before, [ slots.call, ActiveRecord::Base.connection.select_value("SELECT max(updated_at) FROM api_request_slots") ]
+  end
+
+  def with_env(vars)
+    old = vars.keys.to_h { |k| [ k, ENV[k] ] }
+    vars.each { |k, v| ENV[k] = v }
+    yield
+  ensure
+    old.each { |k, v| ENV[k] = v }
   end
 
   test "history before any other source's plays is committed exactly as before" do

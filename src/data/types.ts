@@ -580,7 +580,6 @@ export interface LastfmSyncRun {
  * for. `reason` says why it can't start (storage_disabled, not_imported, paused, not_linked, not_allowed, busy).
  */
 export interface LastfmSync {
-  storageEnabled: boolean;
   canStart: boolean;
   reason: string | null;
   syncedThrough: string | null;

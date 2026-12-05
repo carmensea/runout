@@ -42,14 +42,15 @@ class LastfmSyncButtonTest < ActionDispatch::IntegrationTest
     assert_equal 1, ImportRun.count, "nothing started"
   end
 
-  test "the listed account (any case) sees it; with storage off it says so and starts nothing" do
+  test "the listed account (any case) sees it, but only with history storage on: hidden and 404 otherwise" do
     imported!
     switch_on!([ " LISTENER " ])
+    assert_equal [ true, nil ], lastfm_status["sync"].values_at("canStart", "reason")
+
     Rails.configuration.x.history_import_enabled = "false"
-    assert_equal [ false, false, "storage_disabled" ], lastfm_status["sync"].values_at("storageEnabled", "canStart", "reason")
+    assert_nil lastfm_status["sync"]
     sync!
-    assert_response :conflict
-    assert_equal "storage_disabled", response.parsed_body["error"]
+    assert_response :not_found
     assert_equal 1, ImportRun.count
   end
 

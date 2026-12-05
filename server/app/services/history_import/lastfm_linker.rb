@@ -73,15 +73,17 @@ module HistoryImport
                                .where(played_at: (@range.begin - LOOKAROUND)...(@range.end + LOOKAROUND)).exists?
     end
 
-    # Held with the earlier report as the candidate; a person confirms it as the same report
-    # (Listening::Review.duplicate!) or keeps it separate.
+    # Held with every earlier report of that second that attests a play as a candidate; a person
+    # confirms which one it is (Listening::Review.duplicate!) or keeps it separate. Earlier reports
+    # still waiting for review attest no play, so they are not offered: those are decided on their own.
     def changed_report(observed)
-      earlier = observed.first
-      candidate = { scrobble_id: earlier.scrobble_id, source: LastfmEntries::PROVIDER, observation_id: earlier.observation_id,
-                    reported_at: earlier.played_at.utc.iso8601(3), identity: "possible_retry" }
-      Listening::CrossSource::Decision.new(action: :review, scrobble_id: nil,
-                                           evidence: { rule: RULE, reason: "changed_lastfm_report", candidates: earlier.scrobble_id ? [ candidate ] : [],
-                                                       earlier: candidate })
+      candidates = observed.select(&:scrobble_id).map do |o|
+        { scrobble_id: o.scrobble_id, source: LastfmEntries::PROVIDER, observation_id: o.observation_id,
+          reported_at: o.played_at.utc.iso8601(3), identity: "possible_retry" }
+      end
+      evidence = { rule: RULE, reason: "changed_lastfm_report", candidates: candidates }
+      evidence[:earlier] = candidates.first if candidates.size == 1
+      Listening::CrossSource::Decision.new(action: :review, scrobble_id: nil, evidence: evidence)
     end
 
     def observe!(row, variant, decision)

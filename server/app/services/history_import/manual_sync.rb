@@ -10,7 +10,7 @@ module HistoryImport
   # - LASTFM_SYNC_ALLOWED_USERNAMES: the Last.fm usernames (of the user's linked Last.fm identity,
   #   case-insensitive) who may use it; empty means nobody. Everyone else sees no button and gets 404;
   # - LASTFM_HISTORY_STORAGE_ENABLED: storing Last.fm history at all (HistoryImport). Without it the
-  #   button shows, says so, and starts nothing.
+  #   button is hidden and the endpoint answers 404, as for anyone not listed.
   #
   # One run at a time per user (ImportRun's unique active index): a second click while a sync, import
   # or check runs starts nothing and reports the run in progress.
@@ -25,9 +25,10 @@ module HistoryImport
       Array(Rails.configuration.x.lastfm_sync_allowed_usernames).map { |name| Lastfm::AccountPolicy.normalize(name) }.reject(&:empty?).uniq
     end
 
-    # The switch is on and the user's linked Last.fm account is one of the listed ones.
+    # All three gates hold: this switch, history storage, and the user's linked Last.fm account is
+    # one of the listed ones. Otherwise the button is hidden and the endpoint answers 404.
     def available?(user)
-      return false unless enabled? && user
+      return false unless enabled? && HistoryImport.enabled? && user
 
       identity = Identity.find_by(user_id: user.id, provider: Identity::LASTFM)
       identity.present? && identity.revoked_at.nil? && allowed_usernames.include?(Lastfm::AccountPolicy.normalize(identity.username))
@@ -53,10 +54,8 @@ module HistoryImport
       active = ImportRun.active.where(user_id: user.id).order(:created_at).last
       last = runs.where(state: %w[completed failed cancelled]).order(:finished_at).last
       frontier = ImportWindow.live.where(user_id: user.id).maximum(:window_to)
-      reason = if !HistoryImport.enabled? then "storage_disabled"
-      elsif active.nil? then Sync.ineligible_reason(user)&.to_s
-      end
-      { storageEnabled: HistoryImport.enabled?, canStart: reason.nil? && active.nil?, reason: reason,
+      reason = Sync.ineligible_reason(user)&.to_s if active.nil?
+      { canStart: reason.nil? && active.nil?, reason: reason,
         syncedThrough: frontier&.iso8601, activeRun: active && run_json(active), lastRun: last && run_json(last) }
     end
 

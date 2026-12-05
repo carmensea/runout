@@ -131,15 +131,20 @@ function LastfmSyncControls({ sync, onChanged }: { sync: LastfmSync; onChanged()
   const { api, fmt, timeZone } = useAppData();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // After a start, the last run as it was then: the button stays disabled until the refreshed status
+  // shows the new run (or a newer finished one).
+  const [startedAfter, setStartedAfter] = useState<number | null | undefined>(undefined);
+  const waiting = startedAfter !== undefined && !sync.activeRun && (sync.lastRun?.id ?? null) === startedAfter;
   const run = sync.activeRun ?? sync.lastRun;
   const at = (iso: string | null | undefined) => (iso ? fmt.dateTime(iso, timeZone) : 'Not yet');
 
   async function start() {
-    if (pending) return;
+    if (pending || waiting) return;
     setPending(true);
     setError(null);
     try {
       await api.sources.syncLastfm();
+      setStartedAfter(sync.lastRun?.id ?? null);
       onChanged();
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
@@ -166,8 +171,8 @@ function LastfmSyncControls({ sync, onChanged }: { sync: LastfmSync; onChanged()
       </span>
       {!sync.activeRun && sync.reason && <span className={styles.note}>{LASTFM_SYNC_REASONS[sync.reason] ?? 'Syncing from Last.fm can’t start right now.'}</span>}
       <div className={styles.actions}>
-        <button type="button" className={stateStyles.primary} disabled={pending || !sync.canStart} onClick={start}>
-          {pending || sync.activeRun ? 'Syncing from Last.fm' : 'Sync from Last.fm'}
+        <button type="button" className={stateStyles.primary} disabled={pending || waiting || !sync.canStart} onClick={start}>
+          {pending || waiting || sync.activeRun ? 'Syncing from Last.fm' : 'Sync from Last.fm'}
         </button>
       </div>
       {error && <p role="alert" className={styles.error}>{error}</p>}

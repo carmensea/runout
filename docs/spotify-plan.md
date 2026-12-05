@@ -145,14 +145,32 @@ A play never waits for metadata.
 - **Re-runs:** each Last.fm observation's event id is its second, variant hash and occurrence. The
   reconciler pairs fetched plays with Last.fm's observations as with its own plays
   (`HistoryImport::LastfmEntries`), so a second check of the same range writes nothing.
-- **Counts:** what Last.fm should report for a period is its present plays plus its linked and held
-  observations; window counts, the nightly count check and the weekly comparison use that.
-- **Never:** a Last.fm observation the snapshot no longer lists is left alone (Last.fm can't remove or
+- **Counts:** what Last.fm should report for a period is its present plays plus its Last.fm
+  observations it still lists; window counts, the nightly count check and the weekly comparison use that.
+- **Never:** a Last.fm observation the snapshot no longer lists never removes or changes the play (Last.fm can't remove or
   dispute another source's play). A Last.fm report that changed after it was linked (edited on Last.fm)
   is held (`changed_lastfm_report`; "Same play" marks it a duplicate), never added again.
-- **Not covered:** a Navidrome listen whose Last.fm scrobble came from another client, at another
-  second, is held, not linked. History from before any other source's plays is committed without
-  comparison, as before.
+- **Deleted on Last.fm:** a linked or held report that a later check no longer finds is marked
+  `missing_from_lastfm` and stops counting on Last.fm's side (so counts don't drift), and is unmarked if
+  Last.fm reports it again. The play it attests is never touched.
+- **Accepted limitations** (conservative by choice; the owner prefers holding or a rare extra play to
+  a wrong merge):
+  - *Two listens, each seen by only one provider.* Spotify reports a track's length, not time heard,
+    so its start can't be pinned down. A 200 s track heard 100 s and scrobbled to Last.fm at T, then
+    replayed and heard 100 s with only the replay in Spotify (ending T+200), puts Last.fm's T inside the
+    replay's span: they link, and one listen is lost. It needs Spotify to miss the first listen and
+    Last.fm to miss the second; when both providers have both, each listen keeps its own play (a play
+    is attested once per provider, oldest first).
+  - *Missed matches make two plays.* A Last.fm stamp outside the windows (Last.fm stamping the end,
+    which Spotify's own Last.fm scrobbling doesn't do, or a long clock offset), or artist/title strings
+    that differ beyond normalisation ("feat." credits, translations), find no candidate and become a
+    second play. Nothing is merged on time alone.
+  - A Navidrome listen whose Last.fm scrobble came from another client, at another second, is held,
+    not linked.
+- History from before any other source's plays is committed without comparison, as before.
+- **Concurrency:** window commits take the same per-user advisory lock (`history:<user>`) as Spotify,
+  Navidrome and review writes, so they never interleave; a user has at most one active sync (a unique
+  index), and redelivered job steps stop on a stale token.
 - Switching it on: "Sync from Last.fm" (`docs/real-import-runbook.md`, "Catching up from Last.fm").
 
 ## 6. Stages
