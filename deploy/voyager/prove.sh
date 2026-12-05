@@ -30,7 +30,8 @@
 # Needs: the owner's latest backup copied here first, on the owner's own machine:
 #   deploy/voyager/fetch-backup.sh proof --repo … --key … --voyager boss@<voyager>
 # Optional environment: PROOF_KEYS_FILE (default /srv/services/runout/runout.env, §2.3), RAILWAY_WORKSPACE (for
-# `railway init`), KEEP_STAGING=1 (teardown leaves staging running for Navidrome), SAAS_HOST, SAAS_TARGET,
+# `railway init`), PROVE_DEFER_R=1 (run every phase but r, recorded as deferred: the proof stays INCOMPLETE, exit 4,
+# until a later run without it, after fetch-backup.sh proof, runs phase r alone), KEEP_STAGING=1 (teardown leaves staging running for Navidrome), SAAS_HOST, SAAS_TARGET,
 # SAAS_FALLBACK (saas-check.sh resolve, once the custom hostname is Active and a tunnel answers),
 # CLOUDFLARED_IMAGE (offline ingress tests; default cloudflare/cloudflared:latest).
 set -uo pipefail
@@ -145,6 +146,7 @@ declare -A MSG=(
   [phase_b]="phase b: recovery on staging"
   [phase_c]="phase c: exposure audit"
   [phase_r]="phase r: the real backup, offline"
+  [r_deferred]="phase r deferred (PROVE_DEFER_R=1): no backup copied yet. The proof is INCOMPLETE until phase r passes"
   [phase_d]="phase d: migration rehearsal (synthetic data)"
   [phase_e]="phase e: rollback rehearsal"
   [phase_f]="phase f: teardown"
@@ -204,13 +206,14 @@ sys.exit(1 if on or present else 0)' "$@"
 phase() {
   local id=$1 started status
   shift
-  if [ "$(state_get "phase_$id")" = PASS ]; then log "PHASE $id already PASS; skipped"; return 0; fi
+  # A phase that passed for this release stays passed, even after the teardown removed its resources.
+  if [ "$(state_get "phase_$id")" = PASS ] && [ "$(state_get "phase_${id}_sha")" = "$SHA" ]; then log "PHASE $id already PASS for this release; skipped"; return 0; fi
   log "PHASE $id: ${MSG[phase_$id]}"
   started=$(date +%s)
   ( "$@" )
   status=$?
   if [ "$status" = 0 ]; then
-    state_set "phase_$id" PASS; record "phase_$id" PASS $(( $(date +%s) - started ))
+    state_set "phase_$id" PASS; state_set "phase_${id}_sha" "$SHA"; record "phase_$id" PASS $(( $(date +%s) - started ))
   else
     state_set "phase_$id" FAIL; record "phase_$id" FAIL $(( $(date +%s) - started )); OVERALL=1
   fi
@@ -457,7 +460,9 @@ print(" ".join(sorted(set(bad))))'); then
 # The two images phase r uses, present before it starts and pinned by ID: phase r never pulls or builds.
 pin_images() {
   local id
-  docker image inspect "runout:$SHA" > /dev/null 2>&1 || { log "FAIL  images: runout:$SHA is missing (phase a builds it)"; return 1; }
+  # Phase a builds the image; a later run for phase r alone (after a teardown) builds it from this clean checkout.
+  docker image inspect "runout:$SHA" > /dev/null 2>&1 || docker build -q -t "runout:$SHA" "$(git -C "$HERE" rev-parse --show-toplevel)" > /dev/null ||
+    { log "FAIL  images: runout:$SHA is missing and could not be built"; return 1; }
   docker image inspect postgres:18 > /dev/null 2>&1 || docker pull -q postgres:18 > /dev/null || { log "FAIL  images: could not pull postgres:18"; return 1; }
   id=$(docker image inspect -f '{{.Id}}' "runout:$SHA") && [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] && state_set img_app "$id" || return 1
   id=$(docker image inspect -f '{{.Id}}' postgres:18) && [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] && state_set img_db "$id" || return 1
@@ -862,7 +867,12 @@ proof_final_dump() {
 }
 
 phase_d() {
-  [ "$(state_get phase_r)" = PASS ] && [ -f "$PMIG/rehearsal.result" ] || no d_project "needs phase r (the real backup, offline)"
+  # Phase r passed, or was deferred: then a proof-only marker, which only cutover.sh in proof mode accepts.
+  if [ "$(state_get phase_r)" != PASS ]; then
+    [ "$(state_get r_deferred)" = 1 ] || no d_project "needs phase r (the real backup, offline), or PROVE_DEFER_R=1"
+    printf '%s\n' result=PROOF_DEFERRED "proof run: phase r deferred; not a rehearsal" > "$PMIG/rehearsal.result"
+  fi
+  [ -f "$PMIG/rehearsal.result" ] || no d_project "no rehearsal result"
   phase_d_project
   in_proof proof_railway_setup || exit 1
   in_proof proof_railway_variables || exit 1
@@ -1038,8 +1048,7 @@ teardown() {
   if [ "${KEEP_STAGING:-0}" != 1 ]; then
     if rcs stop > /dev/null 2>&1; then ok f_staging; else bad f_staging "could not stop staging"; okall=1; fi
   fi
-  # What was torn down no longer counts as passed: a later run starts those phases again.
-  for f in a b r d e; do state_set "phase_$f" ""; done
+  # Passed phases stay passed for this release (phase_<x>_sha); only the resources' own progress is reset.
   for f in r_restored done_railway_services done_railway_seed done_final_dump done_events; do state_set "$f" ""; done
   if [ "$okall" = 0 ]; then record phase_f PASS; state_set phase_f PASS; else record phase_f FAIL; state_set phase_f FAIL; echo "Resources left:"; resources_left; fi
   return "$okall"
@@ -1066,6 +1075,9 @@ report() {
     echo "Release: $SHA"
     echo "Railway CLI: ${version:-unknown}"
     echo "Written: $(now_utc)"
+    if [ "$(state_get phase_r)" != PASS ] && [ "$(state_get r_deferred)" = 1 ]; then
+      echo "Status: INCOMPLETE: phase r (the owner's real backup, offline) is deferred; the proof is not complete until it passes"
+    fi
     echo
     echo "Each line: check, result, fixed description, values (numbers only). The latest result of each check."
     echo
@@ -1105,10 +1117,25 @@ phase a phase_a
 phase b phase_b
 phase c phase_c
 pin_images || OVERALL=1
-phase r phase_r
+if [ "${PROVE_DEFER_R:-0}" = 1 ] && [ "$(state_get phase_r)" != PASS ]; then
+  state_set r_deferred 1
+  record phase_r SKIP
+  skipped r_deferred
+else
+  state_set r_deferred ""
+  phase r phase_r
+fi
 phase d phase_d
 phase e phase_e
 teardown || OVERALL=1
 report || OVERALL=1
-[ "$OVERALL" = 0 ] && log "RESULT: PASS" || log "RESULT: FAIL (see the report and the FAIL lines above)"
+if [ "$OVERALL" != 0 ]; then
+  log "RESULT: FAIL (see the report and the FAIL lines above)"
+elif [ "$(state_get phase_r)" != PASS ]; then
+  log "RESULT: INCOMPLETE: every other phase passed, phase r (the real backup, offline) is deferred. Copy the backup"
+  log "  (fetch-backup.sh proof) and run prove.sh again without PROVE_DEFER_R: it runs phase r only."
+  OVERALL=4
+else
+  log "RESULT: PASS"
+fi
 exit "$OVERALL"

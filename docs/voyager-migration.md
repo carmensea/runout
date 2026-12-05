@@ -473,6 +473,12 @@ It never changes DNS, merges anything, touches the production Railway project, w
 3. Hand the report, `/tmp/runout-proof/report-<stamp>.txt` (0644), to the development agent. prove.sh exits
    non-zero if any check, the teardown or the report failed.
 
+**Without the backup key at hand:** skip step 1 and run `PROVE_DEFER_R=1 ~/runout-prove/deploy/voyager/prove.sh`.
+Phases a to e run, phase d using a proof-only rehearsal marker. Only `cutover.sh` in proof mode accepts that
+marker; production's still needs a real rehearsal PASS. Phase r is recorded as deferred. The report and the
+summary say the proof is INCOMPLETE, and the run exits 4. Later, run step 1 and then `prove.sh` without the
+flag: passed phases stay passed for the same release, even after the teardown, so only phase r runs.
+
 Phase r needs production's four keys. It reads them by name from §2.3's boss-only `runout.env`
 (`PROOF_KEYS_FILE` overrides the path) into the offline instance's 0600 file, never shown. Nothing else of
 production's instance is read. The SHA it proves is the clone's `HEAD`.

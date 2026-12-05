@@ -193,10 +193,18 @@ voyager_all_polled_ok() { local out; out=$(voyager_runner "$(spotify_ok_check "$
 
 # --- A0: Railway on the reviewed commit ---
 
+# The rehearsal (§4) passed. A proof run alone may also go on with prove.sh's marker for a deferred phase r
+# (PROVE_DEFER_R=1, §4b); production accepts only a real PASS.
+rehearsal_passed() {
+  local result
+  result=$(sed -n 's/^result=//p' "$REHEARSAL_RESULT" 2> /dev/null)
+  [ "$result" = PASS ] || { proof_mode && [ "$result" = PROOF_DEFERRED ]; }
+}
+
 cmd_a0() {
   forward_only
   done_step A0 && { log "A0 already done at $(state_get done_A0)"; return; }
-  [ "$(sed -n 's/^result=//p' "$REHEARSAL_RESULT" 2> /dev/null)" = "PASS" ] ||
+  rehearsal_passed ||
     fail "A0 comes after the rehearsal (§4) has proven the migrations on a restored real copy"
   local branch since answer
   local stamp age
@@ -257,7 +265,7 @@ cmd_freeze() {
   if ! proof_mode && [ "$(sed -n 's/^s6=//p' "$STAGING/state" 2> /dev/null | tail -n 1)" = "synthetic" ]; then
     fail "staging's S6 passed with a synthetic scrobble only: run staging.sh again with Navidrome pointed at staging (§3 S5)"
   fi
-  [ "$(sed -n 's/^result=//p' "$REHEARSAL_RESULT" 2> /dev/null)" = "PASS" ] || fail "the rehearsal (§4) has not passed"
+  rehearsal_passed || fail "the rehearsal (§4) has not passed"
   pass "C0 staging and rehearsal passed"
   if done_step C1; then log "C1 already done at $(state_get done_C1)"; return; fi
 
