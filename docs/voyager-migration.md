@@ -57,7 +57,7 @@ read-only.
 | Recurring jobs (`config/recurring.yml`) | `spotify_poll` every 5 min (active, every connected account); `listenbrainz_poll` and `inferred_artwork` (only with the ListenBrainz switch); `metadata_enrichment` (only with its switch); `import_watchdog`, `history_sync`, `history_count_check` (do nothing while Last.fm storage is off); `clear_solid_queue_finished_jobs`. | The same list, plus `navidrome_sweep`, registered by the app on boot. Nothing to copy: queued jobs are transient. |
 | Switches | `SPOTIFY_INGESTION_ENABLED=true` (approved 2026-11-03); `RUNOUT_PASSKEYS_ENABLED=true`; `LISTENBRAINZ_INGESTION_ENABLED` (read it in §2.1); Last.fm storage and enrichment off. | Each turned on at its step (§5). `cutover.sh freeze` records Railway's values so a stop or R1 restores them exactly. |
 | Secrets | `SECRET_KEY_BASE`, three `ACTIVE_RECORD_ENCRYPTION_*`, `ROLLBACK_ACTIVE_RECORD_ENCRYPTION_*` (old keys for the `railway` database), Last.fm and Spotify app credentials. | Copied directly into `boss`-only files (§2.3). The `ROLLBACK_*` keys stay on Railway. |
-| Hostnames | `APP_ORIGIN=https://runout.idlewinny.com`, `APP_ORIGINS=https://runout-production.up.railway.app`, `SPOTIFY_REDIRECT_URI` on the domain. **Passkeys are bound to `runout.idlewinny.com`.** DNS: a `runout` CNAME to Railway's target, at Namecheap. | Until step P, the private Tailscale address only. At P, `runout.idlewinny.com` through a Cloudflare Tunnel (§2.5, D1), with the Tailscale address kept as the owner's private second origin. Passkeys, cookies and both OAuth callbacks then work as before. |
+| Hostnames | `APP_ORIGIN=https://runout.idlewinny.com`, `APP_ORIGINS=https://runout-production.up.railway.app`, `SPOTIFY_REDIRECT_URI` on the domain. **Passkeys are bound to `runout.idlewinny.com`.** DNS: a `runout` CNAME to Railway's target, at Namecheap. | Until step P, the private Tailscale address only. At P, `runout.idlewinny.com` through Cloudflare for SaaS and a Cloudflare Tunnel (§2.5, D1), with the Tailscale address kept as the owner's private second origin. Passkeys, cookies and both OAuth callbacks then work as before. |
 | Backups | A Railway cron service (`deploy/backup/`), daily at 10:00 UTC. Read-only role, dump at one snapshot, restore check, then encrypted to the owner's certificate and pushed to a private GitHub repository. A watchdog workflow there alerts if the newest backup is over 26 hours old. | The same image, run by a systemd timer at 10:00 UTC into the same repository, so the watchdog keeps working (§6). |
 
 **What the archive contains, all of which moves.** Every table of `runout`, for every user: users,
@@ -95,7 +95,7 @@ Voyager's `postgres:18` minor version is the same as Railway's or newer.
 
 | | Decision | Recommendation |
 |---|---|---|
-| D1 | Hostname on Voyager | **Keep `runout.idlewinny.com`, served from Voyager through a Cloudflare Tunnel at step P** (§2.5), with the Tailscale address as the owner's private admin path. Passkeys, cookies and callbacks stay valid, and the other user needs nothing. Needs idlewinny.com's DNS moved to Cloudflare beforehand ([PREP], §2.5). Fallback if not: tailnet only (`PUBLIC=0`), as before. |
+| D1 | Hostname on Voyager | **Keep `runout.idlewinny.com`, served from Voyager through Cloudflare for SaaS on a second domain, with a Cloudflare Tunnel as its fallback origin, at step P** (§2.5, docs/idlewinny-dns.md), with the Tailscale address as the owner's private admin path. Passkeys, cookies and callbacks stay valid, and the other user needs nothing. idlewinny.com's DNS stays at Namecheap; the only DNS change at P is its `runout` CNAME ([LIVE]). Fallback if not: tailnet only (`PUBLIC=0`), as before. |
 | D2 | Other accounts | They move with everything else and keep their public access with P. Count them in §2.1 and tell them the maintenance window. Without P they lose access (share the device in Tailscale, or tell them it has moved). |
 | D3 | Backup destination | The existing private backups repository and watchdog (§6). |
 | D4 | Railway's backup job after cutover | Pause it once Voyager's first backup is verified. Two producers in one repository halve how many days retention keeps. |
@@ -152,7 +152,8 @@ docker build -t runout-backup:$SHA $SRC/deploy/backup
 cp $SRC/deploy/voyager/{compose.yaml,archive_fingerprint.sql,run-backup.sh} /srv/services/runout/
 chmod 700 /srv/services/runout/run-backup.sh
 docker pull postgres:18 && docker run --rm postgres:18 postgres --version   # same as Railway's minor, or newer
-printf '%s\n' "SHA=$SHA" "NAVIDROME_USER=<D6>" "PUBLIC=<0 or 1, D1>" "PUBLIC_HOST=runout.idlewinny.com" > /srv/services/runout/cutover.conf
+printf '%s\n' "SHA=$SHA" "NAVIDROME_USER=<D6>" "PUBLIC=<0 or 1, D1>" "PUBLIC_HOST=runout.idlewinny.com" \
+  "SAAS_TARGET=customers.<second>" "SAAS_FALLBACK=origin.<second>" "RAILWAY_CNAME_TARGET=<Railway's target, §2.1>" > /srv/services/runout/cutover.conf
 ```
 
 The scripts run from the clone: `/srv/services/runout/src/deploy/voyager/<script>`.
@@ -227,65 +228,97 @@ tailscale serve status
 Never `tailscale funnel` (§2.5 b). Restrict the device in the tailnet policy to your own user. This stays
 after step P as the owner's private way in, independent of Cloudflare.
 
-### 2.5 Public access: serving only Runout on runout.idlewinny.com [PREP, then step P]
+### 2.5 Public access: serving only Runout on runout.idlewinny.com [PREP on the second domain; LIVE at Namecheap; then step P]
 
 Goal: `https://runout.idlewinny.com` keeps working for every user, served from Voyager, while nothing else
 on Voyager (other services, admin interfaces, SSH, Docker, Navidrome, the database) becomes reachable from
 the internet. Nothing in the repository enables it: `deploy/voyager/public-tunnel.example.yml` and
 `cloudflared.example.yml` are disabled examples, and step P needs the owner's approval within Gate A.
 
+**The route (the owner's decision, 2026-12-05).** idlewinny.com keeps its nameservers, email forwarding and
+website at Namecheap: **no nameserver move**. Runout is served through **Cloudflare for SaaS on a separate
+second domain held on Cloudflare** (`<second>` below), in the same Cloudflare account as the tunnel. The
+Cloudflare Tunnel from Voyager is that domain's **fallback origin**, and `runout.idlewinny.com` is a **custom
+hostname** there, pre-validated with additive TXT records at Namecheap. At step P the only DNS change is
+Namecheap's `runout` CNAME, from Railway's target to `customers.<second>`; a rollback sets it back. The full
+DNS inventory, the documentation behind each point and the console checklist are in docs/idlewinny-dns.md.
+
+```
+browser ── runout.idlewinny.com (CNAME at Namecheap) ──> customers.<second> (proxied, Cloudflare)
+        ── Cloudflare edge: custom hostname runout.idlewinny.com, its own certificate
+        ── fallback origin origin.<second> (proxied CNAME to <UUID>.cfargotunnel.com)
+        ── cloudflared on Voyager (outbound only) ── ingress: Host runout.idlewinny.com ──> runout-public:3000
+```
+
 **Options compared**
 
-| | (a) Cloudflare Tunnel | (b) Tailscale Funnel | (c) VPS reverse proxy over the tailnet |
+| | (a) Cloudflare Tunnel behind Cloudflare for SaaS (chosen) | (b) Tailscale Funnel | (c) VPS reverse proxy over the tailnet |
 |---|---|---|---|
-| Keeps `runout.idlewinny.com` | Yes (proxied CNAME to the tunnel) | **No**: Funnel serves only `<machine>.<tailnet>.ts.net`; custom domains aren't supported | Yes (A record to the VPS) |
+| Keeps `runout.idlewinny.com` | Yes (custom hostname; one CNAME at Namecheap) | **No**: Funnel serves only `<machine>.<tailnet>.ts.net`; custom domains aren't supported | Yes (A record to the VPS) |
 | Inbound ports on Voyager | None: `cloudflared` dials out | None, but the node itself is the public endpoint | None on Voyager; the VPS has 80/443 open |
 | What can be reached | Exactly the ingress rules: one hostname, one service; everything else 404 | Whatever `tailscale serve` maps on that node and port (443, 8443 or 10000) | Whatever the proxy config forwards |
 | Isolation | `cloudflared` in its own container, on its own network with the app only | Runs in the host's `tailscaled`, beside the admin path | Separate machine; Voyager reachable from it only through tailnet ACLs |
 | Path filtering | Ingress rule by path regex (`http_status:404`) | Only by mounting another handler on the path | Proxy rule (Caddy `respond 404`) |
 | TLS | Terminated at Cloudflare (it sees plaintext) | Terminated on Voyager | Terminated on the VPS |
 | Passkeys, cookies, callbacks | Unchanged | All break (new hostname) | Unchanged |
-| Cost and upkeep | Free plan; idlewinny.com's DNS must move from Namecheap BasicDNS to Cloudflare (a tunnel CNAME works only in a Cloudflare zone) | Free; bandwidth limits apply | A VPS to pay for, patch and monitor; its TLS key and traffic live there |
-| Rollback to Railway | Edit one record in Cloudflare; proxied records answer with a 300 s TTL | n/a | DNS back at Namecheap (TTL), or point the proxy's upstream at Railway |
+| Cost and upkeep | Free plan (SaaS includes 100 hostnames) plus a cheap second domain; idlewinny.com's DNS, email and website stay at Namecheap | Free; bandwidth limits apply | A VPS to pay for, patch and monitor; its TLS key and traffic live there |
+| Rollback to Railway | One CNAME back at Namecheap: about 5 minutes at TTL 300, up to 30 at 1800 | n/a | DNS back at Namecheap (TTL), or point the proxy's upstream at Railway |
 
-**Recommendation: (a), the Cloudflare Tunnel.** It keeps the domain, opens no port, and confines what is
-public to one reviewed file. (b) can't keep the domain, which is the point. (c) works without moving DNS
-but adds a machine to secure. The cost of (a) is the DNS move, which is done well ahead, with no change in
-behaviour:
+**Classification.** Everything on the second domain's Cloudflare side is [PREP]: it changes nothing anyone
+uses. **Every change at Namecheap is a live DNS change** ([LIVE]) and waits for the production approval
+(Gate A), the additive TXT records and lowering the `runout` TTL included: the owner's rule is no live DNS
+change before that approval.
 
-1. **[PREP, days ahead] Move idlewinny.com's DNS to Cloudflare** (free plan). Import the zone and check the
-   apex and `www` (Vercel) and the `runout` CNAME to Railway's target appear exactly as at Namecheap, with
-   `runout` set to **DNS only** (grey cloud, TTL 60 s) so Railway keeps its own certificate. Then change
-   the nameservers at Namecheap. The `.com` delegation can take up to 48 hours; nothing changes for users,
-   since every record points where it did. `dig NS idlewinny.com` shows Cloudflare's when it's done.
-2. **[PREP] Create the tunnel** on your own machine: `cloudflared tunnel login`, `cloudflared tunnel create
-   runout` (prints its UUID, writes the credentials JSON). Copy the JSON to
-   `/srv/services/runout/secrets/cloudflared.json` (boss, 0600). Don't create the DNS route yet.
-3. **[PREP] Put the files in place** (inactive until P): copy `public-tunnel.example.yml` to
+1. **[PREP] The second domain** (docs/idlewinny-dns.md §5 steps 1–5): register `<second>` on Cloudflare (or
+   elsewhere with Cloudflare's nameservers; a full setup). In its zone: **Minimum TLS 1.2** and **Always Use
+   HTTPS** on. That second setting matters: behind the tunnel the app sees every request as HTTPS
+   (`assume_ssl`, `force_ssl`), so Rails never redirects plain HTTP itself; Cloudflare must.
+2. **[PREP] The tunnel**, on your own machine: `cloudflared tunnel login` (pick `<second>`), `cloudflared
+   tunnel create runout` (prints its UUID, writes the credentials JSON). Copy the JSON to
+   `/srv/services/runout/secrets/cloudflared.json` (boss, 0600). Keep the tunnel **locally managed**: its rules
+   live in the reviewed file, and no "public hostname" is added in Cloudflare's dashboard.
+3. **[PREP] The fallback origin**: `cloudflared tunnel route dns runout origin.<second>` (a proxied CNAME to
+   `<UUID>.cfargotunnel.com`); a proxied CNAME `customers.<second>` → `origin.<second>`; SSL/TLS → Custom
+   Hostnames: enable Cloudflare for SaaS and set the fallback origin to `origin.<second>`.
+4. **[PREP] The custom hostname** `runout.idlewinny.com`, certificate validation **TXT**, minimum TLS inherited
+   from the zone. Cloudflare shows two tokens (or a delegated DCV target, docs/idlewinny-dns.md §3.3). They
+   expire after 7 to 14 days, so create the hostname within weeks of the cutover, once its date is set.
+5. **[PREP] Put the files in place** (inactive until P): copy `public-tunnel.example.yml` to
    `/srv/services/runout/public-tunnel.yml` (pin `cloudflare/cloudflared` to a release) and
    `cloudflared.example.yml` to `/srv/services/runout/cloudflared.yml` (the UUID; boss, 0600), and set
    `TUNNEL_UID`/`TUNNEL_GID` in `instance.env` to boss's IDs (`id -u`, `id -g`): `cloudflared` runs as boss,
    so it can read those two 0600 files (its image's default user, 65532, could not), still without
    capabilities, on a read-only root, with nothing else mounted. `rc config --quiet` checks them. The tunnel
-   service has a Compose profile, so nothing starts it except step P.
-4. **[CUTOVER] Step P**, after C9 when `PUBLIC=1` (or `cutover.sh public`). It first asks for the branch
+   service has a Compose profile, so nothing starts it except step P. Add `SAAS_TARGET=customers.<second>`,
+   `SAAS_FALLBACK=origin.<second>` and `RAILWAY_CNAME_TARGET=<Railway's target, §2.1>` to `cutover.conf`.
+6. **[LIVE, with the production approval] Pre-validation at Namecheap**: add TXT `_cf-custom-hostname.runout`
+   and TXT `_acme-challenge.runout` with the tokens (new names only; Railway, Vercel and email are
+   unaffected). Wait until the hostname and its certificate both show Active.
+7. **[LIVE, with the production approval, a day before P]** At Namecheap, lower the `runout` CNAME's TTL to
+   5 minutes, value unchanged. It changes where nothing goes, and makes the switch and a rollback take about
+   5 minutes instead of up to 30.
+8. **[CUTOVER] Step P**, after C9 when `PUBLIC=1` (or `cutover.sh public`). It first asks for the branch
    of C9's backup as `fetch-backup.sh check` reported it on your machine, and refuses unless it is the one
    C9 pushed: nothing is public before Voyager's backups are proven. It checks that `public-tunnel.yml`,
-   `cloudflared.yml` and `secrets/cloudflared.json` are boss's, mode 600, then the ingress rules with
-   `cloudflared tunnel ingress rule` (every ListenBrainz path prefix, repeated slashes included, and another
-   hostname map to cloudflared's `http_status:404`; the app's paths to the app). It makes the domain
-   canonical in `runout.env` (Tailscale address kept in `APP_ORIGINS`), restores Railway's passkey switch,
-   and sets `RUNOUT_INSTANCE_TAG` to a fresh random value: the app then sends it back on every response as
-   `X-Runout-Instance` (Runout::InstanceTag, config/application.rb; unset everywhere else, Railway
-   included), which proves an answer came from Voyager's app. It starts the app and the tunnel, records
-   `dns_switch_pending` (from then on a rollback always checks the domain is back on Railway), and asks you
-   to change the `runout` record in Cloudflare to the tunnel (`<UUID>.cfargotunnel.com`, proxied) and type
-   `switched`. It waits until the domain's `/up` carries this run's tag, then checks through the tunnel:
-   `/up` is 200; every ListenBrainz probe (GET and POST, as in the ingress check) is 404; a request with
-   another `Host` never reaches Voyager (no tag, not 200: Cloudflare's edge decides that answer, and
-   cloudflared's own 404 for it was proven by the ingress check); and the app itself answers 403 to another
-   `Host`. Finally it compares Railway's fingerprint with C5's and lists anything written on Railway since
-   the dump.
+   `cloudflared.yml` and `secrets/cloudflared.json` are boss's, mode 600, and that `cutover.conf` names the
+   SaaS target, the fallback origin and Railway's target, then the ingress rules with `cloudflared tunnel
+   ingress rule` (every ListenBrainz path prefix, repeated slashes included, and another hostname map to
+   cloudflared's `http_status:404`; the app's paths to the app). It makes the domain canonical in
+   `runout.env` (Tailscale address kept in `APP_ORIGINS`), restores Railway's passkey switch, and sets
+   `RUNOUT_INSTANCE_TAG` to a fresh random value: the app then sends it back on every response as
+   `X-Runout-Instance` (Runout::InstanceTag, config/application.rb; unset everywhere else, Railway included),
+   which proves an answer came from Voyager's app. It starts the app and the tunnel, records
+   `dns_switch_pending` (from then on a rollback always checks the domain is back on Railway), and **before
+   anyone changes DNS** runs `saas-check.sh resolve`: every request to `runout.idlewinny.com` forced to
+   Cloudflare's edge address for `customers.<second>` with `curl --resolve`, so users (still on Railway) see
+   nothing of it. It requires `/up` 200 with this run's tag; every ListenBrainz path, GET and POST, doubled
+   slashes included, 404; `origin.<second>` itself 404 and never the app; plain HTTP 301 to https; the
+   certificate naming the host (its expiry shown); TLS 1.2 accepted and TLS 1.1 refused. Only then does it ask
+   you to change **Namecheap's `runout` CNAME from Railway's target to `customers.<second>`** and type
+   `switched`. It waits until the domain's `/up` carries this run's tag, runs the same checks through public DNS
+   (`saas-check.sh live`), checks another `Host` never reaches Voyager's app and the app itself answers 403 to
+   it, and finally compares Railway's fingerprint with C5's and lists anything written on Railway since the
+   dump. Railway's dashboard may flag the domain as misconfigured afterwards: expected; leave it attached.
 
 **Path filtering.** Navidrome reaches the ListenBrainz-compatible API over the internal `runout-net` under
 the name `runout`. `Runout::Origins.host_check_exempt?` (config/application.rb) lets exactly
@@ -295,24 +328,28 @@ it is blocked twice: at the tunnel (`^/api/listenbrainz(/|$)` answers 404 before
 the app (`ListenbrainzApiController#refuse_browser_hosts`, production only: a request under any
 `APP_ORIGIN`/`APP_ORIGINS` host, the public domain included, answers 404 before the token is read).
 Navidrome never uses those hosts, so it is unaffected. `/up` stays public; it says only "up".
-The ingress is not a path allowlist: the SPA's client-side routes (any path) and `/api` both need the app,
-so an allowlist would be the whole hostname less the ListenBrainz API, which is what the rules are. What is
-public behind them is decided by Rails exactly as on Railway, where the same app is public today
-(per-controller authentication, same-origin checks, host authorization, rate limits).
+With no custom origin, Cloudflare for SaaS sends the request on with **`Host` and SNI both
+`runout.idlewinny.com`** (docs/idlewinny-dns.md §3.4), so the ingress in `cloudflared.example.yml` works as
+written: requests under `origin.<second>` or any other name reach the catch-all 404 and never the app; no
+rule for `origin.<second>` or a wildcard is added. The ingress is not a path allowlist: the SPA's client-side
+routes (any path) and `/api` both need the app, so an allowlist would be the whole hostname less the
+ListenBrainz API, which is what the rules are. What is public behind them is decided by Rails exactly as on
+Railway, where the same app is public today (per-controller authentication, same-origin checks, host
+authorization, rate limits).
 
 **Origins, cookies and DNS.** After P: `APP_ORIGIN=https://runout.idlewinny.com` (canonical: Last.fm
 callback, Spotify redirect, host authorization, passkey relying party) and
 `APP_ORIGINS=https://<voyager>.<tailnet>.ts.net` (the owner's private path; it has its own session, and a
 Last.fm sign-in started there moves to the domain, as Railway's second address does today). Railway's own
-address isn't listed on Voyager. `cloudflared` keeps the original `Host` header, which host authorization
-accepts. Cookies are `__Host-`, `Secure`, per host: Cloudflare terminates TLS and forwards plain HTTP
-inside the tunnel's network, while the app runs with `assume_ssl` and `force_ssl`, so cookies stay secure
-and HSTS is sent. Existing browser sessions carry over, since the session rows move with the dump. DNS: one
-record changes at P (`runout` → the tunnel, proxied); the apex and `www` are untouched.
+address isn't listed on Voyager. Cookies are `__Host-`, `Secure`, per host: Cloudflare terminates TLS and
+forwards plain HTTP inside the tunnel's network, while the app runs with `assume_ssl` and `force_ssl`, so
+cookies stay secure and HSTS is sent (plain HTTP itself is redirected by Cloudflare, step 1). Existing
+browser sessions carry over, since the session rows move with the dump. DNS: one record changes at P, at
+Namecheap (`runout` → `customers.<second>`); the apex, `www`, mail and `_railway-verify.runout` are untouched.
 
 **Passkeys** stay valid: the relying-party ID is the host of `APP_ORIGIN`
-(config/initializers/webauthn.rb), which is the same domain again. D1's "enrol a new passkey" problem
-disappears. Before P they don't work on the Tailscale address; sign in there with Last.fm.
+(config/initializers/webauthn.rb), which is the same domain again. Before P they don't work on the
+Tailscale address; sign in there with Last.fm.
 
 **Spotify and Last.fm callbacks** stay on the domain: nothing changes at Spotify or Last.fm.
 `SPOTIFY_REDIRECT_URI` is set back to the domain at P.
@@ -322,16 +359,17 @@ disappears. Before P they don't work on the Tailscale address; sign in there wit
 `cloudflared` container's private address, which Rails trusts as a proxy, so `remote_ip` is taken from
 `X-Forwarded-For`, where Cloudflare puts the client's address last; a client can't forge that position.
 Check after P: two sign-in attempts from different networks are counted separately (the `rate_limited`
-answer comes per client). Cloudflare's free plan adds one rate-limiting rule if wanted (for example on
-`/api/auth/*`). Host authorization is unchanged: only the configured hosts, plus the three exempt paths;
-the tunnel's catch-all answers 404 for any other hostname routed to it.
+answer comes per client). Host authorization is unchanged: only the configured hosts, plus the three exempt
+paths; the tunnel's catch-all answers 404 for any other hostname routed to it, and Cloudflare rejects a
+hostname CNAMEd to `customers.<second>` that isn't a registered custom hostname (error 1001).
 
-**Rollback with a moved domain.** From P on, the domain points at Voyager, so R2 includes switching it back
-(§7): in Cloudflare, the `runout` record back to Railway's CNAME target (recorded in §2.1), **DNS only**.
-Cloudflare's servers answer the new record within seconds; resolvers that cached the proxied record keep
-it for up to its TTL (300 s), so allow 5 to 10 minutes, rarely longer. Railway kept the custom domain and
-its certificate throughout, so it answers as soon as traffic arrives. `rollback.sh` waits until the domain
-answers without Cloudflare's `cf-ray` header.
+**Rollback with a moved domain.** From P on, the domain points at Cloudflare, so R2 includes switching it back
+(§7): at Namecheap, the `runout` CNAME back to Railway's target (`RAILWAY_CNAME_TARGET`, recorded in §2.1).
+Resolvers follow within the record's TTL: about 5 minutes at 300 s, up to 30 at 1800 s. Railway kept the
+custom domain and its `_railway-verify` record throughout, so it answers as soon as traffic arrives, but its
+Let's Encrypt certificate can't renew while the CNAME points elsewhere: a late rollback may show certificate
+errors for up to an hour while Railway renews it. `rollback.sh` waits until the domain answers 200 without
+Cloudflare's `cf-ray` header or Voyager's tag.
 
 ### 2.6 Initialise production's empty database
 
@@ -397,6 +435,79 @@ every account, so it is deleted when done. Two invocations plus cleanup:
    PASS). Optionally sign in on `https://<voyager>.<tailnet>.ts.net:8444` (the script prints the `tailscale
    serve` command).
 3. **`rehearsal.sh cleanup`** deletes the instance, the dump and the port.
+
+## 4b. Proof run: the scripts exercised against disposable environments [PREP]
+
+The owner approved staging and isolated migration and rollback rehearsals before the cutover. `prove.sh`
+runs them with the real scripts, so every Railway CLI operation the cutover and the rollback depend on
+(`railway ssh` passing a file through stdin and stdout, `railway variable set`, setting a switch for one
+command, `railway variables --json`) has run once before production depends on it. It never changes DNS,
+merges anything, touches the production Railway project's services, variables or database (it only
+**reads** its app service's variables), touches `/srv/services/runout`, or switches traffic.
+
+**Owner commands** (three, two prompts):
+
+1. On your own machine (the backup private key stays there):
+   `deploy/voyager/fetch-backup.sh proof --repo <backups repository> --key runout-backup.key --voyager boss@<voyager>.<tailnet>.ts.net`
+   (the newest backup, hash-checked, to `/srv/services/runout-proof/migration/proof.dump`; the local plaintext
+   is deleted). If a §4 rehearsal dump is still in `/srv/services/runout/migration/`, prove.sh copies that instead.
+2. On Voyager, as boss, from the directory where the Railway CLI is linked to production (or set
+   `PROD_RAILWAY_DIR`), with a clone of the branch under test:
+   ```sh
+   git clone -q -b voyager-proof https://github.com/carmensea/runout.git ~/runout-prove 2>/dev/null || git -C ~/runout-prove pull -q --ff-only
+   ~/runout-prove/deploy/voyager/prove.sh
+   ```
+   **Prompt 1** (at the start): type the production project's name, which `railway status` shows, to confirm
+   which project is production. Its ID becomes the profile's forbidden project. **Prompt 2** (at the end): type
+   `tear down` to delete the disposable project, the proof instance and the real-data files (anything else keeps
+   them; `prove.sh teardown` later). `KEEP_STAGING=1` keeps staging running for Navidrome. It takes about 1 to
+   1.5 hours and is resumable: run it again and the phases that passed are skipped.
+3. The report, `/tmp/runout-proof/report-<stamp>.txt` (0644): hand it to the development agent.
+
+The SHA it proves is the clone's `HEAD`: the release plus this tooling. Use the same tree's SHA (or its merge
+on `main`) for Gate A.
+
+**What it does and proves**
+
+| Phase | Does | Proves |
+|---|---|---|
+| a. Staging | `staging.sh <SHA>` with `STAGING_SYNTHETIC=1` (S6 by one synthetic scrobble with the staging token; `cutover.sh freeze` still requires a real Navidrome play), then two synthetic accounts (`proof/smoke_seed.rb`) and the live smoke tests (`proof/smoke.py`) against `127.0.0.1:3001` | Unauthenticated calls 401; each account sees only its own data on every user-scoped route (overview, plays, search, calendar, on this day, loved, import, sync, reviews, listening sources, review queue, memories, tracks, catalogue reviews); the other's memory, review item and session are 404 on every write; CSRF and origin checks; one account's Navidrome token writes only into it; unknown `Host` refused, the internal name allowed only for `/up` and the ListenBrainz paths, the ListenBrainz API 404 under the browser host; passkey, recovery, operator-link and session routes 404 with the switch off; a scrobble and its resend ingested exactly once. The same isolation is a Rails test that walks every user-scoped GET route (`test/integration/two_user_route_walk_test.rb`), and fails when a new route isn't walked. |
+| b. Recovery | `docker kill` app, then db; a scrobble to a paused source, with the database stopped, and to a frozen (`docker pause`) app; `docker compose restart` | Restart policies bring both back; the app reconnects; the client is told to retry (503, or no answer, which Navidrome retries) and the retry is ingested once; Solid Queue heartbeats and the recurring `navidrome_sweep` runs after a restart; every service has `restart:`; `systemctl is-enabled docker`. |
+| c. Exposure (read-only) | `ss -tulpn`, `docker ps`, compose configs, `ufw`/`nft` (read, with `sudo -n`), `tailscale serve/funnel status`, `cloudflared tunnel ingress rule` offline on the example config | Every socket on all interfaces listed (SSH 22 and Samba 139/445 known; anything else a FAIL to look at); Docker and Runout's compose publish only on 127.0.0.1; Funnel off; the ingress forwards only the app. With `SAAS_HOST`, `SAAS_TARGET` and `SAAS_FALLBACK` set, once the custom hostname is Active and a tunnel answers, also `saas-check.sh resolve`. |
+| d. Migration | A disposable Railway project (`railway init`, `railway add --database postgres`, an empty `runout` service); the dump restored into it **through `railway ssh` stdin**; production's four keys read with `railway variables --json` and piped into `railway variable set --stdin`; every switch off, `RUNOUT_PROOF=1`, `APP_ORIGIN` under `.invalid`, no Spotify, Last.fm or other app credentials (a check refuses to go on otherwise), no domain; `railway up` from a clean checkout at the SHA; then `cutover.sh a0`, `freeze`, a final dump **through `railway ssh` stdout**, and `finish` into a disposable Voyager instance (`runout-proof`, `127.0.0.1:3003`) | A0's checks; C1's freeze and quiet check; C3 to C6 for real, C5's fingerprint identical between the proof project and the restore; C7's proof checks: Railway's switch off in variable and container, the same number of active Spotify sources on both sides, every stored token decrypting, active sources per anonymous user index. Also records how the CLI passes arguments, whether exit codes propagate, and byte-exact binary stdin and stdout. |
+| e. Rollback | On the proof instance: Navidrome on, a disposable token per account for two accounts, synthetic scrobbles through the API; `proof:synthetic_events` (a Spotify-style play, a Last.fm-style report, a review decision, a removed pre-freeze play, per account; refuses anywhere without `RUNOUT_PROOF=1`, `.invalid` origins and no Spotify credentials); `rollback.sh` in proof mode: stop, export, dry run, merge, `verify_since`, switches back (read back); then `rollback.sh` again and the merge committed again; a harmless `RUNOUT_PROOF_MARK` set and read back | Everything recorded after the freeze arrives in the proof project, per anonymous user index, with no duplicate observation or play; a second run changes nothing; `railway ssh -- env NAME=true …` sets a switch for one command only. |
+| f. Teardown | After prompt 2: `railway delete` of the proof project (after checking it isn't production), the proof instance and its database, the dumps, exports, fingerprints and the synthetic accounts' token file; staging stopped unless `KEEP_STAGING=1` | |
+| g. Report | `/tmp/runout-proof/report-<stamp>.txt` | Each check's PASS, FAIL or SKIPPED with its reason, phase timings, the Railway CLI version and the CLI operations' outcomes. No secret, name, title, token or user identifier: totals, and per-user counts by anonymous index. |
+
+**Safeguards that keep production untouched.** `prove.sh` writes a profile (`/srv/services/runout-proof/target.conf`,
+boss, 0600) and runs `cutover.sh` and `rollback.sh` with `RUNOUT_TARGET` pointing at it. `lib.sh` then refuses
+unless: the profile's project ID differs from the forbidden production ID; no path is production's
+`/srv/services/runout`; the compose project and port aren't production's; and no public hostname is set. Every
+Railway call runs inside the profile's own linked directory, only after `railway status --json` there names the
+proof project (not the forbidden one), with `--environment` and `--service` always and `--project` where the
+CLI takes it (`ssh`, `up`). The one production read (`railway variables --service runout --json`) is a separate
+function that re-checks its directory still links the confirmed production project, and its values go through
+pipes into 0600 files or `railway variable set --stdin`, never to the terminal. Proof mode never creates a
+`spotify.env`, refuses Spotify client credentials anywhere in the proof instance or project, and makes no
+Spotify call.
+
+**Skipped, with the reason printed.** Real Spotify polling at C7 (a token refresh could rotate refresh tokens
+production still uses); Navidrome's production switch at C8 (Navidrome's own configuration and production's
+token); C9's backups (they push to the real backups repository and install a system timer); step P and every
+DNS change (no public hostname; and every change at Namecheap waits for the production approval); A0's backup
+branch and auto-deploy confirmation (the proof project has neither).
+
+**What it can't prove.** Whether the router forwards anything to Voyager from the internet (one manual check:
+the router's port-forwarding page); real Spotify polling, which runs only at the cutover's C7, with its
+automatic stop; public DNS and the SaaS route through it (step P checks them, before and after the switch, and
+`saas-check.sh resolve` can run once the custom hostname is Active); and Railway's own behaviour on the
+production project (the proof project has the same image, the same keys and a copy of the data, not the same
+history of deploys).
+
+**Spotify without calling Spotify.** No real Spotify request happens anywhere in proof mode. The integration is
+verified by the test suite (the poller, the mapping, multiple sources and accounts), by every stored token
+decrypting with production's keys in the rehearsal (`deploy:verify_credentials`), and by C7's per-source checks,
+which run for real only at the cutover, with the automatic stop.
 
 ## 5. Cutover [CUTOVER, Gate A]
 
@@ -576,9 +687,9 @@ Navidrome plays, and, after Gate B, Last.fm plays. They are carried to Railway b
    within 20 minutes. Railway's poller re-reads each account's last 50 Spotify plays; those already merged
    are recognised by their event ID, so nothing doubles.
 7. **The domain back to Railway** (whenever step P asked you to switch it, `dns_switch_pending`, even if
-   you didn't or a later P check failed): you change the `runout` record in Cloudflare to Railway's
-   CNAME target, DNS only (§2.5); the script waits until the domain's `/up` answers 200 without
-   Cloudflare's `cf-ray` and without Voyager's tag (allow 5 to 10 minutes; at once if it never moved). Users on the domain then reach Railway; passkeys and sessions there still work.
+   you didn't or a later P check failed): you change Namecheap's `runout` CNAME back to Railway's
+   target (`RAILWAY_CNAME_TARGET`, §2.5); the script waits until the domain's `/up` answers 200 without
+   Cloudflare's `cf-ray` and without Voyager's tag (about 5 minutes at TTL 300, up to 30 at 1800; at once if it never moved; Railway's certificate may need up to an hour to renew). Users on the domain then reach Railway; passkeys and sessions there still work.
 
 **The rollback tool** (`Listening::DeltaExport`, `Listening::DeltaMerge`, `Listening::DeltaFingerprint`,
 tasks in `server/lib/tasks/archive_delta.rake`; tests in `test/services/listening/delta_merge_test.rb`
@@ -644,6 +755,9 @@ its dump.
   files you `cat` yourself; the backup private key never leaves your own machine, and its plaintext dump is
   deleted on exit. Delete plaintext dumps and rollback exports from `migration/` after Gate C:
   `rm /srv/services/runout/migration/*.dump /srv/services/runout/migration/*.ndjson`.
+- **Proof runs never reach production** (§4b): a `RUNOUT_TARGET` profile is refused if it names the production
+  Railway project, a path under `/srv/services/runout`, port 3000, the compose project `runout` or a public
+  hostname; every Railway call checks its linked project first. Production's variables are only read.
 - **What is public, and only after step P:** `https://runout.idlewinny.com`, through Cloudflare, to the
   Runout app alone. Voyager opens no inbound port: `cloudflared` dials out from its own container, on its
   own network shared only with the app, with no access to the database network, `runout-net`, Navidrome,
@@ -665,11 +779,13 @@ print a secret, and check with `bash -n` (shellcheck wasn't available where they
 | Script | Where | What | Resumable by |
 |---|---|---|---|
 | `staging.sh <SHA>` | Voyager | §3, S1–S6 | skips what exists; `runout-staging/state` |
-| `fetch-backup.sh rehearsal\|final\|check` | your machine | §4 step 1; C2–C3; Gate B's backup check | stateless; deletes the plaintext on exit |
+| `fetch-backup.sh rehearsal\|final\|check\|proof` | your machine | §4 step 1; C2–C3; Gate B's backup check; §4b | stateless; deletes the plaintext on exit |
 | `rehearsal.sh [cleanup]` | Voyager | §4 | `cleanup`, then again |
 | `cutover.sh a0\|freeze\|finish\|public\|status\|reset-db\|archive-state` | Voyager | §5 A0, C0–C9 and P | `cutover.state`: done steps are skipped |
 | `rollback.sh` | Voyager | §7 R1/R2 | `cutover.state` |
-| `lib.sh` | (sourced) | shared helpers | |
+| `prove.sh [teardown\|report]` | Voyager | §4b, the proof run against disposable environments | `runout-proof/prove.state`: passed phases are skipped |
+| `saas-check.sh resolve\|live HOST TARGET FALLBACK [TAG]` | anywhere | §2.5's public-route checks (P runs it; prove.sh optionally) | stateless, read-only |
+| `lib.sh` | (sourced) | shared helpers; with `RUNOUT_TARGET=<profile>`, `cutover.sh` and `rollback.sh` act only on a disposable proof project and instance (§4b) | |
 
 **Gate A's owner invocations:** `staging.sh` (1, plus your Navidrome change), `fetch-backup.sh rehearsal`
 and `rehearsal.sh` (2, plus `cleanup`), A0 (your backup and merge, then `cutover.sh a0`), then the cutover
@@ -733,7 +849,7 @@ After C10's 7 days with no rollback:
 2. Pause Railway's backup cron, if not done at D4. Its last backup (the cutover snapshot) stays under the
    monthly retention.
 3. Optionally, one last encrypted dump of Railway's `runout` and `railway` databases, kept outside Railway.
-4. Remove the custom domain from Railway's service (the DNS record points at the tunnel since P).
+4. Remove the custom domain from Railway's service (the `runout` CNAME points at `customers.<second>` since P).
 5. Delete Railway's services, databases and the `ROLLBACK_*` keys (each named in `CLAUDE.md` as needing
    the owner's approval; Gate C is that approval). Then update `CLAUDE.md` and docs/railway-deployment.md.
 6. Delete the migration dumps and exports on Voyager (§8).

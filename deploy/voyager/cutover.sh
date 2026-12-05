@@ -25,12 +25,20 @@
 #   NAVIDROME_USER=<UUID of the Runout account Navidrome scrobbles to, or empty to skip C8>
 #   PUBLIC=0|1            step P: serve the public domain from Voyager through the tunnel (§2.5)
 #   PUBLIC_HOST=runout.idlewinny.com
+#   SAAS_TARGET=customers.<second domain>   the CNAME target the owner sets at Namecheap at step P
+#   SAAS_FALLBACK=origin.<second domain>    the SaaS fallback origin (must answer 404 itself)
+#   RAILWAY_CNAME_TARGET=<Railway's CNAME target, recorded in §2.1>   for the rollback
+#
+# RUNOUT_TARGET=<profile> runs every command against a disposable environment instead (lib.sh,
+# docs/voyager-migration.md §4b): the profile's Railway project and Voyager instance, never production's.
+# Steps that can't be truly exercised there (real Spotify polling, Navidrome's production switch,
+# Voyager's backups to the real repository, the public step and DNS) print SKIPPED with the reason.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=deploy/voyager/lib.sh
 . "$HERE/lib.sh"
 
-STATE=$PROD/cutover.state
+STATE=$STATE_FILE
 CONF=$PROD/cutover.conf
 [ -f "$CONF" ] || { echo "Missing $CONF (see the header of this script)." >&2; exit 1; }
 # shellcheck source=/dev/null
@@ -38,17 +46,19 @@ CONF=$PROD/cutover.conf
 : "${SHA:?set SHA in cutover.conf}"
 NAVIDROME_USER=${NAVIDROME_USER:-}
 PUBLIC=${PUBLIC:-0}
-PUBLIC_HOST=${PUBLIC_HOST:-runout.idlewinny.com}
+SAAS_TARGET=${SAAS_TARGET:-}
+SAAS_FALLBACK=${SAAS_FALLBACK:-}
+RAILWAY_CNAME_TARGET=${RAILWAY_CNAME_TARGET:-}
+if proof_mode; then
+  PUBLIC_HOST=""
+  [ "$PUBLIC" = 0 ] || { echo "REFUSED: PUBLIC must be 0 in proof mode" >&2; exit 2; }
+else
+  PUBLIC_HOST=${PUBLIC_HOST:-runout.idlewinny.com}
+fi
 SWITCHES=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED METADATA_ENRICHMENT_ENABLED)
+APP=$RAILWAY_APP_SERVICE
 
 # --- stopping and restoring (before C7 only) ---
-
-# Every ListenBrainz path prefix, spelled as clients and Rails might (Rails squeezes repeated slashes).
-LB_PROBES=(
-  "GET /api/listenbrainz" "GET /api/listenbrainz/" "GET /api/listenbrainz/1" "GET /api/listenbrainz/1/validate-token"
-  "POST /api/listenbrainz/1/submit-listens" "GET /api/listenbrainz/1/submit-listens" "POST //api//listenbrainz/1/submit-listens"
-  "POST /api/listenbrainz/1/submit-listens/" "GET /api/listenbrainz/1/user/x/listens"
-)
 
 # Each step checked on its own; returns 1 at the first that fails, saying which. Never says "restored"
 # unless Railway's variables were read back with the recorded values.
@@ -80,10 +90,10 @@ restore_pre_c7() {
     [ -n "$value" ] && args+=("$name=$value")
   done
   if [ ${#args[@]} -eq 0 ]; then echo "Nothing to restore: Railway's switches were never changed."; return 0; fi
-  railway variable set --service runout "${args[@]}" > /dev/null || { echo "RESTORE STOPPED: railway variable set failed"; return 1; }
+  rw_set "$APP" "${args[@]}" > /dev/null || { echo "RESTORE STOPPED: railway variable set failed"; return 1; }
   for name in "${SWITCHES[@]}"; do
     value=$(state_get "railway_$name")
-    [ "$(railway_var runout "$name")" = "$value" ] || { echo "RESTORE STOPPED: Railway's $name doesn't read back as $value"; return 1; }
+    [ "$(railway_var "$APP" "$name")" = "$value" ] || { echo "RESTORE STOPPED: Railway's $name doesn't read back as $value"; return 1; }
   done
   state_set restored_railway "$(now_utc)" || return 1
   echo "Restored: Railway's switches read back as $(printf '%s ' "${args[@]}"); Voyager's app stopped, no Spotify credentials."
@@ -129,16 +139,23 @@ preflight() {
   for f in compose.yaml instance.env runout.env archive_fingerprint.sql run-backup.sh secrets/db_password; do
     [ -f "$PROD/$f" ] || fail "missing $PROD/$f (§2)"
   done
-  if [ -z "$(state_get started_C7)" ]; then
+  if proof_mode; then
+    # A proof instance never gets Spotify credentials, at any step.
+    [ ! -e "$PROD/spotify.env" ] || fail "$PROD/spotify.env exists: a proof instance never holds Spotify credentials"
+    if grep -Eqs '^SPOTIFY_CLIENT_(ID|SECRET)=.' "$PROD/runout.env" "$PROD/secrets/spotify.env.pending"; then
+      fail "Spotify client credentials are configured for the proof instance"
+    fi
+    grep -qx 'RUNOUT_PROOF=1' "$PROD/runout.env" || fail "the proof instance's runout.env lacks RUNOUT_PROOF=1"
+  elif [ -z "$(state_get started_C7)" ]; then
     [ -f "$PROD/secrets/spotify.env.pending" ] || fail "missing secrets/spotify.env.pending (§2.3)"
     [ ! -e "$PROD/spotify.env" ] || fail "$PROD/spotify.env exists before C7: Voyager could poll Spotify. Move it back to secrets/spotify.env.pending."
-    if grep -Eq '^(SPOTIFY|LISTENBRAINZ|NAVIDROME)_INGESTION_ENABLED=true|^LASTFM_HISTORY_STORAGE_ENABLED=true' "$PROD/runout.env"; then
-      fail "runout.env turns an ingestion switch on before its step"
-    fi
+  fi
+  if [ -z "$(state_get started_C7)" ] && grep -Eq '^(SPOTIFY|LISTENBRAINZ|NAVIDROME)_INGESTION_ENABLED=true|^LASTFM_HISTORY_STORAGE_ENABLED=true' "$PROD/runout.env"; then
+    fail "runout.env turns an ingestion switch on before its step"
   fi
   grep -qx "RUNOUT_TAG=$SHA" "$PROD/instance.env" || fail "instance.env's RUNOUT_TAG is not $SHA"
   docker image inspect "runout:$SHA" > /dev/null 2>&1 || fail "image runout:$SHA is missing (§2.2)"
-  [ "$(git -C "$PROD/src" rev-parse HEAD)" = "$SHA" ] || fail "$PROD/src is not at $SHA"
+  [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] || fail "$SRC is not at $SHA"
   rc config --quiet || fail "compose configuration invalid"
   if id agent 2> /dev/null | grep -qw docker; then fail "the agent user is in the docker group (§8)"; fi
   pass "C0 local preconditions (files, modes, image $SHA, compose, no Spotify credentials yet)"
@@ -146,10 +163,25 @@ preflight() {
 
 railway_on_sha() {
   local deployed
-  deployed=$(railway ssh --service runout -- printenv RAILWAY_GIT_COMMIT_SHA 2> /dev/null | tr -d '\r' | tail -n 1)
+  if proof_mode; then
+    # `railway up` deploys have no RAILWAY_GIT_COMMIT_SHA; prove.sh writes the SHA into the uploaded tree.
+    deployed=$(rw_ssh "$APP" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1)
+  else
+    deployed=$(railway_printenv RAILWAY_GIT_COMMIT_SHA)
+  fi
   [ "$deployed" = "$SHA" ] || fail "Railway runs ${deployed:-unknown}, not $SHA (A0)"
-  railway ssh --service runout -- bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
+  rw_ssh "$APP" bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
 }
+
+# Railway's app answers /up: on the public domain, or (proof, no domain) inside its own container.
+railway_up_ok() {
+  if proof_mode; then
+    [ "$(railway_runner 'require "net/http"; puts Net::HTTP.get_response(URI("http://127.0.0.1:#{ENV.fetch("PORT", "3000")}/up")).code')" = "200" ]
+  else
+    [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/up")" = "200" ]
+  fi
+}
+railway_spotify_off() { [ "$(railway_printenv SPOTIFY_INGESTION_ENABLED)" = false ]; }
 
 # "ok/total" for Railway's active Spotify sources polled ok since a time.
 spotify_ok_check() {
@@ -164,30 +196,43 @@ voyager_all_polled_ok() { local out; out=$(voyager_runner "$(spotify_ok_check "$
 cmd_a0() {
   forward_only
   done_step A0 && { log "A0 already done at $(state_get done_A0)"; return; }
-  [ "$(sed -n 's/^result=//p' "$MIGRATION/rehearsal.result" 2> /dev/null)" = "PASS" ] ||
+  [ "$(sed -n 's/^result=//p' "$REHEARSAL_RESULT" 2> /dev/null)" = "PASS" ] ||
     fail "A0 comes after the rehearsal (§4) has proven the migrations on a restored real copy"
   local branch since answer
   local stamp age
-  read -r -p "The backup branch taken just before Railway was updated, checked with fetch-backup.sh check: " branch
-  [[ "$branch" =~ ^backup/([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]] || fail "A0 needs the pre-update backup's branch name"
-  stamp="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}T${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}Z"
-  age=$(( $(date -u +%s) - $(date -u -d "$stamp" +%s) )) || fail "A0 can't read the branch's time"
-  { [ "$age" -ge 0 ] && [ "$age" -le $((6 * 3600)) ]; } ||
-    fail "A0 the backup $branch is not from the last 6 hours: take one immediately before updating Railway"
+  if proof_mode; then
+    branch=proof
+    skip "A0 pre-update backup branch: the disposable project has no backup service; prove.sh restored it from a checked dump"
+  else
+    read -r -p "The backup branch taken just before Railway was updated, checked with fetch-backup.sh check: " branch
+    [[ "$branch" =~ ^backup/([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]] || fail "A0 needs the pre-update backup's branch name"
+    stamp="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}T${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}Z"
+    age=$(( $(date -u +%s) - $(date -u -d "$stamp" +%s) )) || fail "A0 can't read the branch's time"
+    { [ "$age" -ge 0 ] && [ "$age" -le $((6 * 3600)) ]; } ||
+      fail "A0 the backup $branch is not from the last 6 hours: take one immediately before updating Railway"
+  fi
   state_set a0_backup "$branch"
   railway_on_sha
-  migrations_all_up railway ssh --service runout -- bin/rails db:migrate:status || fail "A0 Railway's migration status is unreadable or a migration is down"
-  [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/up")" = "200" ] || fail "A0 https://$PUBLIC_HOST/up is not 200"
+  migrations_all_up rw_ssh "$APP" bin/rails db:migrate:status || fail "A0 Railway's migration status is unreadable or a migration is down"
+  railway_up_ok || fail "A0 Railway's /up is not 200${PUBLIC_HOST:+ on https://$PUBLIC_HOST}"
   since=$(state_get a0_started)
   [ -n "$since" ] || { since=$(now_utc); state_set a0_started "$since"; }
   local spotify polling
-  spotify=$(railway_var runout SPOTIFY_INGESTION_ENABLED)
-  if [ "$spotify" = "true" ]; then
+  spotify=$(railway_var "$APP" SPOTIFY_INGESTION_ENABLED)
+  if proof_mode && [ "$spotify" != "false" ]; then
+    fail "A0 the proof project's SPOTIFY_INGESTION_ENABLED is '${spotify:-unset}', not false"
+  elif [ "$spotify" = "true" ]; then
     wait_for 900 30 "an ok Railway poll per active Spotify source" railway_all_polled_ok "$since" ||
       fail "A0 not every active Spotify source on Railway polled ok within 15 minutes of the update"
     polling="every active Spotify source polled ok"
   else
     polling="Railway's SPOTIFY_INGESTION_ENABLED is '${spotify:-unset}': no poll checked"
+  fi
+  if proof_mode; then
+    skip "A0 auto-deploy disconnection: the proof service was deployed with railway up and has no repository connected"
+    mark_done A0
+    pass "A0 Railway (proof project) runs $SHA, migrations up, /up 200 in its container; $polling"
+    return
   fi
   # The Railway CLI has no reviewed way to read a service's source connection, so this is the owner's
   # confirmation; freeze then checks Railway still runs exactly $SHA.
@@ -208,14 +253,18 @@ cmd_freeze() {
   railway_on_sha
   pass "C0 Railway still runs $SHA, with the rollback tool"
   [ "$(sed -n 's/^result=//p' "$STAGING/state" 2> /dev/null)" = "PASS" ] || fail "staging (§3) has not passed: run staging.sh first"
-  [ "$(sed -n 's/^result=//p' "$MIGRATION/rehearsal.result" 2> /dev/null)" = "PASS" ] || fail "the rehearsal (§4) has not passed"
+  # Production needs staging's S6 proven with a real Navidrome play; a proof run accepts prove.sh's synthetic one.
+  if ! proof_mode && [ "$(sed -n 's/^s6=//p' "$STAGING/state" 2> /dev/null | tail -n 1)" = "synthetic" ]; then
+    fail "staging's S6 passed with a synthetic scrobble only: run staging.sh again with Navidrome pointed at staging (§3 S5)"
+  fi
+  [ "$(sed -n 's/^result=//p' "$REHEARSAL_RESULT" 2> /dev/null)" = "PASS" ] || fail "the rehearsal (§4) has not passed"
   pass "C0 staging and rehearsal passed"
   if done_step C1; then log "C1 already done at $(state_get done_C1)"; return; fi
 
   local name value active
   if [ -z "$(state_get started_C1)" ]; then
     for name in "${SWITCHES[@]}" RUNOUT_PASSKEYS_ENABLED; do
-      value=$(railway_var runout "$name")
+      value=$(railway_var "$APP" "$name")
       state_set "railway_$name" "${value:-false}"
     done
     active=$(railway_runner 'puts ListeningSource.spotify.where(state: "connected", paused_at: nil).count')
@@ -224,22 +273,25 @@ cmd_freeze() {
     log "Railway now: $(grep '^railway_' "$STATE" | tr '\n' ' ')"
     state_set started_C1 "$(now_utc)"
   fi
-  railway variable set --service runout SPOTIFY_INGESTION_ENABLED=false LISTENBRAINZ_INGESTION_ENABLED=false METADATA_ENRICHMENT_ENABLED=false > /dev/null ||
+  rw_set "$APP" SPOTIFY_INGESTION_ENABLED=false LISTENBRAINZ_INGESTION_ENABLED=false METADATA_ENRICHMENT_ENABLED=false > /dev/null ||
     fail "C1 railway variable set failed"
-  wait_for 900 20 "Railway's redeploy with the switches off" \
-    sh -c '[ "$(railway ssh --service runout -- printenv SPOTIFY_INGESTION_ENABLED 2> /dev/null | tr -d "\r" | tail -n 1)" = false ]' ||
+  wait_for 900 20 "Railway's redeploy with the switches off" railway_spotify_off ||
     fail "C1 Railway's new deployment did not come up with SPOTIFY_INGESTION_ENABLED=false within 15 minutes"
   local deployed_at last before after
   deployed_at=$(now_utc)
   before=$(railway_runner 'puts ListeningPoll.maximum(:started_at)&.utc&.iso8601(6).to_s')
-  log "C1 quiet check: 10 minutes with no poll from any account"
-  sleep 600
+  log "C1 quiet check: $((QUIET_SECONDS / 60)) minutes with no poll from any account"
+  sleep "$QUIET_SECONDS"
   after=$(railway_runner 'puts ListeningPoll.maximum(:started_at)&.utc&.iso8601(6).to_s')
   last=$(railway_runner "puts ListeningPoll.where(\"started_at > ?\", Time.iso8601(\"$deployed_at\")).count")
   { [ "$before" = "$after" ] && [ "$last" = "0" ]; } || fail "C1 Railway still polls (newest poll $before then $after, $last since the redeploy)"
   state_set frozen_at "$(now_utc)"
   mark_done C1
-  pass "C1 Railway frozen: no poll for 10 minutes, every account (newest poll $after)"
+  pass "C1 Railway frozen: no poll for $((QUIET_SECONDS / 60)) minutes, every account (newest poll ${after:-none})"
+  if proof_mode; then
+    log "Proof: prove.sh takes the final dump straight from the proof project's database over railway ssh, then runs '$0 finish'."
+    return
+  fi
   cat << EOF
 
 Railway is frozen. Don't use its web UI from now on (a write there would not be in the dump; C5 would catch it
@@ -271,7 +323,7 @@ c3() {
 c4() {
   done_step C4 && return
   rc up -d db
-  wait_for 120 5 "the database" sh -c "docker compose -f $PROD/compose.yaml --env-file $PROD/instance.env exec -T db pg_isready -U runout -d runout > /dev/null" ||
+  wait_for 120 5 "the database" db_ready ||
     fail "C4 the database did not become ready"
   local tables
   tables=$(db_value "select count(*) from pg_tables where schemaname = 'public'") || fail "C4 can't read production's database"
@@ -286,7 +338,7 @@ c4() {
 c5() {
   done_step C5 && return
   local rows manifest_rows
-  railway ssh --service Postgres -- sh -c 'psql -X -A -t -q -d runout' < "$PROD/archive_fingerprint.sql" > "$MIGRATION/railway.fp" 2> /dev/null ||
+  railway_psql < "$PROD/archive_fingerprint.sql" > "$MIGRATION/railway.fp" 2> /dev/null ||
     fail "C5 could not read Railway's fingerprint"
   rc exec -T db psql -U runout -d runout -X -A -t -q < "$PROD/archive_fingerprint.sql" > "$MIGRATION/voyager.fp" ||
     fail "C5 could not read Voyager's fingerprint"
@@ -306,7 +358,7 @@ c5() {
 c6() {
   done_step C6 && return
   rc up -d app
-  wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3000/up || fail "C6 the app did not answer /up within 5 minutes"
+  wait_for 300 10 "the app" app_up || fail "C6 the app did not answer /up within 5 minutes"
   migrations_all_up rc exec -T app bin/rails db:migrate:status || fail "C6 migration status unreadable, or a migration is down"
   rc exec -T app bin/rails deploy:verify_credentials > "$MIGRATION/credentials.json" 2>&1 || fail "C6 some credentials do not decrypt (see $MIGRATION/credentials.json: counts only)"
   local recorded
@@ -318,9 +370,8 @@ c6() {
 
 c7() {
   done_step C7 && return
-  [ "$(railway_var runout SPOTIFY_INGESTION_ENABLED)" = "false" ] || fail "C7 Railway's SPOTIFY_INGESTION_ENABLED is not false"
-  [ "$(railway ssh --service runout -- printenv SPOTIFY_INGESTION_ENABLED 2> /dev/null | tr -d '\r' | tail -n 1)" = "false" ] ||
-    fail "C7 Railway's running container still has Spotify on"
+  [ "$(railway_var "$APP" SPOTIFY_INGESTION_ENABLED)" = "false" ] || fail "C7 Railway's SPOTIFY_INGESTION_ENABLED is not false"
+  railway_spotify_off || fail "C7 Railway's running container still has Spotify on"
   local started active
   active=$(voyager_runner 'puts ListeningSource.spotify.where(state: "connected", paused_at: nil).count')
   [ "$active" = "$(state_get railway_active_spotify_sources)" ] || fail "C7 Voyager has $active active Spotify sources, Railway had $(state_get railway_active_spotify_sources)"
@@ -328,9 +379,24 @@ c7() {
   # The first start is kept: a retry measures polls and gaps from it, not from the retry.
   started=$(state_get started_C7)
   [ -n "$started" ] || { started=$(now_utc); state_set started_C7 "$started"; }
+  if proof_mode; then
+    # No Spotify call ever happens in proof mode: a token refresh could rotate a refresh token production
+    # still uses. What can be proven without one: every stored token decrypts (C6), and each account's
+    # active sources are all here, counted per anonymous user index.
+    local per_user
+    per_user=$(voyager_runner 'ids = User.order(:created_at, :id).pluck(:id).each_with_index.to_h; puts ListeningSource.spotify.where(state: "connected", paused_at: nil).group(:user_id).count.to_h { |u, n| [ ids[u], n ] }.sort.to_h.to_json')
+    [[ "$per_user" =~ ^\{ ]] || fail "C7 could not count active Spotify sources per user"
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["listening_sources"]["failed"] == 0 and s["listening_sources"]["stored"] == s["listening_sources"]["decrypted"]' \
+      <(tail -n 1 "$MIGRATION/credentials.json") 2> /dev/null || fail "C7 C6's credential check doesn't show every Spotify token decrypting"
+    state_set c7_mode proof
+    mark_done C7
+    skip "C7 real Spotify polling: never in proof mode (a refresh could rotate tokens production uses); it runs for real only at the cutover, with its automatic stop"
+    pass "C7 proof checks: Railway's switch off (variable and container); $active active Spotify sources on both sides; every stored token decrypts; active sources per user index $per_user"
+    return
+  fi
   [ -f "$PROD/spotify.env" ] || mv "$PROD/secrets/spotify.env.pending" "$PROD/spotify.env"
   rc up -d app || fail "C7 Voyager's app did not restart with Spotify's credentials"
-  wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3000/up || fail "C7 the app did not answer /up"
+  wait_for 300 10 "the app" app_up || fail "C7 the app did not answer /up"
   log "C7 waiting for an ok poll from each of the $active active Spotify sources (up to 15 minutes)"
   wait_for 900 30 "an ok poll per source" voyager_all_polled_ok "$started" || fail "C7 not every active Spotify source had an ok poll within 15 minutes"
   local gaps dup_obs dup_plays
@@ -345,6 +411,10 @@ c7() {
 
 c8() {
   done_step C8 && return
+  if proof_mode; then
+    skip "C8 Navidrome's production switch: Navidrome's own configuration and production's token are production-only (prove.sh exercises the API on the proof instance with its own tokens)"
+    return
+  fi
   if [ -z "$NAVIDROME_USER" ]; then
     log "C8 skipped: NAVIDROME_USER is empty in cutover.conf"
     return
@@ -352,7 +422,7 @@ c8() {
   grep -q '^NAVIDROME_INGESTION_ENABLED=true' "$PROD/runout.env" ||
     sed -i 's/^NAVIDROME_INGESTION_ENABLED=false/NAVIDROME_INGESTION_ENABLED=true/' "$PROD/runout.env"
   rc up -d app
-  wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3000/up || fail "C8 the app did not come back"
+  wait_for 300 10 "the app" app_up || fail "C8 the app did not come back"
   if [ ! -s "$PROD/secrets/navidrome_token" ]; then
     rc exec -T app bin/rails "navidrome:token[$NAVIDROME_USER]" NAME=Voyager 2> /dev/null | tail -n 1 > "$PROD/secrets/navidrome_token"
     chmod 600 "$PROD/secrets/navidrome_token"
@@ -371,6 +441,10 @@ EOF
 
 c9() {
   done_step C9 && return
+  if proof_mode; then
+    skip "C9 Voyager's backups: they push to the real backups repository and install a system timer"
+    return
+  fi
   { [ -f "$PROD/backup.env" ] && [ -f "$PROD/secrets/backup.crt" ] && [ -f "$PROD/secrets/backup_deploy_key" ]; } || setup_backup
   local out branch
   out=$("$PROD/run-backup.sh" 2>&1 | tail -n 3) || { echo "$out" | sed 's/^/    /'; fail "C9 the first Voyager backup failed"; }
@@ -379,7 +453,7 @@ c9() {
   branch=$(grep -oE 'backup/[0-9]{8}T[0-9]{6}Z' <<< "$out" | head -n 1 || true)
   [ -n "$branch" ] || fail "C9 the backup's branch can't be read from its output, so step P couldn't check it was verified"
   state_set c9_branch "$branch"
-  sudo cp "$PROD/src/deploy/voyager/runout-backup.service" "$PROD/src/deploy/voyager/runout-backup.timer" /etc/systemd/system/ || fail "C9 could not install the timer"
+  sudo cp "$SRC/deploy/voyager/runout-backup.service" "$SRC/deploy/voyager/runout-backup.timer" /etc/systemd/system/ || fail "C9 could not install the timer"
   { sudo systemctl daemon-reload && sudo systemctl enable --now runout-backup.timer > /dev/null; } || fail "C9 could not enable the timer"
   systemctl is-enabled runout-backup.timer > /dev/null || fail "C9 the backup timer is not enabled"
   mark_done C9
@@ -397,7 +471,7 @@ setup_backup() {
       echo "CREATE ROLE runout_backup LOGIN PASSWORD :'pw' IN ROLE pg_read_all_data;"
     } | rc exec -T db psql -U runout -d runout -X -q -v ON_ERROR_STOP=1 > /dev/null || fail "C9 could not create the backup role"
   fi
-  railway variables --service backup --json | python3 -c '
+  rw_vars_json "$RAILWAY_BACKUP_SERVICE" | python3 -c '
 import json, sys
 v = json.load(sys.stdin)
 open(sys.argv[1] + "/secrets/backup.crt", "w").write(v["BACKUP_PUBLIC_CERT"].strip() + "\n")
@@ -411,14 +485,22 @@ if v.get("BACKUP_CHECK_SQL"): print("BACKUP_CHECK_SQL=" + v["BACKUP_CHECK_SQL"])
 
 # --- P: the public domain (§2.5), the owner's approval within Gate A ---
 
+public_tag_is() { curl -sS -o /dev/null -D - "https://$PUBLIC_HOST/up" | grep -qi "^x-runout-instance: $1"; }
+
 # Which ingress rule cloudflared applies to a URL, from the reviewed config (no network needed).
 ingress_rule() { rc run --rm --no-deps tunnel tunnel --config /etc/cloudflared/config.yml ingress rule "$1" 2>&1; }
 
 cmd_public() {
   forward_only
+  if proof_mode; then
+    skip "P the public step and its DNS change: proof mode has no public hostname (the SaaS route is checked by saas-check.sh, §4b)"
+    return
+  fi
   done_step C9 || fail "P comes after C9 (Voyager's backups)"
   done_step P && { log "P already done at $(state_get done_P)"; return; }
-  local branch answer private tag f path method code probe args=()
+  { [ -n "$SAAS_TARGET" ] && [ -n "$SAAS_FALLBACK" ] && [ -n "$RAILWAY_CNAME_TARGET" ]; } ||
+    fail "P needs SAAS_TARGET, SAAS_FALLBACK and RAILWAY_CNAME_TARGET in cutover.conf (docs/idlewinny-dns.md)"
+  local branch answer private tag f probe
   [ -n "$(state_get c9_branch)" ] || fail "P C9 recorded no backup branch"
   read -r -p "The Voyager backup branch fetch-backup.sh check reported as PASS (C9 pushed $(state_get c9_branch)): " branch
   [ "$branch" = "$(state_get c9_branch)" ] || fail "P needs C9's backup ($(state_get c9_branch)) verified on your machine first"
@@ -453,33 +535,33 @@ cmd_public() {
   echo "RUNOUT_INSTANCE_TAG=$tag" >> "$PROD/runout.env"
   rc up -d --force-recreate app || fail "P could not restart the app"
   rc up -d tunnel || fail "P could not start the tunnel"
-  wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3000/up || fail "P the app did not come back"
-  curl -sS -o /dev/null -D - http://127.0.0.1:3000/up | grep -qi "^x-runout-instance: $tag" || fail "P the app doesn't send this run's tag"
+  wait_for 300 10 "the app" app_up || fail "P the app did not come back"
+  curl -sS -o /dev/null -D - "http://127.0.0.1:$APP_PORT/up" | grep -qi "^x-runout-instance: $tag" || fail "P the app doesn't send this run's tag"
   state_set started_P "$(now_utc)"
   # Recorded before asking: from here a rollback always checks the domain is back on Railway.
   state_set dns_switch_pending "$(now_utc)"
-  echo "  Tunnel up. Now, in Cloudflare DNS: the record runout → the tunnel (CNAME <tunnel UUID>.cfargotunnel.com, proxied)."
+  # Before anyone changes DNS: the whole route, forced to Cloudflare's edge with --resolve (users still reach Railway).
+  "$HERE/saas-check.sh" resolve "$PUBLIC_HOST" "$SAAS_TARGET" "$SAAS_FALLBACK" "$tag" | sed 's/^/    /'
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "P the SaaS route doesn't pass its checks before the switch (tunnel, custom hostname, certificate, HTTPS, TLS)"
+  pass "P SaaS route checked through Cloudflare's edge before the switch"
+  echo "  Tunnel up and checked. Now, at Namecheap (Advanced DNS): change the CNAME 'runout' from $RAILWAY_CNAME_TARGET to $SAAS_TARGET."
+  echo "  Nothing else changes there (docs/idlewinny-dns.md). A rollback sets it back to $RAILWAY_CNAME_TARGET."
   read -r -p "  Type 'switched' once you have saved the record: " answer
   [ "$answer" = "switched" ] || fail "P the DNS record was not switched; the tunnel runs but nothing points at it ($0 public to continue)"
   state_set dns_switched "$(now_utc)"
-  wait_for 1800 30 "the domain to reach Voyager" sh -c "curl -sS -o /dev/null -D - https://$PUBLIC_HOST/up | grep -qi '^x-runout-instance: $tag'" ||
+  wait_for 1800 30 "the domain to reach Voyager" public_tag_is "$tag" ||
     fail "P $PUBLIC_HOST is not answered by Voyager's app (this run's tag) after 30 minutes"
-  [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$PUBLIC_HOST/up")" = "200" ] || fail "P /up does not answer 200 publicly"
-  for probe in "${LB_PROBES[@]}"; do
-    method=${probe%% *} path=${probe#* }
-    args=(-s -o /dev/null -w '%{http_code}' --path-as-is -X "$method")
-    if [ "$method" = POST ]; then args+=(-H 'Content-Type: application/json' --data '{}'); fi
-    code=$(curl "${args[@]}" "https://$PUBLIC_HOST$path")
-    [ "$code" = "404" ] || fail "P $method $path answers $code publicly, not 404"
-  done
-  # Another hostname: cloudflared's catch-all 404 was proven above (ingress rule). Here: it never reaches
-  # Voyager's app through Cloudflare (no tag, not 200), and the app itself refuses it.
+  # The same checks through public DNS: /up 200 with the tag, ListenBrainz 404, the fallback name 404,
+  # plain HTTP redirected, certificate and TLS minimum.
+  "$HERE/saas-check.sh" live "$PUBLIC_HOST" "$SAAS_TARGET" "$SAAS_FALLBACK" "$tag" | sed 's/^/    /'
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "P the public route fails a check after the switch"
+  # Another hostname never reaches Voyager's app through Cloudflare (no tag, not 200), and the app refuses it.
   local headers
   headers=$(curl -s -o /dev/null -D - -H "Host: other.invalid" "https://$PUBLIC_HOST/" || true)
   if grep -qi "^x-runout-instance:" <<< "$headers" || grep -q '^HTTP/[0-9.]* 200' <<< "$headers"; then fail "P another hostname reaches Voyager"; fi
-  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: other.invalid" http://127.0.0.1:3000/)" = "403" ] || fail "P the app doesn't refuse another hostname"
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: other.invalid" "http://127.0.0.1:$APP_PORT/")" = "403" ] || fail "P the app doesn't refuse another hostname"
   # Railway after the dump: anything written there since C5 is listed (counts only), never lost silently.
-  if railway ssh --service Postgres -- sh -c 'psql -X -A -t -q -d runout' < "$PROD/archive_fingerprint.sql" > "$MIGRATION/railway-after.fp" 2> /dev/null &&
+  if railway_psql < "$PROD/archive_fingerprint.sql" > "$MIGRATION/railway-after.fp" 2> /dev/null &&
      [ -s "$MIGRATION/railway-after.fp" ] && ! cmp -s "$MIGRATION/railway.fp" "$MIGRATION/railway-after.fp"; then
     log "NOTE: Railway changed after the dump (counts and hashes below). Those rows are on Railway only:"
     show_diff "$MIGRATION/railway.fp" "$MIGRATION/railway-after.fp" 20

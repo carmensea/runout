@@ -16,6 +16,9 @@
 # Once started, cutover.sh's forward commands refuse (until `cutover.sh archive-state` after it finishes).
 # One migration script at a time (a lock on the state file).
 #
+# RUNOUT_TARGET=<profile> rehearses it against a disposable Railway project and Voyager instance (lib.sh,
+# docs/voyager-migration.md §4b); the DNS step is then SKIPPED.
+#
 #   ACCEPT_CONFLICTS=<digest> rollback.sh   commits a merge whose dry run listed exactly the conflicts
 #       with that digest (each stays as Railway has it, listed for a person). Any other difference,
 #       count or fingerprint failure still stops it.
@@ -24,11 +27,13 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=deploy/voyager/lib.sh
 . "$HERE/lib.sh"
 
-STATE=$PROD/cutover.state
+STATE=$STATE_FILE
 [ -f "$STATE" ] || { echo "No cutover state ($STATE): nothing to roll back." >&2; exit 1; }
 # shellcheck source=/dev/null
 . "$PROD/cutover.conf"
-PUBLIC_HOST=${PUBLIC_HOST:-runout.idlewinny.com}
+if proof_mode; then PUBLIC_HOST=""; else PUBLIC_HOST=${PUBLIC_HOST:-runout.idlewinny.com}; fi
+RAILWAY_CNAME_TARGET=${RAILWAY_CNAME_TARGET:-}
+APP=$RAILWAY_APP_SERVICE
 SWITCHES=(SPOTIFY_INGESTION_ENABLED LISTENBRAINZ_INGESTION_ENABLED METADATA_ENRICHMENT_ENABLED)
 ACCEPT_CONFLICTS=${ACCEPT_CONFLICTS:-}
 [ -z "$ACCEPT_CONFLICTS" ] || [[ "$ACCEPT_CONFLICTS" =~ ^[0-9a-f]{16}$ ]] || { echo "ACCEPT_CONFLICTS must be the 16-hex digest a dry run printed." >&2; exit 2; }
@@ -56,10 +61,10 @@ railway_switches_on() {
     [ -n "$value" ] && args+=("$name=$value")
   done
   [ ${#args[@]} -gt 0 ] || fail "no recorded Railway switches in $STATE"
-  railway variable set --service runout "${args[@]}" > /dev/null || fail "railway variable set failed"
+  rw_set "$APP" "${args[@]}" > /dev/null || fail "railway variable set failed"
   for name in "${SWITCHES[@]}"; do
     value=$(state_get "railway_$name")
-    [ -z "$value" ] || [ "$(railway_var runout "$name")" = "$value" ] || fail "Railway's $name doesn't read back as $value"
+    [ -z "$value" ] || [ "$(railway_var "$APP" "$name")" = "$value" ] || fail "Railway's $name doesn't read back as $value"
   done
   local since
   since=$(now_utc)
@@ -107,11 +112,11 @@ stop_voyager_writers() {
     docker compose -f "$PROD/compose.yaml" -f "$PROD/public-tunnel.yml" --env-file "$PROD/instance.env" stop tunnel > /dev/null 2>&1 || fail "could not stop the public tunnel"
   fi
   rc up -d app || fail "could not restart Voyager's app without its writers"
-  wait_for 300 10 "the app" curl -fsS -o /dev/null http://127.0.0.1:3000/up || fail "Voyager's app did not come back"
+  wait_for 300 10 "the app" app_up || fail "Voyager's app did not come back"
   [[ "$(voyager_runner 'puts ListeningSource.where(provider: "navidrome").update_all(paused_at: Time.current)')" =~ ^[0-9]+$ ]] ||
     fail "could not pause Navidrome's source"
-  log "Voyager's writers stopped: no Spotify credentials, Navidrome paused (it buffers), Last.fm storage off, tunnel down. Checking for 6 minutes."
-  sleep 360
+  log "Voyager's writers stopped: no Spotify credentials, Navidrome paused (it buffers), Last.fm storage off, tunnel down. Checking for $((STOP_CHECK_SECONDS / 60)) minutes."
+  sleep "$STOP_CHECK_SECONDS"
   local recorded
   recorded=$(voyager_recorded_since "$(date -u -d "$since + 60 seconds" +%Y-%m-%dT%H:%M:%SZ)") || fail "can't read Voyager's database"
   [ "$recorded" = "0" ] || fail "Voyager still records ($recorded polls or submissions since the stop)"
@@ -149,14 +154,14 @@ railway_archive() {
   shift
   envs=$(railway_merge_env "$file")
   # shellcheck disable=SC2086  # envs is a list of NAME=true words
-  out=$(railway ssh --service runout -- env $envs ${ACCEPT_CONFLICTS:+ACCEPT_CONFLICTS=$ACCEPT_CONFLICTS} CONFIRM_DATABASE=runout bin/rails "$@" FILE=- < "$file" 2>&1) || true
+  out=$(rw_ssh "$APP" env $envs ${ACCEPT_CONFLICTS:+ACCEPT_CONFLICTS=$ACCEPT_CONFLICTS} CONFIRM_DATABASE="$RAILWAY_DATABASE" bin/rails "$@" FILE=- < "$file" 2>&1 | tr -d '\r') || true
   grep -E '^(Tally|Not carried|Conflicts|  conflict|Expected|Found|  problem|RESULT|VERIFIED|NOT VERIFIED|REFUSED)' <<< "$out" | sed 's/^/    /' || true
 }
 
 merge_into_railway() {
   local file digest
   file=$(state_get rollback_file)
-  railway ssh --service runout -- bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
+  rw_ssh "$APP" bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "Railway's app has no archive:merge_since"
 
   if ! done_step R_dry_run; then
     railway_archive "$file" archive:merge_since DRY_RUN=1
@@ -194,14 +199,28 @@ merge_into_railway() {
 }
 
 # Whenever the owner confirmed switching DNS to the tunnel (step P), even if a later P check failed.
+# Railway answers on the domain: 200, not through Cloudflare (no cf-ray) and not from Voyager (no tag).
+railway_on_domain() {
+  local h
+  h=$(curl -sS -m 20 -o /dev/null -D - "https://$PUBLIC_HOST/up" 2> /dev/null) || return 1
+  grep -qi '^HTTP/[0-9.]* 200' <<< "$h" && ! grep -qiE '^(cf-ray|x-runout-instance):' <<< "$h"
+}
+
 dns_back() {
+  if proof_mode; then
+    skip "DNS back to Railway: proof mode has no public hostname and changes no DNS"
+    return 0
+  fi
   { [ -n "$(state_get dns_switch_pending)" ] || [ -n "$(state_get dns_switched)" ] || done_step P; } || return 0
   done_step R_dns && return
   cat << EOF
-  Step P asked you to point the domain at Voyager's tunnel. If you did, switch it back now: in Cloudflare DNS, the record runout → the Railway
-  target recorded in §2.1 (CNAME, DNS only), replacing the tunnel's. Waiting until Railway answers (up to 60 minutes).
+  Step P asked you to point the domain at Voyager. If you did, switch it back now: at Namecheap (Advanced DNS), the
+  CNAME 'runout' back to ${RAILWAY_CNAME_TARGET:-Railway's target recorded in §2.1}, replacing the SaaS target. Nothing
+  else changes there. Resolvers follow within the record's TTL (about 5 minutes at 300 s, up to 30 at 1800 s); if
+  Railway's certificate lapsed meanwhile, it may show certificate errors for up to an hour while Railway renews it.
+  Waiting until Railway answers (up to 60 minutes).
 EOF
-  wait_for 3600 30 "the domain to reach Railway" sh -c "h=\$(curl -sS -o /dev/null -D - https://$PUBLIC_HOST/up); echo \"\$h\" | grep -qi '^HTTP/[0-9.]* 200' && ! echo \"\$h\" | grep -qiE '^(cf-ray|x-runout-instance):'" ||
+  wait_for 3600 30 "the domain to reach Railway" railway_on_domain ||
     fail "$PUBLIC_HOST does not reach Railway after 60 minutes (check the record; resolvers may hold the old one for its TTL)"
   mark_done R_dns
   pass "$PUBLIC_HOST served by Railway again"

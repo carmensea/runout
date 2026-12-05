@@ -7,6 +7,7 @@
 #   rehearsal.sh            restore, check, start; leaves it running for your sign-in on port 8444
 #   rehearsal.sh cleanup    deletes the instance and the copied dump
 set -euo pipefail
+[ -z "${RUNOUT_TARGET:-}" ] || { echo "$(basename "$0") takes no target profile: unset RUNOUT_TARGET" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=deploy/voyager/lib.sh
 . "$HERE/lib.sh"

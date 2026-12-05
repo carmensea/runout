@@ -4,6 +4,7 @@
 # exit, whatever happens.
 #
 #   fetch-backup.sh rehearsal --voyager boss@<voyager>.<tailnet>.ts.net            newest backup → rehearsal.dump (§4)
+#   fetch-backup.sh proof --voyager boss@<voyager>.<tailnet>.ts.net                newest backup → the proof run's proof.dump (§4b)
 #   fetch-backup.sh final --after <ISO time> --voyager boss@<voyager>.<tailnet>.ts.net
 #                                        waits (up to 90 min) for a backup made after the freeze → final.dump (C2, C3)
 #   fetch-backup.sh check                newest backup: decrypt and check its hash, copy nothing (Gate B: backups verified)
@@ -25,7 +26,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
-case "$MODE" in rehearsal|final|check) ;; *) sed -n '2,14p' "$0" >&2; exit 2 ;; esac
+case "$MODE" in rehearsal|final|check|proof) ;; *) sed -n '2,15p' "$0" >&2; exit 2 ;; esac
 [ -n "$REPO" ] || { echo "STOPPED: give --repo or BACKUP_REPO" >&2; exit 1; }
 [ -r "$KEY" ] || { echo "STOPPED: private key $KEY not readable" >&2; exit 1; }
 [ "$MODE" = check ] || [ -n "$VOYAGER" ] || { echo "STOPPED: give --voyager boss@<host>" >&2; exit 1; }
@@ -66,6 +67,10 @@ if [ "$MODE" = check ]; then
 fi
 
 DEST=/srv/services/runout/migration
+if [ "$MODE" = proof ]; then
+  DEST=/srv/services/runout-proof/migration
+  ssh "$VOYAGER" "umask 077 && mkdir -p $DEST && chmod 700 /srv/services/runout-proof $DEST" || stop "could not create $DEST on Voyager"
+fi
 scp -q "$WORK/bk/manifest.txt" "$VOYAGER:$DEST/$MODE.manifest" || stop "copy failed"
 scp -q "$WORK/db.dump" "$VOYAGER:$DEST/$MODE.dump" || stop "copy failed"
 # shellcheck disable=SC2029  # the path is meant to expand here

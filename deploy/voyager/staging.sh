@@ -9,6 +9,7 @@
 # never prints a secret: the Navidrome token goes to secrets/navidrome_token, for you to paste.
 # S5 is yours: point Navidrome at staging (printed below); the script then waits for your test play.
 set -euo pipefail
+[ -z "${RUNOUT_TARGET:-}" ] || { echo "$(basename "$0") takes no target profile: unset RUNOUT_TARGET" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=deploy/voyager/lib.sh
 . "$HERE/lib.sh"
@@ -71,7 +72,9 @@ pass "S3 staging up: /up 200, the web UI refused under an internal name"
 runner() { rcs exec -T app bin/rails runner "$1" 2> /dev/null | sed '/^\s*$/d' | tail -n 1; }
 
 # S4. An account and a token.
-USER_ID=$(runner 'puts (User.first || User.create!(display_name: "Staging", reporting_timezone: "UTC")).id')
+# The staging account by name: prove.sh adds synthetic accounts of its own beside it.
+USER_ID=$(runner 'puts (User.find_by(display_name: "Staging") || User.create!(display_name: "Staging", reporting_timezone: "UTC")).id')
+[[ "$USER_ID" =~ ^[0-9a-f-]{36}$ ]] || fail "S4 could not find or create the staging account"
 [ "$(runner 'puts ListeningSource.where(provider: "spotify").count')" = "0" ] || fail "S4 staging has a Spotify source"
 if [ ! -s "$STAGING/secrets/navidrome_token" ]; then
   rcs exec -T app bin/rails "navidrome:token[$USER_ID]" NAME=Voyager-staging 2> /dev/null | tail -n 1 > "$STAGING/secrets/navidrome_token"
@@ -82,23 +85,39 @@ fi
 runner 'puts ListeningSource.where(provider: "navidrome").update_all(paused_at: nil)' > /dev/null
 pass "S4 account and Navidrome token (in $STAGING/secrets/navidrome_token, not shown)"
 
-# S5 (yours) and S6, the test.
-if [ "$(runner 'puts ListenSubmission.where(state: "processed").count')" = "0" ]; then
+# S5 (yours) and S6, the test. STAGING_SYNTHETIC=1 (prove.sh, §4b) sends one synthetic scrobble with the
+# staging token instead of waiting for Navidrome; cutover.sh freeze accepts only a real Navidrome play.
+processed_since() { runner "puts ListenSubmission.where(user_id: \"$USER_ID\", state: \"processed\").where(\"received_at > ?\", Time.iso8601(\"$1\")).count"; }
+arrived_since() { [ "$(processed_since "$1")" != "0" ]; }
+S6_SINCE=$(now_utc)
+if [ "${STAGING_SYNTHETIC:-0}" = 1 ]; then
+  if [ -z "$(state_get s6)" ]; then
+    HDR=$STAGING/secrets/navidrome_auth_header
+    (umask 077 && printf 'Authorization: Token %s\n' "$(cat "$STAGING/secrets/navidrome_token")" > "$HDR")
+    BODY=$(printf '{"listen_type":"single","payload":[{"listened_at":%s,"track_metadata":{"artist_name":"Staging Proof","track_name":"Synthetic %s","release_name":"Proof","additional_info":{"submission_client":"Runout proof","duration_ms":200000}}}]}' "$(date +%s)" "$(openssl rand -hex 4)")
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: runout-staging:3000' -H "@$HDR" -H 'Content-Type: application/json' --data "$BODY" http://127.0.0.1:3001/api/listenbrainz/1/submit-listens)
+    rm -f "$HDR"
+    [ "$CODE" = 200 ] || fail "S6 the synthetic scrobble answered $CODE, not 200"
+    wait_for 300 10 "the synthetic submission to be processed" arrived_since "$S6_SINCE" || fail "S6 the synthetic scrobble was not processed within 5 minutes"
+    state_set s6 synthetic
+  fi
+elif [ "$(state_get s6)" != navidrome ]; then
   cat << EOF
 
 S5, in Navidrome (§3 S5): ND_LISTENBRAINZ_ENABLED: "true", ND_LISTENBRAINZ_BASEURL: "http://runout-staging:3000/api/listenbrainz/1/",
 the network runout-net added; docker compose up -d there. In its UI, Personal, ListenBrainz on, paste: cat $STAGING/secrets/navidrome_token
 S6: play a track past half its length (or 4 minutes), then stop. Waiting up to 30 minutes for it...
 EOF
-  wait_for 1800 30 "a processed Navidrome submission" sh -c "[ \"\$(docker compose -f $STAGING/compose.yaml --env-file $STAGING/instance.env exec -T app bin/rails runner 'puts ListenSubmission.where(state: \"processed\").count' 2> /dev/null | tail -n 1)\" != 0 ]" ||
+  wait_for 1800 30 "a processed Navidrome submission" arrived_since "$S6_SINCE" ||
     fail "S6 no Navidrome play arrived within 30 minutes (check Navidrome's log for 'Scrobbled')"
+  state_set s6 navidrome
 fi
-STATUS=$(runner 'puts({ submissions: ListenSubmission.group(:state).count, plays: Scrobble.where(source: "navidrome").count, failed: ListenSubmission.where(state: %w[failed rejected]).count, polls: ListeningPoll.count }.to_json)')
+STATUS=$(runner "puts({ submissions: ListenSubmission.where(user_id: \"$USER_ID\").group(:state).count, plays: Scrobble.where(user_id: \"$USER_ID\", source: \"navidrome\").count, failed: ListenSubmission.where(state: %w[failed rejected]).count, polls: ListeningPoll.count }.to_json)")
 log "  $STATUS"
-[ "$(runner 'puts Scrobble.where(source: "navidrome").count')" != "0" ] || fail "S6 the submission produced no play"
+[ "$(runner "puts Scrobble.where(user_id: \"$USER_ID\", source: \"navidrome\").count")" != "0" ] || fail "S6 the submission produced no play"
 [ "$(runner 'puts ListenSubmission.where(state: %w[failed rejected]).count')" = "0" ] || fail "S6 a submission failed or was rejected"
 [ "$(runner 'puts ListeningPoll.count')" = "0" ] || fail "S6 staging polled Spotify"
-pass "S6 a real Navidrome scrobble became one play; no failure; Spotify untouched"
+pass "S6 a $(state_get s6) Navidrome scrobble became one play; no failure; Spotify untouched"
 
 # Until the cutover: Navidrome keeps what it can't deliver and retries, so plays from now until C8 arrive in production.
 runner 'puts ListeningSource.where(provider: "navidrome").update_all(paused_at: Time.current)' > /dev/null
