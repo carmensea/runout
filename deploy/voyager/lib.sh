@@ -574,7 +574,11 @@ railway_release_revision() {
     # Uploads have no RAILWAY_GIT_COMMIT_SHA.
     rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1
   else
-    rw_ssh "$1" printenv RAILWAY_GIT_COMMIT_SHA 2> /dev/null | tr -d '\r' | tail -n 1
+    # A GitHub build carries RAILWAY_GIT_COMMIT_SHA; a rollback's upload (rollback.sh) carries /rails/REVISION.
+    local revision
+    revision=$(rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1)
+    [ -n "$revision" ] || revision=$(rw_ssh "$1" printenv RAILWAY_GIT_COMMIT_SHA 2> /dev/null | tr -d '\r' | tail -n 1)
+    printf '%s\n' "$revision"
   fi
 }
 

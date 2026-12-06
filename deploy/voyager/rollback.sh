@@ -89,8 +89,7 @@ railway_switches_on() {
     for svc in "$APP" ${RAILWAY_WORKER_SERVICE:+"$RAILWAY_WORKER_SERVICE"}; do
       # A resumed release may already have queued or started this deployment.
       if railway_service_fenced "$svc"; then
-        rw redeploy --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$svc" --yes --json > /dev/null ||
-          fail "Railway redeploy failed for $svc"
+        railway_upload_release "$svc" || fail "Railway release upload failed for $svc"
       fi
       wait_for 900 20 "the reviewed Railway service $svc" railway_release_running "$svc" ||
         fail "Railway service $svc did not return with the reviewed revision and recorded switches"
@@ -104,6 +103,24 @@ railway_switches_on() {
   fi
   mark_done R_switches
   pass "Railway's switches restored and read back ($(printf '%s ' "${args[@]}")); every active Spotify source polled ok"
+}
+
+# The fence removed every deployment, and A0 disconnected the repository, so there is nothing to redeploy and no
+# source to deploy from (`railway redeploy`: "No deployment found for service"). The reviewed commit is uploaded
+# instead, from Voyager's checkout, with its REVISION, exactly as the proof deploys it (prove.sh proof_deploy).
+railway_upload_release() {
+  local svc=$1 payload v
+  [ "$(git -C "$SRC" rev-parse --verify -q "$SHA^{commit}")" = "$SHA" ] || { echo "the reviewed commit is not in $SRC" >&2; return 1; }
+  payload=$(mktemp -d) || return 1
+  if git -c tar.umask=0022 -C "$SRC" archive "$SHA" | (umask 022 && tar -xf - -C "$payload") &&
+    (umask 022 && printf '%s\n' "$SHA" > "$payload/server/REVISION"); then
+    rw up "$payload" --path-as-root --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$svc" --ci 2>&1 | tail -n 5
+    v=${PIPESTATUS[0]}
+  else
+    v=1
+  fi
+  rm -rf -- "$payload"
+  return "$v"
 }
 
 railway_release_running() {
