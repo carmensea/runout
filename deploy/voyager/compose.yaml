@@ -41,6 +41,8 @@ services:
       # and Docker restarts the app. In async mode a short database outage stopped job processing for
       # good while Puma kept accepting scrobbles (proof run 2026-12-06, b_dbdown).
       SOLID_QUEUE_IN_PUMA: fork
+    # Longer than Solid Queue's 25 s shutdown timeout (config/environments/production.rb), so jobs drain on stop.
+    stop_grace_period: 40s
     env_file:
       - path: ${RUNOUT_DIR:?}/runout.env
       # Spotify's client credentials and switch: production only, created at cutover step C7

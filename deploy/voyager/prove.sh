@@ -117,7 +117,7 @@ declare -A MSG=(
   [b_paused]="scrobble to a paused source: 503, the retry ingested once"
   [b_dbdown]="scrobble with the database stopped: 503, the retry ingested once"
   [b_frozen]="scrobble to a frozen app: no answer, the retry ingested once, a further resend not doubled"
-  [b_restart]="compose restart: app up, a Solid Queue worker heartbeating, navidrome_sweep ran"
+  [b_restart]="compose restart: app up, a Solid Queue worker heartbeating, navidrome_sweep ran to completion"
   [b_policies]="every started service has a restart policy"
   [b_docker_boot]="docker is enabled at boot"
   [c_sockets]="sockets on all interfaces: only SSH, Samba and Tailscale (value: unexpected sockets)"
@@ -300,7 +300,7 @@ staging_container_owned() {
 }
 plays_are() { [ "$(plays_of "$1")" = "$2" ]; }
 queue_resumed() {
-  [ "$(staging_runner "puts [SolidQueue::Job.where(class_name: 'NavidromeSweepJob').where('created_at > ?', Time.iso8601('$1')).exists?, SolidQueue::Process.where(kind: 'Worker').where('last_heartbeat_at > ?', 2.minutes.ago).exists?].all?")" = true ]
+  [ "$(staging_runner "puts [SolidQueue::Job.where(class_name: 'NavidromeSweepJob').where('created_at > ?', Time.iso8601('$1')).where.not(finished_at: nil).exists?, SolidQueue::Process.where(kind: 'Worker').where('last_heartbeat_at > ?', 2.minutes.ago).exists?].all?")" = true ]
 }
 
 # A crash of a service's main process, which the restart policy must undo (RestartCount up, running again).
