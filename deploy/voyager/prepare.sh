@@ -25,6 +25,7 @@ SRC=$PROD/src
 LINK=$PROD/railway-link
 CONF=$PROD/cutover.conf
 KEY=$HOME/.ssh/id_ed25519
+RAILWAY_CNAME_EXPECTED=h7iz1z3j.up.railway.app
 instance_paths /srv/services "$PROD" || exit 2
 instance_paths "$PROD" "$SRC" "$LINK" "$CONF" "$PROD"/{instance.env,runout.env,spotify.env,compose.yaml,archive_fingerprint.sql,run-backup.sh,postgres,secrets,migration} \
   "$PROD/secrets"/{db_password,spotify.env.pending} "$PROD/migration/inventory.txt" || exit 2
@@ -50,6 +51,8 @@ check_private "$PROD/secrets"
 STATE=$STATE_FILE
 instance_paths "$PROD" "$STATE" "$STATE.lock" || exit 2
 lock_state
+# Once cutover has started, the pins belong to it: preparation is over.
+! grep -qs '^done_' "$STATE" || fail "cutover has started ($STATE has done steps): prepare.sh no longer runs"
 if ! local_docker network inspect runout-net > /dev/null 2>&1; then
   local_docker network create --internal runout-net > /dev/null || fail "could not create runout-net"
 fi
@@ -152,8 +155,9 @@ if [ -n "$pinned" ]; then
     fail "runout.idlewinny.com's CNAME is now $cname, not the pinned $pinned: tell Claude before going on"
   cname=$pinned
 else
-  [[ "$cname" =~ ^[a-z0-9-]+\.up\.railway\.app$ ]] || fail "runout.idlewinny.com's CNAME is '${cname:-none}', not a Railway target"
-  curl -fsS -o /dev/null --max-time 20 https://runout.idlewinny.com/up || fail "runout.idlewinny.com does not answer: its record can't be pinned as Railway's"
+  # The owner-confirmed target (docs/idlewinny-dns.md); the live record must agree before it is pinned.
+  [ "$cname" = "$RAILWAY_CNAME_EXPECTED" ] ||
+    fail "runout.idlewinny.com's CNAME is '${cname:-none}', not the documented $RAILWAY_CNAME_EXPECTED: tell Claude"
 fi
 (umask 077 && printf '%s\n' "railway_project=$RAILWAY_PROJECT_NAME" "postgres=$pgversion" "switches: $switches" \
   "counts: $counts" "deployed=$deployed" "runout_cname=$cname" > "$PROD/migration/inventory.txt")
