@@ -675,7 +675,7 @@ phase_r() {
     no r_restore "restored $tables tables and $rows rows; the manifest says otherwise" "$tables" "$rows"
   state_set r_restored "$(now_utc)"
   ok r_restore "$tables" "$rows"
-  pc exec -T db pg_amcheck -U runout -d runout --heapallindexed > /dev/null 2>&1 || no r_amcheck "pg_amcheck found a problem"
+  pc exec -T db pg_amcheck -U runout -d runout --install-missing --heapallindexed > /dev/null 2>&1 || no r_amcheck "pg_amcheck found a problem"
   ok r_amcheck
 
   out=$(pc run --rm --no-deps -T app bin/rails proof:effective_config 2> /dev/null)

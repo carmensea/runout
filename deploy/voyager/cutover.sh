@@ -404,7 +404,18 @@ c5() {
   rows=$(awk -F'|' '/^rows /{s+=$2} END{print s}' "$MIGRATION/voyager.fp")
   manifest_rows=$(sed -n 's/^rows=//p' "$MIGRATION/final.manifest")
   [ "$rows" = "$manifest_rows" ] || fail "C5 $rows rows restored, the manifest says $manifest_rows"
-  rc exec -T db pg_amcheck -U runout -d runout --heapallindexed > /dev/null 2>&1 || fail "C5 pg_amcheck found a problem"
+  # pg_amcheck needs the amcheck extension, which a restored archive doesn't have (it skips the database and exits 1
+  # otherwise): installed for the check, then removed unless Railway's database has it too, so the restored schema
+  # matches Railway's (decided by Railway, so a retry after an interrupted check removes it as well).
+  local had_amcheck problems
+  had_amcheck=$(printf '%s\n' "select count(*) from pg_extension where extname = 'amcheck'" | railway_psql | tr -d '\r') &&
+    [[ "$had_amcheck" =~ ^[01]$ ]] || fail "C5 could not read Railway's extensions"
+  problems=$(rc exec -T db pg_amcheck -U runout -d runout --install-missing --heapallindexed 2>&1) ||
+    { printf '%s\n' "$problems" | tail -n 5; fail "C5 pg_amcheck found a problem (lines above)"; }
+  if [ "$had_amcheck" = 0 ]; then
+    rc exec -T db psql -U runout -d runout -X -q -v ON_ERROR_STOP=1 -c 'drop extension if exists amcheck' > /dev/null ||
+      fail "C5 could not remove the amcheck extension it installed"
+  fi
   mark_done C5
   pass "C5 Railway and Voyager identical, every table and every user ($(grep -c '^users|' "$MIGRATION/voyager.fp") users, $rows rows), amcheck clean"
 }
