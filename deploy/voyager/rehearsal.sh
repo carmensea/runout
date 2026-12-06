@@ -5,7 +5,7 @@
 # summary in /srv/services/runout/migration/rehearsal.result. It holds real data: delete it afterwards.
 #
 #   rehearsal.sh            restore, check, start; leaves it running for your sign-in on port 8444
-#   rehearsal.sh cleanup    deletes the instance and the copied dump
+#   rehearsal.sh cleanup    deletes the instance and the copied dump (KEEP_DUMP=1 keeps the dump for a rerun)
 set -euo pipefail
 [ -z "${RUNOUT_TARGET:-}" ] || { echo "$(basename "$0") takes no target profile: unset RUNOUT_TARGET" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,15 +48,19 @@ if [ "${1:-}" = cleanup ]; then
   fi
   local_path "$REHEARSAL" "$REHEARSAL" || fail "unsafe rehearsal cleanup path"
   sudo rm -rf -- "$REHEARSAL" && [ ! -e "$REHEARSAL" ] || fail "could not remove the rehearsal directory"
-  rm -f "$MIGRATION"/rehearsal.dump "$MIGRATION"/rehearsal.manifest "$MIGRATION"/rehearsal.fp
-  for f in rehearsal.dump rehearsal.manifest rehearsal.fp; do
+  # KEEP_DUMP=1 keeps the hash-checked dump and its manifest for a rerun (no new fetch from your machine).
+  files=(rehearsal.fp)
+  [ "${KEEP_DUMP:-}" = 1 ] || files+=(rehearsal.dump rehearsal.manifest)
+  for f in "${files[@]}"; do rm -f "$MIGRATION/$f"; done
+  for f in "${files[@]}"; do
     [ ! -e "$MIGRATION/$f" ] && [ ! -L "$MIGRATION/$f" ] || fail "rehearsal file $f remains"
   done
   sudo tailscale serve --https=8444 off > /dev/null 2>&1 || fail "could not turn off Tailscale Serve on 8444"
   serve=$(sudo tailscale serve status --json) || fail "could not verify Tailscale Serve cleanup"
   python3 -c 'import json, sys; c = json.load(sys.stdin) or {}; sys.exit("8444" in (c.get("TCP") or {}))' <<< "$serve" ||
     fail "Tailscale Serve still listens on 8444"
-  echo "Rehearsal deleted (the result file stays: $RESULT)."
+  if [ "${KEEP_DUMP:-}" = 1 ]; then echo "Rehearsal deleted; the dump and its manifest kept for a rerun (the result file stays: $RESULT)."
+  else echo "Rehearsal deleted (the result file stays: $RESULT)."; fi
   exit 0
 fi
 
@@ -132,7 +136,17 @@ pass "restored in $((T1 - T0)) s"
 rcr exec -T db psql -v ON_ERROR_STOP=1 -U runout -d runout -X -A -t -q < "$PROD/archive_fingerprint.sql" > "$MIGRATION/rehearsal.fp" || fail "fingerprint failed"
 ROWS=$(awk -F'|' '/^rows /{s+=$2} END{print s}' "$MIGRATION/rehearsal.fp")
 [ "$ROWS" = "$(sed -n 's/^rows=//p' "$MIGRATION/rehearsal.manifest")" ] || fail "$ROWS rows restored, the manifest says otherwise"
-rcr exec -T db pg_amcheck -U runout -d runout --heapallindexed > /dev/null 2>&1 || fail "pg_amcheck found a problem"
+# pg_amcheck needs the amcheck extension, which a restored backup doesn't have: without it pg_amcheck skips the
+# database and exits 1 ("amcheck is not installed"; rehearsal 2026-12-06). Installed for the check, removed after
+# unless the backup had it, as cutover.sh's C5 does. A real problem prints its last lines.
+had_amcheck=$(rcr exec -T db psql -U runout -d runout -X -A -t -v ON_ERROR_STOP=1 -c "select count(*) from pg_extension where extname = 'amcheck'" | tr -d '\r') &&
+  [[ "$had_amcheck" =~ ^[01]$ ]] || fail "could not read the restored database's extensions"
+problems=$(rcr exec -T db pg_amcheck -U runout -d runout --install-missing --heapallindexed 2>&1) ||
+  { printf '%s\n' "$problems" | tail -n 5; fail "pg_amcheck found a problem (lines above)"; }
+if [ "$had_amcheck" = 0 ]; then
+  rcr exec -T db psql -U runout -d runout -X -q -v ON_ERROR_STOP=1 -c 'drop extension if exists amcheck' > /dev/null ||
+    fail "could not remove the amcheck extension it installed"
+fi
 pass "$ROWS rows as in the manifest; $(grep -c '^users|' "$MIGRATION/rehearsal.fp") users; per-user plays: $(grep -c '^user_plays|' "$MIGRATION/rehearsal.fp") lines; amcheck clean"
 
 rcr up -d app
