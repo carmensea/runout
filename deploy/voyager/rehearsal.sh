@@ -64,7 +64,10 @@ on_exit() {
   local status=$?
   trap - EXIT
   print_summary
-  { [ "$status" -eq 0 ] && echo "result=PASS" || echo "result=FAIL"; printf '%s\n' "${SUMMARY[@]}"; } > "$RESULT"
+  # Bound to the release and the backup it proved: cutover's A0 accepts a PASS for this SHA only.
+  { [ "$status" -eq 0 ] && echo "result=PASS" || echo "result=FAIL"; echo "sha=$SHA"
+    echo "dump_sha256=$(sed -n 's/^dump_sha256=//p' "$MIGRATION/rehearsal.manifest" 2> /dev/null)"
+    printf '%s\n' "${SUMMARY[@]}"; } > "$RESULT"
   [ "$status" -eq 0 ] || echo "STOPPED: ${STOP_REASON:-a command failed (exit $status)}. Delete with '$0 cleanup', then run again."
   exit "$status"
 }

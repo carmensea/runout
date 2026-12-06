@@ -192,7 +192,12 @@ voyager_all_polled_ok() { local out; out=$(voyager_runner "$(spotify_ok_check "$
 rehearsal_passed() {
   local result
   result=$(sed -n 's/^result=//p' "$REHEARSAL_RESULT" 2> /dev/null)
-  [ "$result" = PASS ] || { proof_mode && [ "$result" = PROOF_DEFERRED ]; }
+  if proof_mode; then
+    [ "$result" = PASS ] || [ "$result" = PROOF_DEFERRED ]
+  else
+    # rehearsal.sh records the release it ran at: a rehearsal of another commit proves nothing about this one.
+    [ "$result" = PASS ] && [ "$(sed -n 's/^sha=//p' "$REHEARSAL_RESULT" 2> /dev/null)" = "$SHA" ]
+  fi
 }
 
 cmd_a0() {
@@ -462,6 +467,9 @@ c7() {
     pass "C7 proof checks: Railway's switch off and writers fenced; $active active Spotify sources on both sides; every stored token decrypts; active sources per user index $per_user"
     return
   fi
+  # Rechecked here, not only at C6: a resumed cutover must not hand Spotify's credentials to an app pointed
+  # anywhere but the pinned database.
+  voyager_app_database_identity || fail "C7 Rails primary or queue target does not match the pinned Voyager database"
   [ -f "$PROD/spotify.env" ] || mv "$PROD/secrets/spotify.env.pending" "$PROD/spotify.env"
   rc up -d app || fail "C7 Voyager's app did not restart with Spotify's credentials"
   wait_for 300 10 "the app" app_up || fail "C7 the app did not answer /up"
@@ -487,6 +495,7 @@ c8() {
     log "C8 skipped: NAVIDROME_USER is empty in cutover.conf"
     return
   fi
+  voyager_app_database_identity || fail "C8 Rails primary or queue target does not match the pinned Voyager database"
   grep -q '^NAVIDROME_INGESTION_ENABLED=true' "$PROD/runout.env" ||
     sed -i 's/^NAVIDROME_INGESTION_ENABLED=false/NAVIDROME_INGESTION_ENABLED=true/' "$PROD/runout.env"
   rc up -d app
