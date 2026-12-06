@@ -87,10 +87,18 @@ railway_switches_on() {
     [ -n "$(state_get rollback_release_ready)" ] || state_set rollback_release_ready "$(now_utc)"
     local svc
     for svc in "$APP" ${RAILWAY_WORKER_SERVICE:+"$RAILWAY_WORKER_SERVICE"}; do
-      # A resumed release may already have queued or started this deployment.
-      if railway_service_fenced "$svc"; then
-        railway_upload_release "$svc" || fail "Railway release upload failed for $svc"
-      fi
+      # A resumed release may already have queued or started this deployment; an unreadable state is retried,
+      # never taken for either.
+      local state="" try
+      for try in 1 2 3 4 5 6; do
+        state=$(railway_service_state "$svc") && break
+        state=""; sleep 10
+      done
+      case "$state" in
+        fenced) railway_upload_release "$svc" || fail "Railway release upload failed for $svc" ;;
+        deployed) ;;
+        *) fail "could not read Railway's deployments for $svc" ;;
+      esac
       wait_for 900 20 "the reviewed Railway service $svc" railway_release_running "$svc" ||
         fail "Railway service $svc did not return with the reviewed revision and recorded switches"
     done

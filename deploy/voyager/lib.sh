@@ -574,10 +574,11 @@ railway_release_revision() {
     # Uploads have no RAILWAY_GIT_COMMIT_SHA.
     rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1
   else
-    # A GitHub build carries RAILWAY_GIT_COMMIT_SHA; a rollback's upload (rollback.sh) carries /rails/REVISION.
+    # A GitHub build carries RAILWAY_GIT_COMMIT_SHA, which wins; only an upload (rollback.sh), which has none,
+    # is identified by its /rails/REVISION.
     local revision
-    revision=$(rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1)
-    [ -n "$revision" ] || revision=$(rw_ssh "$1" printenv RAILWAY_GIT_COMMIT_SHA 2> /dev/null | tr -d '\r' | tail -n 1)
+    revision=$(rw_ssh "$1" printenv RAILWAY_GIT_COMMIT_SHA 2> /dev/null | tr -d '\r' | tail -n 1)
+    [ -n "$revision" ] || revision=$(rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1)
     printf '%s\n' "$revision"
   fi
 }
@@ -631,6 +632,24 @@ railway_deployments() {
   rw deployment list --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" --service "$1" --limit 1000 --json
 }
 
+# Prints fenced (no active deployment, every deployment terminal) or deployed (an active or non-terminal one);
+# fails when Railway's state can't be read, so callers never mistake an unknown state for either.
+railway_service_state() {
+  local status deployments
+  status=$(railway_status) && deployments=$(railway_deployments "$1") || return 1
+  python3 -c '
+import json, sys
+try:
+    p = json.loads(sys.argv[1]); deployments = json.loads(sys.argv[2])
+    env = p.get("project", p)["environments"]["edges"][0]["node"]
+    services = [e["node"] for e in env["serviceInstances"]["edges"] if e["node"]["serviceId"] == sys.argv[3]]
+    if len(services) != 1 or not isinstance(deployments, list) or len(deployments) >= 1000: sys.exit(1)
+    terminal = {"REMOVED", "FAILED", "CRASHED", "SKIPPED"}
+    fenced = services[0]["activeDeployments"] == [] and all(d["status"] in terminal for d in deployments)
+except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+    sys.exit(1)
+print("fenced" if fenced else "deployed")' "$status" "$deployments" "$1"
+}
 railway_service_fenced() {
   railway_status | python3 -c '
 import json, sys
