@@ -62,7 +62,7 @@ class PrepareEnvTest(unittest.TestCase):
         self.assertIn("RUNOUT_PASSKEYS_ENABLED=false", text)
         self.assertNotIn("SPOTIFY_CLIENT", text)
         self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o600)
-        self.assertEqual(run("check-runout-env", dest).returncode, 0)
+        self.assertEqual(run("check-runout-env", dest, self.pw, ORIGIN).returncode, 0)
 
     def test_runout_env_never_replaced(self):
         run("password", self.pw)
@@ -106,7 +106,7 @@ class PrepareEnvTest(unittest.TestCase):
                     text + "SPOTIFY_CLIENT_SECRET=x\n"]:
             with open(dest, "w") as f:
                 f.write(bad)
-            self.assertNotEqual(run("check-runout-env", dest).returncode, 0)
+            self.assertNotEqual(run("check-runout-env", dest, self.pw, ORIGIN).returncode, 0)
 
     def test_check_rejects_shared_keys_and_open_mode(self):
         run("password", self.pw)
@@ -116,7 +116,7 @@ class PrepareEnvTest(unittest.TestCase):
         os.remove(dest) if os.path.exists(dest) else None
         run("runout-env", dest, self.pw, ORIGIN, stdin=json.dumps(VARS))
         os.chmod(dest, 0o644)
-        self.assertNotEqual(run("check-runout-env", dest).returncode, 0)
+        self.assertNotEqual(run("check-runout-env", dest, self.pw, ORIGIN).returncode, 0)
 
     def test_spotify_env(self):
         dest = self.path("spotify.env.pending")
@@ -126,6 +126,26 @@ class PrepareEnvTest(unittest.TestCase):
         self.assertIn("SPOTIFY_INGESTION_ENABLED=true", text)
         self.assertIn(f"SPOTIFY_REDIRECT_URI={ORIGIN}/api/auth/spotify/callback", text)
         self.assertNotEqual(run("spotify-env", dest, ORIGIN, stdin=json.dumps(VARS)).returncode, 0)
+
+    def test_check_rejects_wrong_database_or_origin(self):
+        run("password", self.pw)
+        dest = self.path("runout.env")
+        run("runout-env", dest, self.pw, ORIGIN, stdin=json.dumps(VARS))
+        self.assertNotEqual(run("check-runout-env", dest, self.pw, "https://other.example.ts.net").returncode, 0)
+        text = open(dest).read()
+        with open(dest, "w") as f:
+            f.write(text.replace("@db:5432/runout\n", "@elsewhere:5432/runout\n"))
+        self.assertNotEqual(run("check-runout-env", dest, self.pw, ORIGIN).returncode, 0)
+
+    def test_spotify_check_requires_on_and_callback(self):
+        dest = self.path("spotify.env.pending")
+        run("spotify-env", dest, ORIGIN, stdin=json.dumps(VARS))
+        self.assertEqual(run("check-spotify-env", dest, ORIGIN).returncode, 0)
+        self.assertNotEqual(run("check-spotify-env", dest, "https://other.example.ts.net").returncode, 0)
+        text = open(dest).read()
+        with open(dest, "w") as f:
+            f.write(text.replace("SPOTIFY_INGESTION_ENABLED=true", "SPOTIFY_INGESTION_ENABLED=false"))
+        self.assertNotEqual(run("check-spotify-env", dest, ORIGIN).returncode, 0)
 
     def test_switches_print_booleans_only(self):
         r = run("switches", stdin=json.dumps(VARS))

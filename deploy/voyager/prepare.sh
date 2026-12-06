@@ -27,7 +27,7 @@ CONF=$PROD/cutover.conf
 KEY=$HOME/.ssh/id_ed25519
 instance_paths /srv/services "$PROD" || exit 2
 instance_paths "$PROD" "$SRC" "$LINK" "$CONF" "$PROD"/{instance.env,runout.env,spotify.env,compose.yaml,archive_fingerprint.sql,run-backup.sh,postgres,secrets,migration} \
-  "$PROD/secrets"/{db_password,spotify.env.pending} "$PROD/migration"/{inventory.txt,.prepare.lock} || exit 2
+  "$PROD/secrets"/{db_password,spotify.env.pending} "$PROD/migration/inventory.txt" || exit 2
 
 on_exit() {
   local status=$?
@@ -46,8 +46,10 @@ sudo -v || fail "sudo is needed once, for Tailscale Serve"
 (umask 077 && mkdir -p "$PROD/secrets" "$PROD/migration" "$LINK")
 check_private "$PROD"
 check_private "$PROD/secrets"
-exec 9> "$PROD/migration/.prepare.lock"
-flock -n 9 || fail "another prepare.sh is running"
+# The migration scripts' own lock: no cutover or rollback can run while this replaces shared files.
+STATE=$STATE_FILE
+instance_paths "$PROD" "$STATE" "$STATE.lock" || exit 2
+lock_state
 if ! local_docker network inspect runout-net > /dev/null 2>&1; then
   local_docker network create --internal runout-net > /dev/null || fail "could not create runout-net"
 fi
@@ -143,7 +145,16 @@ uuid "$owner" || [[ "$owner" =~ ^[0-9]+$ ]] || fail "could not find your Runout 
 deployed=$(ssh_on "$RAILWAY_APP_SERVICE" printenv RAILWAY_GIT_COMMIT_SHA | tail -n 1) || deployed=unknown
 cname=$(dig +short CNAME runout.idlewinny.com | tail -n 1) || cname=""
 cname=${cname%.}
-[[ "$cname" =~ \.railway\.app$ ]] || { log "  note: runout.idlewinny.com's CNAME is '${cname:-none}', not Railway's: keeping the recorded one"; cname=$(saved RAILWAY_CNAME_TARGET); }
+# The rollback pin is the record as it is today, while Railway serves the domain: pinned once, never replaced.
+pinned=$(saved RAILWAY_CNAME_TARGET)
+if [ -n "$pinned" ]; then
+  [ -z "$cname" ] || [ "$cname" = "$pinned" ] ||
+    fail "runout.idlewinny.com's CNAME is now $cname, not the pinned $pinned: tell Claude before going on"
+  cname=$pinned
+else
+  [[ "$cname" =~ ^[a-z0-9-]+\.up\.railway\.app$ ]] || fail "runout.idlewinny.com's CNAME is '${cname:-none}', not a Railway target"
+  curl -fsS -o /dev/null --max-time 20 https://runout.idlewinny.com/up || fail "runout.idlewinny.com does not answer: its record can't be pinned as Railway's"
+fi
 (umask 077 && printf '%s\n' "railway_project=$RAILWAY_PROJECT_NAME" "postgres=$pgversion" "switches: $switches" \
   "counts: $counts" "deployed=$deployed" "runout_cname=$cname" > "$PROD/migration/inventory.txt")
 pass "inventory: Railway PostgreSQL $pgversion; $counts; switches $switches; Railway runs ${deployed:0:7}"
@@ -161,11 +172,11 @@ origin=https://$(tailscale status --self --json | python3 -c 'import json,sys; p
 [[ "$origin" =~ ^https://[a-z0-9.-]+\.ts\.net$ ]] || fail "could not read Voyager's Tailscale name"
 [ -e "$PROD/runout.env" ] || python3 "$ENVTOOL" runout-env "$PROD/runout.env" "$PROD/secrets/db_password" "$origin" <<< "$vars" ||
   fail "could not write runout.env (names above)"
-python3 "$ENVTOOL" check-runout-env "$PROD/runout.env" || fail "runout.env is not what the cutover expects (names above)"
+python3 "$ENVTOOL" check-runout-env "$PROD/runout.env" "$PROD/secrets/db_password" "$origin" || fail "runout.env is not what the cutover expects (names above)"
 [ ! -e "$PROD/spotify.env" ] && [ ! -L "$PROD/spotify.env" ] || fail "$PROD/spotify.env exists: Spotify's credentials must wait for C7"
 [ -e "$PROD/secrets/spotify.env.pending" ] || python3 "$ENVTOOL" spotify-env "$PROD/secrets/spotify.env.pending" "$origin" <<< "$vars" ||
   fail "could not write the pending Spotify credentials (names above)"
-python3 "$ENVTOOL" check-spotify-env "$PROD/secrets/spotify.env.pending" || fail "the pending Spotify credentials are incomplete"
+python3 "$ENVTOOL" check-spotify-env "$PROD/secrets/spotify.env.pending" "$origin" || fail "the pending Spotify credentials are incomplete"
 unset vars
 pass "configuration: instance.env, runout.env (every switch off, no Spotify credentials), the pending Spotify credentials for C7"
 
@@ -190,14 +201,16 @@ pass "cutover.conf pinned (project, environment, services, both database identit
 
 # --- §2.4 the owner's private HTTPS path: 443 exactly this proxy, and Funnel off ---
 serve_state() {
-  sudo tailscale serve status --json | python3 -c '
-import json, sys
+  sudo tailscale serve status --json | HOSTPORT="${origin#https://}:443" python3 -c '
+import json, os, sys
 c = json.load(sys.stdin) or {}
-if any((c.get("AllowFunnel") or {}).values()): print("funnel"); sys.exit()
+configs = [c] + list((c.get("Foreground") or {}).values())
+if any(any((x.get("AllowFunnel") or {}).values()) for x in configs): print("funnel"); sys.exit()
+if c.get("Foreground"): print("other"); sys.exit()
 tcp = (c.get("TCP") or {}).get("443")
 web = {k: w for k, w in (c.get("Web") or {}).items() if k.endswith(":443")}
 if not tcp and not web: print("free"); sys.exit()
-ok = tcp == {"HTTPS": True} and len(web) == 1 and list(web.values())[0] == {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}
+ok = tcp == {"HTTPS": True} and web == {os.environ["HOSTPORT"]: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}
 print("ours" if ok else "other")'
 }
 case "$(serve_state)" in

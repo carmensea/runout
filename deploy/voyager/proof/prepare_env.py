@@ -4,8 +4,8 @@
   prepare_env.py runout-env <dest> <db_password file> <origin>   < Railway variables JSON
   prepare_env.py spotify-env <dest> <origin>                     < Railway variables JSON
   prepare_env.py password <dest>
-  prepare_env.py check-runout-env <path>
-  prepare_env.py check-spotify-env <path>
+  prepare_env.py check-runout-env <path> <db_password file> <origin>
+  prepare_env.py check-spotify-env <path> <origin>
   prepare_env.py check-password <path>
   prepare_env.py switches                                        < Railway variables JSON
   prepare_env.py conf <dest> KEY=VALUE...
@@ -105,16 +105,22 @@ def runout_env(dest, pw_file, origin, variables):
               f"APP_ORIGIN={origin}"]
     lines += [f"{k}=false" for k in SWITCHES]
     publish(dest, "\n".join(lines) + "\n")
-    check_runout_env(dest)
+    check_runout_env(dest, pw_file, origin)
 
 
-def check_runout_env(path):
+def check_runout_env(path, pw_file, origin):
     env = read_env(path)
+    password = check_password(pw_file)
     missing = [k for k in KEYS + LASTFM + ["DATABASE_URL", "QUEUE_DATABASE_URL", "APP_ORIGIN"] if not env.get(k)]
     if missing:
         raise Refused(f"{path} lacks " + ", ".join(missing))
     if len({env[k] for k in KEYS}) != len(KEYS):
         raise Refused(f"{path}: the secret key base and the three encryption values must differ")
+    expected = {"DATABASE_URL": f"postgres://runout:{password}@db:5432/runout",
+                "QUEUE_DATABASE_URL": f"postgres://runout:{password}@db:5432/runout_queue", "APP_ORIGIN": origin}
+    wrong = [k for k, v in expected.items() if env.get(k) != v]
+    if wrong:
+        raise Refused(f"{path} does not point at this instance (local database, saved password, Tailscale origin): " + ", ".join(wrong))
     on = [k for k in SWITCHES if env.get(k) != "false"]
     if on:
         raise Refused(f"{path} must set these to false: " + ", ".join(on))
@@ -128,14 +134,21 @@ def spotify_env(dest, origin, variables):
     lines = [f"{k}={safe(k, variables.get(k))}" for k in SPOTIFY]
     lines += [f"SPOTIFY_REDIRECT_URI={origin}/api/auth/spotify/callback", "SPOTIFY_INGESTION_ENABLED=true"]
     publish(dest, "\n".join(lines) + "\n")
-    check_spotify_env(dest)
+    check_spotify_env(dest, origin)
 
 
-def check_spotify_env(path):
+def check_spotify_env(path, origin):
     env = read_env(path)
-    missing = [k for k in SPOTIFY + ["SPOTIFY_REDIRECT_URI"] if not env.get(k)]
+    missing = [k for k in SPOTIFY if not env.get(k)]
     if missing:
         raise Refused(f"{path} lacks " + ", ".join(missing))
+    if env.get("SPOTIFY_REDIRECT_URI") != origin + "/api/auth/spotify/callback":
+        raise Refused(f"{path}: SPOTIFY_REDIRECT_URI is not this host's callback")
+    if env.get("SPOTIFY_INGESTION_ENABLED") != "true":
+        raise Refused(f"{path}: SPOTIFY_INGESTION_ENABLED must be true (C7 switches Voyager's polling on with it)")
+    extra = sorted(set(env) - set(SPOTIFY) - {"SPOTIFY_REDIRECT_URI", "SPOTIFY_INGESTION_ENABLED"})
+    if extra:
+        raise Refused(f"{path} holds other names: " + ", ".join(extra))
 
 
 def password(dest):
@@ -190,9 +203,9 @@ def main(argv):
     elif cmd == "password":
         password(args[0])
     elif cmd == "check-runout-env":
-        check_runout_env(args[0])
+        check_runout_env(args[0], args[1], args[2])
     elif cmd == "check-spotify-env":
-        check_spotify_env(args[0])
+        check_spotify_env(args[0], args[1])
     elif cmd == "check-password":
         check_password(args[0])
     elif cmd == "switches":
