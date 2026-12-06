@@ -86,9 +86,7 @@ bad += [] if merge.get("RAILWAY_DOCKERFILE_PATH") == "Dockerfile.merge" else ["R
 if bad: print("not as required: " + ", ".join(bad), file=sys.stderr); sys.exit(1)' \
     <(rw_vars_json "$RAILWAY_APP_SERVICE") <(rw_vars_json "$RAILWAY_MERGE_SERVICE") "${COPIED[*]}" "${SWITCHES_OFF[*]}" "${OPTIONAL[*]}"
 }
-changed=0
 if ! merge_vars_ok 2> /dev/null; then
-  changed=1
   app_has() { rw_vars_json "$RAILWAY_APP_SERVICE" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get(sys.argv[1]) else 1)' "$1"; }
   copy=("${COPIED[@]}")
   for k in "${OPTIONAL[@]}"; do if app_has "$k"; then copy+=("$k"); fi; done
@@ -106,8 +104,9 @@ pass "variables: the app's database URLs and four keys (unseen), every switch fa
 
 # --- the release with sleep as PID 1 ---
 deployed() { [ "$(railway_release_revision "$RAILWAY_MERGE_SERVICE")" = "$SHA" ]; }
-# Variables reach a container only on deploy: any change means a fresh upload, whatever runs now.
-if [ "$changed" = 1 ] || ! deployed; then
+# Variables reach a container only on deploy, and an earlier attempt may have changed them before stopping:
+# every run that gets here (none is pinned yet) uploads afresh, whatever runs now.
+{
   [ "$(git -C "$SRC" rev-parse --verify -q "$SHA^{commit}")" = "$SHA" ] || fail "$SRC lacks $SHA"
   payload=$(mktemp -d)
   trap 'rm -rf "$payload"; print_summary; [ -z "${STOP_REASON:-}" ] || echo "STOPPED: $STOP_REASON. Fix it and run again."' EXIT
@@ -118,14 +117,19 @@ if [ "$changed" = 1 ] || ! deployed; then
   rw up "$payload" --path-as-root --project "$RAILWAY_PROJECT_ID" --environment "$RAILWAY_ENVIRONMENT" \
     --service "$RAILWAY_MERGE_SERVICE" --ci 2>&1 | tail -n 5 || fail "railway up failed"
   wait_for 900 20 "$NAME to run $SHA" deployed || fail "$NAME does not run $SHA within 15 minutes"
-fi
+}
 [ "$(rw_ssh "$RAILWAY_MERGE_SERVICE" cat /proc/1/comm | tr -d '\r' | tail -n 1)" = sleep ] || fail "$NAME's PID 1 is not sleep"
 [ "$(rw_ssh "$RAILWAY_MERGE_SERVICE" cat /rails/REVISION | tr -d '\r' | tail -n 1)" = "$SHA" ] || fail "$NAME's /rails/REVISION is not $SHA"
 rw_ssh "$RAILWAY_MERGE_SERVICE" bin/rails -T archive 2> /dev/null | grep -q "archive:merge_since" || fail "$NAME has no archive:merge_since"
 # The running container reaches exactly the pinned database (rollback.sh checks the same before a merge).
-ident=$(printf '%s\n' 'c = ActiveRecord::Base.connection; puts [c.select_value("select current_database()"), c.select_value("select system_identifier::text from pg_control_system()")].join(" ")' |
-  rw_ssh "$RAILWAY_MERGE_SERVICE" bin/rails runner - 2> /dev/null | tr -d '\r' | tail -n 1) || ident=""
-[ "$ident" = "$RAILWAY_DATABASE $RAILWAY_DB_SYSTEM_ID" ] ||
+# Retried: until the new deployment replaces the old container, an earlier one may still answer.
+ident=""
+merge_db_ok() {
+  ident=$(printf '%s\n' 'c = ActiveRecord::Base.connection; puts [c.select_value("select current_database()"), c.select_value("select system_identifier::text from pg_control_system()")].join(" ")' |
+    rw_ssh "$RAILWAY_MERGE_SERVICE" bin/rails runner - 2> /dev/null | tr -d '\r' | tail -n 1) || ident=""
+  [ "$ident" = "$RAILWAY_DATABASE $RAILWAY_DB_SYSTEM_ID" ]
+}
+wait_for 600 20 "$NAME to reach the pinned database" merge_db_ok ||
   fail "$NAME's database is '${ident:-unreadable}', not $RAILWAY_DATABASE on cluster $RAILWAY_DB_SYSTEM_ID"
 # Railway injects RAILWAY_PUBLIC_DOMAIN only into a service that has a public domain.
 rw_vars_json "$RAILWAY_MERGE_SERVICE" | python3 -c 'import json,sys; sys.exit(1 if json.load(sys.stdin).get("RAILWAY_PUBLIC_DOMAIN") else 0)' ||
