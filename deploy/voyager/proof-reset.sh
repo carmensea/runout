@@ -38,7 +38,7 @@ migration_known() {
   case "$1" in
     # Never a dump or a manifest: a real backup can sit here for phase r. Those are removed by hand.
     target.conf|target.conf.tmp|rehearsal.result|offline.fp|stdin-probe.bin|stdout-probe.bin|final-source.fp) return 0 ;;
-    cutover.state|cutover.state.lock|cutover.state.*|railway.fp|voyager.fp|credentials.json|railway-after.fp|voyager.counts|railway.counts|railway-again.counts|rollback-*.ndjson) return 0 ;;
+    cutover.state|cutover.state.lock|cutover.state.*|railway.fp|voyager.fp|credentials.json|railway-after.fp|voyager.counts|railway.counts|railway-again.counts|rollback-*.ndjson|rollback-*.ndjson.log) return 0 ;;
   esac
   return 1
 }

@@ -574,12 +574,18 @@ railway_release_revision() {
     # Uploads have no RAILWAY_GIT_COMMIT_SHA.
     rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1
   else
-    # A GitHub build carries RAILWAY_GIT_COMMIT_SHA, which wins; only an upload (rollback.sh), which has none,
-    # is identified by its /rails/REVISION.
-    local revision
-    revision=$(rw_ssh "$1" printenv RAILWAY_GIT_COMMIT_SHA 2> /dev/null | tr -d '\r' | tail -n 1)
-    [ -n "$revision" ] || revision=$(rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1)
-    printf '%s\n' "$revision"
+    # A GitHub build carries RAILWAY_GIT_COMMIT_SHA, which wins; only an upload (rollback.sh), confirmed to have
+    # none, is identified by its /rails/REVISION. One call reads the SHA and PATH (always set, so the probe proves
+    # the call worked): two lines, the SHA set; one line holding a path, unset; anything else, unknown (prints
+    # nothing). No shell quoting, which railway ssh may join into a shell line.
+    local out lines
+    out=$(rw_ssh "$1" printenv RAILWAY_GIT_COMMIT_SHA PATH 2> /dev/null | tr -d '\r' | sed '/^Using SSH key/d')
+    lines=$(printf '%s' "$out" | grep -c '')
+    if [ "$lines" = 2 ] && [ "$(sed -n 2p <<< "$out")" != "" ] && [[ "$(sed -n 1p <<< "$out")" =~ ^[0-9a-f]{40}$ ]]; then
+      sed -n 1p <<< "$out"
+    elif [ "$lines" = 1 ] && [[ "$out" == /* ]]; then
+      rw_ssh "$1" cat /rails/REVISION 2> /dev/null | tr -d '\r' | tail -n 1
+    fi
   fi
 }
 
@@ -637,18 +643,23 @@ railway_deployments() {
 railway_service_state() {
   local status deployments
   status=$(railway_status) && deployments=$(railway_deployments "$1") || return 1
+  # Streamed (not passed as arguments: a long deployment history exceeds the per-argument limit). Only a fully
+  # well-formed answer is classified; anything else is unknown.
   python3 -c '
 import json, sys
 try:
-    p = json.loads(sys.argv[1]); deployments = json.loads(sys.argv[2])
+    p = json.load(open(sys.argv[1])); deployments = json.load(open(sys.argv[2]))
     env = p.get("project", p)["environments"]["edges"][0]["node"]
     services = [e["node"] for e in env["serviceInstances"]["edges"] if e["node"]["serviceId"] == sys.argv[3]]
     if len(services) != 1 or not isinstance(deployments, list) or len(deployments) >= 1000: sys.exit(1)
+    active = services[0]["activeDeployments"]
+    if not isinstance(active, list): sys.exit(1)
+    if not all(isinstance(d, dict) and isinstance(d.get("status"), str) and d["status"] for d in deployments): sys.exit(1)
     terminal = {"REMOVED", "FAILED", "CRASHED", "SKIPPED"}
-    fenced = services[0]["activeDeployments"] == [] and all(d["status"] in terminal for d in deployments)
-except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+    fenced = active == [] and all(d["status"] in terminal for d in deployments)
+except (ValueError, KeyError, IndexError, TypeError, AttributeError, OSError):
     sys.exit(1)
-print("fenced" if fenced else "deployed")' "$status" "$deployments" "$1"
+print("fenced" if fenced else "deployed")' <(printf '%s' "$status") <(printf '%s' "$deployments") "$1"
 }
 railway_service_fenced() {
   railway_status | python3 -c '
