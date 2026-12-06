@@ -35,6 +35,12 @@ services:
   app:
     image: runout:${RUNOUT_TAG:?set RUNOUT_TAG in instance.env}
     restart: unless-stopped
+    environment:
+      # Solid Queue as forked processes, not threads in Puma (the image's "async"): its fork supervisor
+      # replaces a worker that died on a database error, and if the supervisor itself goes, Puma stops
+      # and Docker restarts the app. In async mode a short database outage stopped job processing for
+      # good while Puma kept accepting scrobbles (proof run 2026-12-06, b_dbdown).
+      SOLID_QUEUE_IN_PUMA: fork
     env_file:
       - path: ${RUNOUT_DIR:?}/runout.env
       # Spotify's client credentials and switch: production only, created at cutover step C7

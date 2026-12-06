@@ -100,7 +100,8 @@ def check(config, project, root, port, allowed_networks, offline):
             problems.append("unexpected disposable services")
     for name, service in services.items():
         if project != "runout" and name == "app":
-            if service.get("environment"):
+            # Only the job-runner mode (compose.yaml): nothing that could switch a provider on or add a credential.
+            if (service.get("environment") or {}) not in ({}, {"SOLID_QUEUE_IN_PUMA": "fork"}):
                 problems.append("app environment overrides the disposable env file")
             if root + "/runout.env" not in env_files(service):
                 problems.append("app must read the disposable runout.env")
