@@ -15,6 +15,13 @@ LIB = Path(__file__).resolve().parents[1] / "lib.sh"
 
 
 class LocalChecks(unittest.TestCase):
+    def test_cutover_backup_does_not_inherit_the_terminal(self):
+        backup = (LIB.parent / "run-backup.sh").read_text()
+        cutover = (LIB.parent / "cutover.sh").read_text()
+        self.assertIn("exec timeout --signal=TERM 1800 docker compose", backup)
+        self.assertIn("run --rm --no-deps -T backup < /dev/null", backup)
+        self.assertIn('"$PROD/run-backup.sh" < /dev/null', cutover)
+
     def test_mount_at_root_ancestor_or_below_root(self):
         root = "/srv/services/proof-fixture/nested"
         for mount in (root, "/srv/services/proof-fixture", root + "/child"):

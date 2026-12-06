@@ -525,7 +525,7 @@ c9() {
   fi
   { [ -f "$PROD/backup.env" ] && [ -f "$PROD/secrets/backup.crt" ] && [ -f "$PROD/secrets/backup_deploy_key" ]; } || setup_backup
   local out branch
-  out=$(env -i PATH="$PATH" HOME="$HOME" "$PROD/run-backup.sh" 2>&1 | tail -n 3) || { echo "$out" | sed 's/^/    /'; fail "C9 the first Voyager backup failed"; }
+  out=$(env -i PATH="$PATH" HOME="$HOME" "$PROD/run-backup.sh" < /dev/null 2>&1 | tail -n 3) || { echo "$out" | sed 's/^/    /'; fail "C9 the first Voyager backup failed"; }
   echo "$out" | sed 's/^/    /'
   grep -q "backup: OK" <<< "$out" || fail "C9 the backup did not report OK"
   branch=$(grep -oE 'backup/[0-9]{8}T[0-9]{6}Z' <<< "$out" | head -n 1 || true)
