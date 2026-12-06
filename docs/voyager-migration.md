@@ -104,6 +104,11 @@ Voyager's `postgres:18` minor version is the same as Railway's or newer.
 
 ## 2. Preparation [PREP]
 
+**Script: `prepare.sh <release SHA>`** (branch `voyager-prep`, run by boss) does §2.1 to §2.4 and §2.6 in one
+resumable run: read-only towards Railway, secrets copied straight into 0600 files, only the empty database
+started, `cutover.conf` pinned except `RAILWAY_MERGE_SERVICE` (A2) and the `SAAS_*` values (§2.5). The commands
+below are what it runs, for reading and for doing a step by hand.
+
 ### 2.1 Read-only inventory of Railway
 
 Counts and settings only, no content.
