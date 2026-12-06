@@ -16,7 +16,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ "$REHEARSAL" = /srv/services/runout-rehearsal ] || fail "unexpected rehearsal root"
 : "${SHA:?set SHA in $PROD/cutover.conf}"
 RESULT=$MIGRATION/rehearsal.result
-instance_paths "$MIGRATION" "$RESULT" "$MIGRATION"/{rehearsal.dump,rehearsal.manifest,rehearsal.fp} || exit 2
+instance_paths "$MIGRATION" "$RESULT" "$RESULT.tmp" "$MIGRATION"/{rehearsal.dump,rehearsal.manifest,rehearsal.fp} || exit 2
 
 rehearsal_env_pinned() {
   local_path "$REHEARSAL" "$REHEARSAL/instance.env" &&
@@ -67,7 +67,7 @@ on_exit() {
   # Bound to the release and the backup it proved: cutover's A0 accepts a PASS for this SHA only.
   { [ "$status" -eq 0 ] && echo "result=PASS" || echo "result=FAIL"; echo "sha=$SHA"
     echo "dump_sha256=$(sed -n 's/^dump_sha256=//p' "$MIGRATION/rehearsal.manifest" 2> /dev/null)"
-    printf '%s\n' "${SUMMARY[@]}"; } > "$RESULT"
+    printf '%s\n' "${SUMMARY[@]}"; } > "$RESULT.tmp" && mv -f "$RESULT.tmp" "$RESULT"   # replaced whole, never half-written
   [ "$status" -eq 0 ] || echo "STOPPED: ${STOP_REASON:-a command failed (exit $status)}. Delete with '$0 cleanup', then run again."
   exit "$status"
 }

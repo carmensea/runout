@@ -190,13 +190,14 @@ voyager_all_polled_ok() { local out; out=$(voyager_runner "$(spotify_ok_check "$
 # The rehearsal (§4) passed. A proof run alone may also go on with prove.sh's marker for a deferred phase r
 # (PROVE_DEFER_R=1, §4b); production accepts only a real PASS.
 rehearsal_passed() {
-  local result
-  result=$(sed -n 's/^result=//p' "$REHEARSAL_RESULT" 2> /dev/null)
+  local content result
+  content=$(cat "$REHEARSAL_RESULT" 2> /dev/null) || return 1   # one read: result and sha from the same file
+  result=$(sed -n 's/^result=//p' <<< "$content")
   if proof_mode; then
     [ "$result" = PASS ] || [ "$result" = PROOF_DEFERRED ]
   else
     # rehearsal.sh records the release it ran at: a rehearsal of another commit proves nothing about this one.
-    [ "$result" = PASS ] && [ "$(sed -n 's/^sha=//p' "$REHEARSAL_RESULT" 2> /dev/null)" = "$SHA" ]
+    [ "$result" = PASS ] && [ "$(sed -n 's/^sha=//p' <<< "$content")" = "$SHA" ]
   fi
 }
 
