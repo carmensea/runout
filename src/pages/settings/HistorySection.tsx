@@ -38,7 +38,10 @@ export function HistorySection({ onChanged, lastfm = true }: { onChanged(): void
   const { api } = useAppData();
   const pace = (data: { activity: ImportStatus['activity'] } | null) => (data && BUSY.has(data.activity) ? BUSY_INTERVAL : IDLE_INTERVAL);
   const imp = usePolling((signal) => api.history.importStatus(signal), pace);
-  const health = usePolling((signal) => api.history.syncHealth(signal), pace);
+  const health = usePolling(async (signal) => {
+    const data = await api.history.syncHealth(signal);
+    return { ...data, checkedAt: Date.now() };
+  }, pace);
 
   const refresh = () => {
     imp.refresh();
@@ -100,7 +103,7 @@ function StoredPanel({ stored }: { stored: ImportStatus['stored'] }) {
 function NowLine({ imp, health }: { imp: ImportStatus; health: SyncHealth }) {
   const activity = imp.activity === 'idle' ? health.activity : imp.activity;
   const busy = BUSY.has(activity);
-  let text = ACTIVITY[activity];
+  let text = activity === 'sync_paused' && !health.automatic ? 'Sync is paused' : ACTIVITY[activity];
   if (activity === 'idle' && !health.importComplete) text = imp.enabled ? 'Your history hasn’t been imported yet' : 'History storage is switched off';
   // "Up to date" would contradict the alert dot: say what needs the owner instead.
   const attention = health.attention.total;
@@ -236,27 +239,31 @@ function ImportPanel({ imp, onChanged }: { imp: ImportStatus; onChanged(): void 
   );
 }
 
-function SyncPanel({ health, onChanged }: { health: SyncHealth; onChanged(): void }) {
+function SyncPanel({ health, onChanged }: { health: SyncHealth & { checkedAt: number }; onChanged(): void }) {
   const { api, fmt, timeZone } = useAppData();
   const { pending, error, run } = useAction(onChanged);
   const when = (iso: string | null) => (iso ? fmt.dateTime(iso, timeZone) : 'Not yet');
-  const nextChecks = Object.values(health.nextDue).filter((v): v is string => !!v).sort();
+  const nextCheck = Object.values(health.nextDue).filter((v): v is string => !!v).sort()[0];
   const accountProblem = health.connectionState === 'failed';
 
   return (
     <section className={styles.panel} aria-labelledby="sync-title">
       <span id="sync-title" className={styles.panelTitle}>Keeping up to date</span>
-      <span>
-        Runout checks Last.fm for new scrobbles every 30 minutes, looks for late (offline) scrobbles from the last 14 days every day,
-        and compares monthly totals once a week.
-      </span>
+      {health.automatic ? (
+        <span>
+          Runout checks Last.fm for new scrobbles every 30 minutes, looks for late (offline) scrobbles from the last 14 days every day,
+          and compares monthly totals once a week.
+        </span>
+      ) : <span>Automatic checking is off on this server, and Check now runs a sync by hand.</span>}
       {accountProblem && (
         <div className={styles.confirm} role="alert">
           <span>Sync stopped: {health.message ?? 'there is a problem with the Last.fm account.'} Your history is kept.</span>
           <span className={styles.note}>Once the account is fixed, resume sync. The account is checked again before anything is fetched.</span>
         </div>
       )}
-      {health.syncPaused && <span>Automatic sync is paused. Nothing is checked until you resume it; nothing was cancelled or deleted.</span>}
+      {health.syncPaused && <span>
+        {health.automatic ? 'Automatic sync is paused.' : 'Sync is paused.'} Nothing is checked until you resume it; nothing was cancelled or deleted.
+      </span>}
       <dl className={styles.facts}>
         <dt>Last successful sync</dt>
         <dd>{when(health.lastSuccessfulSyncAt)}</dd>
@@ -266,10 +273,10 @@ function SyncPanel({ health, onChanged }: { health: SyncHealth; onChanged(): voi
         <dd>{when(health.syncedThrough)}</dd>
         <dt>New scrobbles</dt>
         <dd>{fmt.count(health.newScrobbles.last24Hours)} in the last 24 hours</dd>
-        {health.enabled && !health.syncPaused && nextChecks[0] && (
+        {health.enabled && health.automatic && !health.syncPaused && nextCheck && (
           <>
             <dt>Next check</dt>
-            <dd>{fmt.dateTime(nextChecks[0], timeZone)}</dd>
+            <dd>{Date.parse(nextCheck) <= health.checkedAt ? 'Due now' : fmt.dateTime(nextCheck, timeZone)}</dd>
           </>
         )}
       </dl>
@@ -282,9 +289,9 @@ function SyncPanel({ health, onChanged }: { health: SyncHealth; onChanged(): voi
         )}
         {health.syncPaused || accountProblem ? (
           <button type="button" className={stateStyles.primary} disabled={!!pending} onClick={() => run('resume', api.history.resumeSync)}>
-            {pending === 'resume' ? 'Resuming' : 'Resume automatic sync'}
+            {pending === 'resume' ? 'Resuming' : health.automatic ? 'Resume automatic sync' : 'Resume sync'}
           </button>
-        ) : (
+        ) : health.automatic && (
           <button type="button" className={stateStyles.secondary} disabled={!!pending} onClick={() => run('pause', api.history.pauseSync)}>
             {pending === 'pause' ? 'Pausing' : 'Pause automatic sync'}
           </button>

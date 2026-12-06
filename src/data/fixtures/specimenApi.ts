@@ -178,6 +178,7 @@ async function specimenRequest<T>(value: () => T): Promise<T> {
 const specimenHistory: HistoryApi = {
   importStatus: () => specimenRequest(specimenImport),
   syncHealth: () => specimenRequest(() => ({
+    automatic: true,
     importComplete: !['not_started', 'importing', 'paused'].includes(specimenState()),
     syncPaused: specimenState() === 'sync_paused',
     connectionState: specimenState() === 'account' ? 'failed' : 'imported',

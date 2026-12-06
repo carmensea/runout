@@ -25,7 +25,7 @@ module HistoryImport
     # staleness and due times). For ETags.
     def version(user, now: Time.current)
       at = ActiveRecord::Base.connection.select_value(ActiveRecord::Base.sanitize_sql_array([ VERSION_SQL, { user: user.id } ]))
-      "#{at.respond_to?(:iso8601) ? at.iso8601(6) : at}:#{now.utc.to_date}:#{HistoryImport.enabled?}"
+      "#{at.respond_to?(:iso8601) ? at.iso8601(6) : at}:#{now.utc.to_date}:#{HistoryImport.enabled?}:#{Sync.automatic?}"
     end
 
     def for(user, now: Time.current)
@@ -47,6 +47,7 @@ module HistoryImport
       coverage = covered_ranges(months)
       {
         enabled: HistoryImport.enabled?,
+        automatic: Sync.automatic?,
         importComplete: import_finished_at.present?,
         connectionState: connection&.history_state,
         syncPaused: connection&.sync_paused_at.present?,

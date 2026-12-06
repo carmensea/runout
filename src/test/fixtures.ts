@@ -225,7 +225,7 @@ export function makeImportStatus(overrides: Partial<ImportStatus> = {}): ImportS
 
 export function makeSyncHealth(overrides: Partial<SyncHealth> = {}): SyncHealth {
   return {
-    enabled: true, importComplete: true, connectionState: 'imported', syncPaused: false, activity: 'idle', message: null,
+    enabled: true, automatic: true, importComplete: true, connectionState: 'imported', syncPaused: false, activity: 'idle', message: null,
     lastSuccessfulSyncAt: '2026-10-29T09:00:00Z', lastAttemptedSyncAt: '2026-10-29T09:00:00Z', syncedThrough: '2026-10-29T08:45:00Z',
     coveredThrough: '2026-10-29T08:45:00Z', coverage: [{ from: '2020-01-01T00:00:00Z', to: '2026-10-29T08:45:00Z' }], missingPeriods: [],
     activeRun: null, lastRun: null, newScrobbles: { lastRun: 2, last24Hours: 12 }, periods: { synchronized: 82 }, awaitingRecheck: 0,

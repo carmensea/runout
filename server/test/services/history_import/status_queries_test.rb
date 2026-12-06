@@ -75,6 +75,21 @@ class HistoryImport::StatusQueriesTest < ActiveSupport::TestCase
     assert_operator large[:attention], :<=, 4
   end
 
+  test "the health version changes when automatic sync changes" do
+    config = Rails.configuration.x
+    previous = config.lastfm_sync_automatic
+    user = history_user("automatic")
+    config.lastfm_sync_automatic = "false"
+    health = HistoryImport::SyncHealth
+    now = Time.utc(2026, 12, 6)
+    version = health.version(user, now: now)
+
+    config.lastfm_sync_automatic = "true"
+    assert_not_equal version, health.version(user, now: now)
+  ensure
+    config.lastfm_sync_automatic = previous
+  end
+
   test "the 20-year summary is right, not only cheap" do
     user, months = history(20)
     h = HistoryImport::SyncHealth.for(user)

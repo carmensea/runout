@@ -207,6 +207,39 @@ describe('Settings: sync', () => {
     expect(screen.getByText(/nothing was cancelled or deleted/)).toBeInTheDocument();
   });
 
+  it('offers a manual check without a schedule or pause when automatic checking is off', async () => {
+    const user = userEvent.setup();
+    const history = fakeHistoryApi({ syncHealth: async () => makeSyncHealth({ automatic: false }) });
+    renderApp(api(history), '/settings#history');
+    expect(await screen.findByText(/Automatic checking is off on this server/)).toBeInTheDocument();
+    expect(screen.queryByText(/every 30 minutes/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Next check')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pause automatic sync' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Check now' }));
+    expect(history.calls).toContain('refreshSync');
+  });
+
+  it.each([
+    ['2026-10-30T09:00:00Z', 'Due now'],
+    ['2026-10-31T09:00:00Z', 'Due now'],
+    ['2026-11-01T09:00:00Z', '2026-11-01 09:00'],
+  ])('shows the next automatic check at %s as %s', async (nextCheck, expected) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-31T09:00:00Z'));
+    try {
+      const history = fakeHistoryApi({
+        syncHealth: async () => makeSyncHealth({
+          nextDue: { reconcile: nextCheck, catch_up: null, sync: '2026-11-02T09:00:00Z' },
+        }),
+      });
+      renderApp(api(history), '/settings#history');
+      const panel = within(await screen.findByRole('region', { name: 'Keeping up to date' }));
+      expect(panel.getByText(/every 30 minutes/)).toBeInTheDocument();
+      expect(panel.getByText('Next check').nextElementSibling).toHaveTextContent(expected);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('offers no check or pause while history storage is off', async () => {
     const history = fakeHistoryApi({ syncHealth: async () => makeSyncHealth({ enabled: false }) });
     renderApp(api(history), '/settings#history');

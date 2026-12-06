@@ -448,6 +448,7 @@ export interface SyncRun {
 
 export interface SyncHealth {
   enabled: boolean;
+  automatic: boolean;
   importComplete: boolean;
   connectionState: 'not_started' | 'importing' | 'imported' | 'failed' | null;
   syncPaused: boolean;
