@@ -51,6 +51,10 @@ module MusicBrainz
       get("#{BASE}/release/#{mbid}?inc=artist-credits+release-groups&fmt=json")
     end
 
+    def recordings_by_isrc(isrc)
+      get("#{BASE}/isrc/#{ERB::Util.url_encode(isrc)}?fmt=json")
+    end
+
     private
 
     def get(url)
