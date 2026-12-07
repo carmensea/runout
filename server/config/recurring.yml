@@ -41,6 +41,10 @@ production:
     class: SpotifyPollJob
     queue: default
     schedule: <%= ENV.fetch("SPOTIFY_POLL_SCHEDULE", "every 5 minutes") %>
+  spotify_playlist_import_recovery:
+    class: SpotifyPlaylistImportJob
+    queue: default
+    schedule: every 5 minutes
   # ListenBrainz import (Listenbrainz::Poller): one listens poll per connected account. Does nothing
   # while LISTENBRAINZ_INGESTION_ENABLED is off (docs/listenbrainz-spotify-feasibility.md §4.2).
   listenbrainz_poll:
@@ -90,6 +94,10 @@ development:
     class: SpotifyPollJob
     queue: default
     schedule: <%= ENV.fetch("SPOTIFY_POLL_SCHEDULE", "every 5 minutes") %>
+  spotify_playlist_import_recovery:
+    class: SpotifyPlaylistImportJob
+    queue: default
+    schedule: every 5 minutes
   # ListenBrainz import (Listenbrainz::Poller): one listens poll per connected account. Does nothing
   # while LISTENBRAINZ_INGESTION_ENABLED is off (docs/listenbrainz-spotify-feasibility.md §4.2).
   listenbrainz_poll:

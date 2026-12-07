@@ -21,6 +21,10 @@ Rails.application.routes.draw do
     get "listening-sources/reviews", to: "listening_sources#reviews", as: :listening_reviews
     post "listening-sources/reviews/:id/:decision", to: "listening_sources#decide", as: :listening_review_decision,
                                                     constraints: { id: /\d+/, decision: /link|separate/ }
+    post "spotify_playlists/import", to: "spotify_playlists#create"
+    get "spotify_playlists/status", to: "spotify_playlists#status"
+    get "spotify_playlists/missing", to: "spotify_playlists#missing"
+    resources :spotify_playlists, only: %i[index show], constraints: { id: /\d+/ }
     resource :session, only: %i[show destroy]
     # Runout's own sign-in (docs/milestone-5-plan.md §2.3); 404 while RUNOUT_PASSKEYS_ENABLED is off.
     post "auth/passkey/options", to: "passkey_auth#options", as: :passkey_sign_in_options
