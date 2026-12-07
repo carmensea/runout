@@ -100,6 +100,8 @@ module Runout
     # only lets the listed account start a sync by hand.
     config.x.lastfm_sync_enabled = ENV.fetch("LASTFM_SYNC_ENABLED", "false")
     config.x.lastfm_sync_allowed_usernames = ENV.fetch("LASTFM_SYNC_ALLOWED_USERNAMES", "").split(",")
+    config.x.spotify_playlist_import_enabled = ENV.fetch("SPOTIFY_PLAYLIST_IMPORT_ENABLED", "false")
+    config.x.spotify_playlist_import_allowed_usernames = ENV.fetch("SPOTIFY_PLAYLIST_IMPORT_ALLOWED_USERNAMES", "").split(",")
     # The recurring synchronisation tick (SyncScheduleJob): off unless "true" or "1", and it also
     # needs LASTFM_HISTORY_STORAGE_ENABLED. Storage alone no longer starts automatic syncs.
     config.x.lastfm_sync_automatic = ENV.fetch("LASTFM_SYNC_AUTOMATIC", "false")

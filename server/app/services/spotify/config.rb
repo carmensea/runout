@@ -22,8 +22,12 @@ module Spotify
       "#{uri.scheme}://#{uri.host}#{":#{uri.port}" unless uri.port == uri.default_port}"
     end
 
+    def authorization_scopes
+      SpotifyPlaylists::Access.enabled? ? SCOPES + SpotifyPlaylists::Access::SCOPES : SCOPES
+    end
+
     def authorize_url(state:)
-      query = { client_id: client_id, response_type: "code", redirect_uri: redirect_uri, scope: SCOPES.join(" "),
+      query = { client_id: client_id, response_type: "code", redirect_uri: redirect_uri, scope: authorization_scopes.join(" "),
                 state: state, show_dialog: "true" }
       "#{AUTHORIZE_URL}?#{URI.encode_www_form(query)}"
     end

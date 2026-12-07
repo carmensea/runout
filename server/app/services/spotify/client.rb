@@ -3,9 +3,8 @@ require "json"
 require "base64"
 
 module Spotify
-  # Read-only Spotify client: the accounts service (code exchange, refresh) and the two Web API
-  # endpoints Runout uses, GET /me and GET /me/player/recently-played. Paced through the shared
-  # request pacer under its own key. Tokens are passed in and never logged.
+  # Spotify account authorisation (code exchange and refresh) and read-only Web API requests.
+  # Requests use the shared pacer. Tokens are passed in and never logged.
   class Client
     ACCOUNTS = "https://accounts.spotify.com/api/token".freeze
     API = "https://api.spotify.com/v1".freeze
@@ -43,6 +42,18 @@ module Spotify
       api(access_token, "/me/player/recently-played?#{URI.encode_www_form(query)}")
     end
 
+    def playlist_page(access_token, path, offset:, **options)
+      query = URI.encode_www_form({ limit: 50, offset: offset }.merge(options))
+      status, body, headers = call(:get, "#{API}#{path}?#{query}", { "Authorization" => "Bearer #{access_token}" }, nil)
+      data = parse(body) unless status.between?(200, 299)
+      # Preserve quota handling without retaining arbitrary error text from the provider.
+      reason = data.is_a?(Hash) && (error_object(data)["reason"] || data["reason"]) == "QUOTA_EXCEEDED"
+      check!(status, reason ? { "reason" => "QUOTA_EXCEEDED" } : {}, headers, retry_after_cap: nil)
+      JSON.parse(body)
+    rescue JSON::ParserError, SystemCallError, IOError, Net::ProtocolError
+      raise Error::Unavailable, "Spotify could not provide a playlist page"
+    end
+
     private
 
     def tokens(form)
@@ -77,7 +88,7 @@ module Spotify
       @http.call(method, url, headers.merge("Accept" => "application/json"), form)
     end
 
-    def check!(status, data, headers)
+    def check!(status, data, headers, retry_after_cap: MAX_RETRY_AFTER)
       return if status.between?(200, 299)
 
       message = "Spotify answered HTTP #{status}#{": #{api_message(data)}" if api_message(data)}"
@@ -91,7 +102,7 @@ module Spotify
         # the Development Mode quota is per developer account, so nobody else retries meanwhile.
         # An exhausted quota holds everyone for at least QUOTA_COOL_DOWN; Retry-After alone would
         # send each other account to spend a request on the same answer.
-        @pacer.cool_down!(reason == "QUOTA_EXCEEDED" ? [ wait, QUOTA_COOL_DOWN ].max : [ wait, MAX_RETRY_AFTER ].min)
+        @pacer.cool_down!(reason == "QUOTA_EXCEEDED" ? [ wait, QUOTA_COOL_DOWN ].max : [ wait, retry_after_cap ].compact.min)
         raise (reason == "QUOTA_EXCEEDED" ? Error::QuotaExceeded : Error::RateLimited).new(message, retry_after: wait, reason: reason)
       when 500..599 then raise Error::Unavailable.new(message, status: status)
       else raise Error::Rejected.new(message, status: status)
