@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectedApi } from '../../test/fixtures';
@@ -15,15 +15,19 @@ const missing = { unknown: 1, songs: [{ id: 4, title: 'Paper Boats', artists: 'T
 
 function json(body: unknown, statusCode = 200) { return new Response(JSON.stringify(body), { status: statusCode, headers: { 'Content-Type': 'application/json' } }); }
 
-function mockApi(options: { status?: unknown; importStatus?: 202 | 409 } = {}) {
+function mockApi(options: { status?: unknown; importStatus?: 202 | 409; playlists?: unknown; onStatus?: (request: number) => Response | Promise<Response> } = {}) {
   const responseStatus = options.status ?? status;
+  let statusRequests = 0;
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
-    if (url.endsWith('/status')) return json(responseStatus);
+    if (url.endsWith('/status')) {
+      statusRequests += 1;
+      return options.onStatus?.(statusRequests) ?? json(responseStatus);
+    }
     if (url.endsWith('/missing')) return json(missing);
     if (url.endsWith('/import') && init?.method === 'POST') return json({ ...status.run, state: 'running', finished_at: null }, options.importStatus ?? 202);
     if (/\/spotify_playlists\/\d+$/.test(url)) return json({ ...playlists.playlists[0], entries: [] });
-    if (url.endsWith('/api/spotify_playlists')) return json(playlists);
+    if (url.endsWith('/api/spotify_playlists')) return json(options.playlists ?? playlists);
     return json({ error: 'not_found' }, 404);
   });
 }
@@ -40,7 +44,10 @@ describe('Spotify playlists', () => {
 
   it('shows running, reconnect and library states, and polls active status', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const fetch = mockApi({ status: { ...status, run: { ...status.run, state: 'running', finished_at: null }, needs_reconnect: true, navidrome_configured: false } });
+    const activeStatus = { ...status, run: { ...status.run, state: 'running', finished_at: null }, needs_reconnect: true, navidrome_configured: false };
+    let finishRefresh: (response: Response) => void = () => undefined;
+    const pendingRefresh = new Promise<Response>((resolve) => { finishRefresh = resolve; });
+    const fetch = mockApi({ status: activeStatus, onStatus: (request) => request === 3 ? pendingRefresh : json(activeStatus) });
     renderApp(connectedApi(), '/playlists');
     expect(await screen.findByText(/Reconnect Spotify in Settings/)).toBeInTheDocument();
     expect(screen.getByText(/Navidrome library not connected/)).toBeInTheDocument();
@@ -48,6 +55,36 @@ describe('Spotify playlists', () => {
     const before = fetch.mock.calls.filter(([input]) => String(input).endsWith('/status')).length;
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(fetch.mock.calls.filter(([input]) => String(input).endsWith('/status')).length).toBeGreaterThan(before);
+    expect(screen.getByRole('heading', { name: 'Import status' })).toBeInTheDocument();
+    expect(screen.queryByText('Loading playlist status')).toBeNull();
+    await act(async () => { finishRefresh(json(activeStatus)); });
+  });
+
+  it('refetches both lists when an import run finishes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const activeStatus = { ...status, run: { ...status.run, state: 'running', finished_at: null } };
+    const fetch = mockApi({ onStatus: (request) => json(request < 3 ? activeStatus : status) });
+    renderApp(connectedApi(), '/playlists');
+    expect(await screen.findByRole('heading', { name: 'Import status' })).toBeInTheDocument();
+    const listCalls = () => fetch.mock.calls.filter(([input]) => String(input).endsWith('/api/spotify_playlists')).length;
+    const missingCalls = () => fetch.mock.calls.filter(([input]) => String(input).endsWith('/missing')).length;
+    expect(listCalls()).toBe(1);
+    expect(missingCalls()).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    await waitFor(() => {
+      expect(listCalls()).toBe(2);
+      expect(missingCalls()).toBe(2);
+    });
+  });
+
+  it('shows Liked Songs before the remaining playlists without reordering them', async () => {
+    const roadTrip = { ...playlists.playlists[0], id: 2, spotify_id: 'road-trip', name: 'Road Trip' };
+    const lateNight = { ...playlists.playlists[0], id: 3, spotify_id: 'late-night', name: 'Late Night' };
+    mockApi({ playlists: { playlists: [roadTrip, playlists.playlists[0], lateNight] } });
+    renderApp(connectedApi(), '/playlists');
+    const heading = await screen.findByRole('heading', { name: 'Your playlists' });
+    const list = await within(heading.closest('section')!).findByRole('list');
+    expect(within(list).getAllByRole('link').map((link) => link.textContent)).toEqual(['Liked Songs', 'Road Trip', 'Late Night']);
   });
 
   it('renders missing songs and its CSV download', async () => {

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { PlaylistRun } from '../../data/playlists';
-import { useAsync } from '../../data/useAsync';
+import type { PlaylistRun, PlaylistStatus } from '../../data/playlists';
+import { usePolling } from '../../hooks/usePolling';
 import { LoadingState, MessageState } from '../../components/states/States';
 import pageStyles from '../overview/OverviewPage.module.css';
 import { usePlaylistAvailability } from './playlistAvailabilityContext';
@@ -19,26 +19,46 @@ function runActive(run: PlaylistRun | null) {
 
 export function PlaylistsPage() {
   const { api } = usePlaylistAvailability();
-  const status = useAsync('playlist-status', (signal) => api.status(signal));
-  const playlists = useAsync('playlist-list', (signal) => api.list(signal));
-  const missing = useAsync('playlist-missing', (signal) => api.missing(signal));
+  const status = usePolling((signal) => api.status(signal), (data) => data && (runActive(data.run) || data.mbid_pending > 0) ? 10_000 : null);
+  const playlists = usePolling((signal) => api.list(signal), () => null);
+  const missing = usePolling((signal) => api.missing(signal), () => null);
   const [importState, setImportState] = useState<{ busy: boolean; run: PlaylistRun | null; error: string | null }>({ busy: false, run: null, error: null });
   const statusData = status.status === 'success' ? status.data : null;
-  const shownRun = importState.run ?? statusData?.run ?? null;
+  const shownRun = importState.run && statusData?.run?.id !== importState.run.id ? importState.run : statusData?.run ?? importState.run;
+  const previousStatus = useRef<PlaylistStatus | null>(null);
+  const lastMbidRefreshAt = useRef<number | null>(null);
+  const refreshPlaylists = playlists.refresh;
+  const refreshMissing = missing.refresh;
+  const refreshLists = useCallback(() => {
+    refreshPlaylists();
+    refreshMissing();
+  }, [refreshMissing, refreshPlaylists]);
+  const orderedPlaylists = playlists.status === 'success'
+    ? [...playlists.data.filter((playlist) => playlist.spotify_id === 'liked'), ...playlists.data.filter((playlist) => playlist.spotify_id !== 'liked')]
+    : [];
 
   useEffect(() => { document.title = 'Playlists · Runout'; }, []);
   useEffect(() => {
-    if (!statusData || (!runActive(statusData.run) && statusData.mbid_pending === 0)) return;
-    const id = window.setInterval(() => { if (!document.hidden) status.retry(); }, 10_000);
-    return () => window.clearInterval(id);
-  }, [statusData, status]);
+    if (!statusData) return;
+    const previous = previousStatus.current;
+    const runFinished = previous !== null && runActive(previous.run) && !runActive(statusData.run);
+    const mbidPendingDecreased = previous !== null && statusData.mbid_pending < previous.mbid_pending;
+    const now = Date.now();
+    const mbidRefreshDue = mbidPendingDecreased && (lastMbidRefreshAt.current === null || now - lastMbidRefreshAt.current >= 30_000);
+    if (runFinished || mbidRefreshDue) {
+      refreshLists();
+      if (mbidPendingDecreased) lastMbidRefreshAt.current = now;
+    }
+    previousStatus.current = statusData;
+  }, [refreshLists, statusData]);
 
   async function startImport() {
     setImportState({ busy: true, run: null, error: null });
     try {
       const result = await api.startImport();
       setImportState({ busy: false, run: result.run, error: null });
-      status.retry();
+      refreshLists();
+      status.refresh();
     } catch (error) {
       setImportState({ busy: false, run: null, error: error instanceof Error ? error.message : String(error) });
     }
@@ -90,7 +110,7 @@ export function PlaylistsPage() {
         {playlists.status === 'loading' && <p role="status">Loading playlists…</p>}
         {playlists.status === 'error' && <p className={styles.error} role="alert">Playlists could not be loaded: {playlists.error.message}</p>}
         {playlists.status === 'success' && playlists.data.length === 0 && <p>No playlists imported yet.</p>}
-        {playlists.status === 'success' && <ul className={styles.playlistList}>{playlists.data.map((playlist) => (
+        {playlists.status === 'success' && <ul className={styles.playlistList}>{orderedPlaylists.map((playlist) => (
           <li key={playlist.id} className={styles.playlistRow}>
             <div><Link to={`/playlists/${playlist.id}`}>{playlist.name}</Link><div className={styles.badges}>{playlist.owned && <span>Owned</span>}{playlist.collaborative && <span>Collaborative</span>}{playlist.status === 'unreadable' && <span>Unreadable</span>}</div>{playlist.unreadable_reason && <p>{playlist.unreadable_reason}</p>}</div>
             <div className={styles.counts}>{playlist.entry_count} songs · {playlist.present_count} present · {playlist.missing_count} missing · {playlist.unknown_count} unknown</div>
