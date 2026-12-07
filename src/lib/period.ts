@@ -316,7 +316,7 @@ export function periodFromBucketKey(key: string): Period | null {
  * so the controls stay out of their way.
  */
 export function periodApplies(pathname: string): boolean {
-  if (pathname === "/artists") return true;
+  if (pathname === "/artists" || pathname === "/tracks") return true;
   return ["/overview", "/time-machine", "/genres"].some(
     (base) => pathname === base || pathname.startsWith(`${base}/`),
   );

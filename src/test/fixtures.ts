@@ -6,7 +6,7 @@ import {
   NotConnectedError, noAuthApi, noHistoryApi, noSourcesApi, type MemoriesApi,
 } from '../data/api';
 import type {
-  ArtistDetail, ArtistKindKey, ArtistListPage, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail,
+  AlbumDetail, ArtistDetail, ArtistKindKey, ArtistListPage, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail, TrackListPage,
 } from '../data/types';
 import { serializePeriod } from '../lib/period';
 
@@ -122,6 +122,8 @@ export function connectedApi(overview: (period: string) => OverviewData = () => 
     getGenre: async (slug) => makeGenreDetail(slug),
     getArtists: async () => makeArtistList(),
     getArtist: async (key) => makeArtist(key),
+    getTracks: async () => makeTrackList(),
+    getAlbum: async (key) => makeAlbum(key),
     getLovedTracks: async () => makeLovedLibrary([]),
     getSong: async (key) => makeSong(key),
     memories: fakeMemoriesApi(),
@@ -157,6 +159,29 @@ export function makeArtist(key = 'a1', overrides: Partial<ArtistDetail> = {}): A
     topTracks: [{ key: 't1', name: 'Harbour Lights', album: 'Low Tide', plays: 50, firstPlayAt: '2020-01-02T00:00:00Z', lastPlayAt: '2026-01-02T00:00:00Z' }],
     topAlbums: [{ key: 'al1', name: 'Low Tide', plays: 80, coverUrl: null }],
     meta: { computedAt: '2026-12-01T00:00:00Z', timezone: 'Europe/London', stale: false },
+    ...overrides,
+  };
+}
+
+export function makeTrackList(overrides: Partial<TrackListPage> = {}): TrackListPage {
+  return {
+    period: 'all', total_tracks: 2, total_plays: 100,
+    tracks: [
+      { key: 't1', name: 'Harbour Lights', artist: { key: 'a1', name: 'The Lanterns' }, album: { key: 'al1', name: 'Low Tide' }, plays: 60, share: 0.6, rank: 1, first_play_at: '2020-01-02T00:00:00Z', last_play_at: '2026-01-02T00:00:00Z', first_ever_play_at: '2014-01-02T00:00:00Z' },
+      { key: 't2', name: 'North Road', artist: { key: 'a1', name: 'The Lanterns' }, album: null, plays: 40, share: 0.4, rank: 2, first_play_at: '2021-02-03T00:00:00Z', last_play_at: '2025-04-05T00:00:00Z', first_ever_play_at: '2016-02-03T00:00:00Z' },
+    ], next_cursor: null, ...overrides,
+  };
+}
+
+export function makeAlbum(key = 'al1', overrides: Partial<AlbumDetail> = {}): AlbumDetail {
+  return {
+    header: { key, name: 'Low Tide', artist: { key: 'a1', name: 'The Lanterns' }, coverUrl: 'https://coverartarchive.org/release/test/front-250', mbid: null, totalPlays: 80, rankAllTime: 3, shareAllTime: 0.08, uniqueTracks: 2, listeningMs: 12000000, playsMissingDuration: 2 },
+    discovery: { firstPlay: { at: '2020-01-02T00:00:00Z', track: 'Harbour Lights' }, lastPlay: { at: '2026-01-02T00:00:00Z', track: 'North Road' }, daysSinceFirst: 2192 },
+    monthly: [{ month: '2020-01', plays: 5 }, { month: '2020-02', plays: 0 }, { month: '2020-03', plays: 9 }],
+    rotations: [{ startMonth: '2020-01', endMonth: '2020-03', months: 3, plays: 14, peakMonth: '2020-03', peakPlays: 9 }],
+    days: { topDays: [{ date: '2020-03-15', plays: 8 }, { date: '2021-04-02', plays: 5 }], longestStreak: { days: 4, from: '2020-03-13', to: '2020-03-16' }, busiestDay: { date: '2020-03-15', plays: 8 } },
+    tracks: [{ key: 't1', name: 'Harbour Lights', plays: 50, share: 0.625, firstPlayAt: '2020-01-02T00:00:00Z', lastPlayAt: '2026-01-02T00:00:00Z' }, { key: 't2', name: 'North Road', plays: 30, share: 0.375, firstPlayAt: '2021-01-02T00:00:00Z', lastPlayAt: '2025-01-02T00:00:00Z' }],
+    meta: { computedAt: '2026-12-01T00:00:00Z', timezone: 'Europe/London' },
     ...overrides,
   };
 }
@@ -338,6 +363,12 @@ export const notConnectedApi: RunoutApi = {
     throw new NotConnectedError();
   },
   getArtist: async () => {
+    throw new NotConnectedError();
+  },
+  getTracks: async () => {
+    throw new NotConnectedError();
+  },
+  getAlbum: async () => {
     throw new NotConnectedError();
   },
   signInUrl: () => '/api/auth/lastfm',

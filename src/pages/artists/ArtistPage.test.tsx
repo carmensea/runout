@@ -36,6 +36,11 @@ describe('Artist page', () => {
     expect(await screen.findByText('This artist isn’t in your listening history.')).toBeInTheDocument();
   });
 
+  it('links top albums to album detail', async () => {
+    renderApp(connectedApi(), '/artists/a1?period=year:2020');
+    expect(await screen.findByRole('link', { name: 'Low Tide' })).toHaveAttribute('href', '/albums/al1?period=year%3A2020');
+  });
+
   it('uses a plain sentence when there are no rotations', async () => {
     renderApp({ ...connectedApi(), getArtist: async () => makeArtist('a1', { rotations: [] }) }, '/artists/a1');
     expect(await screen.findByText('No sustained rotations yet.')).toBeInTheDocument();

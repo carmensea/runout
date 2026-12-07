@@ -1,0 +1,6 @@
+.monthly { display: flex; align-items: end; gap: 2px; height: 200px; border-bottom: 1px solid var(--fg2); overflow: hidden; }
+.monthSlot { display: flex; flex: 1 0 3px; align-items: end; height: 100%; padding-top: 4px; }
+.monthSlot span { width: 100%; min-height: 1px; background: var(--fg2); }
+.rotationMonth { background: color-mix(in srgb, var(--ac) 14%, transparent); }
+.rotationMonth span { background: var(--ac); }
+@media (max-width: 767px) { .monthly { height: 150px; overflow-x: auto; } .monthSlot { flex-basis: 5px; } }

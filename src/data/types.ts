@@ -314,6 +314,59 @@ export interface ArtistDetail {
   meta: { computedAt: string; timezone: string; stale: boolean };
 }
 
+// ---------- Track list and album detail (server/app/services/analytics/{track_list,album_detail}.rb) ----------
+
+export interface TrackListRow {
+  key: string;
+  name: string;
+  artist: { key: string; name: string };
+  album: { key: string; name: string } | null;
+  plays: number;
+  share: number;
+  rank: number;
+  first_play_at: string;
+  last_play_at: string;
+  first_ever_play_at: string;
+}
+
+export interface TrackListPage {
+  period: string;
+  total_tracks: number;
+  total_plays: number;
+  tracks: TrackListRow[];
+  next_cursor: string | null;
+}
+
+export interface AlbumDetail {
+  header: {
+    key: string;
+    name: string;
+    artist: { key: string; name: string };
+    coverUrl: string | null;
+    mbid: string | null;
+    totalPlays: number;
+    rankAllTime: number;
+    shareAllTime: number;
+    uniqueTracks: number;
+    listeningMs: number;
+    playsMissingDuration: number;
+  };
+  discovery: {
+    firstPlay: { at: string; track: string };
+    lastPlay: { at: string; track: string };
+    daysSinceFirst: number;
+  };
+  monthly: Array<{ month: string; plays: number }>;
+  rotations: Array<{ startMonth: string; endMonth: string; months: number; plays: number; peakMonth: string; peakPlays: number }>;
+  days: {
+    topDays: Array<{ date: string; plays: number }>;
+    longestStreak: { days: number; from: string; to: string };
+    busiestDay: { date: string; plays: number } | null;
+  };
+  tracks: Array<{ key: string; name: string; plays: number; share: number; firstPlayAt: string; lastPlayAt: string }>;
+  meta: { computedAt: string; timezone: string };
+}
+
 // ---------- Time Machine (server/app/services/analytics/calendar.rb, plays.rb, on_this_day.rb) ----------
 
 /** The whole history at a glance. `lastDay` is the latest local day with a play, not today. */

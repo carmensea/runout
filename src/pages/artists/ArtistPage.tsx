@@ -3,13 +3,13 @@ import { Link, useParams } from 'react-router-dom';
 import { useNav } from '../../app/useNav';
 import { Heatmap, HeatRamp } from '../../components/charts/Heatmap';
 import { DataTable } from '../../components/charts/DataTable';
+import { MonthlyHistory } from '../../components/charts/MonthlyHistory';
 import { Section } from '../../components/layout/Section';
 import { LoadingState, MessageState } from '../../components/states/States';
 import stateStyles from '../../components/states/States.module.css';
 import { Artwork } from '../../components/ui/Artwork';
 import { ApiError } from '../../data/api';
 import { useAppData } from '../../data/AppDataContext';
-import type { ArtistDetail } from '../../data/types';
 import { useAsync } from '../../data/useAsync';
 import { usePeriod } from '../../state/PeriodContext';
 import statStyles from '../overview/sections/ListeningSection.module.css';
@@ -61,7 +61,7 @@ export function ArtistPage() {
       </Section>
 
       <Section id="history" eyebrow="02 / Listening history" title="Over time" description="Every month from the first play to the latest, including months with none.">
-        <MonthlyChart data={d} />
+        <MonthlyHistory months={d.monthly} rotations={d.rotations} />
         {d.rotations.length === 0 ? <p className={styles.plain}>No sustained rotations yet.</p> : <ol className={styles.rotations}>{[...d.rotations].reverse().map((r) => <li key={`${r.startMonth}-${r.endMonth}`}>{fmt.monthShort(r.startMonth)} – {fmt.monthShort(r.endMonth)} · {fmt.count(r.months)} months · {fmt.count(r.plays)} plays · peak {fmt.monthShort(r.peakMonth)} ({fmt.count(r.peakPlays)})</li>)}</ol>}
       </Section>
 
@@ -83,23 +83,10 @@ export function ArtistPage() {
       </Section>
 
       <Section id="albums" eyebrow="05 / Albums" title="Top albums" description="The ten albums played most.">
-        <ul className={styles.albums}>{d.topAlbums.map((album) => <li key={album.key}><Artwork src={album.coverUrl} name={album.name} size={48} /><span>{album.name}</span><strong>{fmt.count(album.plays)} plays</strong></li>)}</ul>
+        <ul className={styles.albums}>{d.topAlbums.map((album) => <li key={album.key}><Artwork src={album.coverUrl} name={album.name} size={48} /><Link to={withPeriod(`/albums/${encodeURIComponent(album.key)}`)}>{album.name}</Link><strong>{fmt.count(album.plays)} plays</strong></li>)}</ul>
       </Section>
       <footer className={pageStyles.footer}>Updated {relativeTime(d.meta.computedAt)}</footer>
     </main>
-  );
-}
-
-function MonthlyChart({ data }: { data: ArtistDetail }) {
-  const max = Math.max(1, ...data.monthly.map((m) => m.plays));
-  const inRotation = (month: string) => data.rotations.some((r) => month >= r.startMonth && month <= r.endMonth);
-  return (
-    <>
-      <div className={styles.monthly} role="img" aria-label={`Monthly plays: ${data.monthly.map((m) => `${m.month} ${m.plays}`).join(', ')}`}>
-        {data.monthly.map((m) => <div key={m.month} className={`${styles.monthSlot} ${inRotation(m.month) ? styles.rotationMonth : ''}`} title={`${m.month}: ${m.plays} plays`}><span style={{ height: `${(m.plays / max) * 100}%` }} /></div>)}
-      </div>
-      <DataTable hidden caption="Monthly plays" rows={data.monthly} rowKey={(row) => row.month} columns={[{ header: 'Month', cell: (row) => row.month }, { header: 'Plays', numeric: true, cell: (row) => row.plays }]} />
-    </>
   );
 }
 

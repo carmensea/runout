@@ -17,6 +17,8 @@ import { PlaylistsPage } from '../pages/playlists/PlaylistsPage';
 import { PlaylistDetailPage } from '../pages/playlists/PlaylistDetailPage';
 import { ArtistsPage } from '../pages/artists/ArtistsPage';
 import { ArtistPage } from '../pages/artists/ArtistPage';
+import { TracksPage } from '../pages/tracks/TracksPage';
+import { AlbumPage } from '../pages/albums/AlbumPage';
 
 export function App() {
   return <PlaylistAvailabilityProvider><AppRoutes /></PlaylistAvailabilityProvider>;
@@ -43,8 +45,8 @@ function AppRoutes() {
           <Route path="/loved" element={<LovedPage />} />
           <Route path="/artists" element={<ArtistsPage />} />
           <Route path="/artists/:artistId" element={<ArtistPage />} />
-          <Route path="/albums/:albumId" element={<PendingScreen eyebrow="03 / Artists" title="Album" description="Listening history for one album." />} />
-          <Route path="/tracks" element={<PendingScreen eyebrow="04 / Tracks" title="Tracks" description="Every track in your history, ranked for the selected period." />} />
+          <Route path="/albums/:albumId" element={<AlbumPage />} />
+          <Route path="/tracks" element={<TracksPage />} />
           {memories && <Route path="/tracks/:trackId" element={<TrackPage />} />}
           {memories && <Route path="/memories" element={<MemoriesPage />} />}
           {playlistRoute && <Route path="/playlists" element={playlists ? <PlaylistsPage /> : null} />}
