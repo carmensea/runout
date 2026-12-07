@@ -21,6 +21,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     "/api/loved-tracks", "/api/import", "/api/sync", "/api/reviews", "/api/listening-sources",
     "/api/listening-sources/reviews", "/api/passkeys", "/api/sessions", "/api/memories", "/api/memories?q=marker",
     "/api/artists", "/api/artists/%{own_artist}", "/api/artists/%{other_artist}",
+    "/api/tracks", "/api/albums/%{own_album}", "/api/albums/%{other_album}",
     "/api/tracks/%{shared}", "/api/tracks/%{own}", "/api/tracks/%{other}", "/api/catalogue/reviews",
     "/api/spotify_playlists", "/api/spotify_playlists/%{playlist_id}", "/api/spotify_playlists/status",
     "/api/spotify_playlists/missing", "/api/spotify_playlists/missing.csv"
@@ -70,14 +71,15 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     LovedTrack.create!(user: user, name_variant: own_variant, source: "lastfm", loved_at: Time.current)
     passkey = WebauthnCredential.create!(user: user, external_id: "cred-#{marker}", public_key: "pk", nickname: "#{marker} key")
     { user: user, token: token, marker: marker, own: own, shared: shared, artist: "a#{own_variant.reload.artist.resolved.id}", memories: memories, observation: observation,
-      nav_token: nav_token, passkey: passkey, session: Session.find_by!(user: user) }
+      album: "l#{own_variant.album.resolved.id}", nav_token: nav_token, passkey: passkey, session: Session.find_by!(user: user) }
   end
 
   def walk(me, other)
     as me
     WALK.map do |template|
       path = format(template, shared: me[:shared], own: me[:own], other: other[:own], other_marker: other[:marker],
-                              playlist_id: @playlist.id, own_artist: me[:artist], other_artist: other[:artist])
+                              playlist_id: @playlist.id, own_artist: me[:artist], other_artist: other[:artist],
+                              own_album: me[:album], other_album: other[:album])
       get path
       [ path, response.status, response.body ]
     end
@@ -117,6 +119,17 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
       assert_response :ok
       assert_equal 1, json.dig("header", "totalPlays")
       get "/api/artists/#{other[:artist]}"
+      assert_response :not_found
+
+      get "/api/tracks"
+      assert_response :ok
+      assert_equal 2, json.fetch("total_tracks")
+      assert_includes json.fetch("tracks").pluck("key"), me[:own]
+      assert_not_includes json.fetch("tracks").pluck("key"), other[:own]
+      get "/api/albums/#{me[:album]}"
+      assert_response :ok
+      assert_equal 1, json.dig("header", "totalPlays")
+      get "/api/albums/#{other[:album]}"
       assert_response :not_found
 
       get "/api/plays", params: { period: "all" }

@@ -28,11 +28,13 @@ module Analytics
       result
     end
 
-    def days(counts, matrix)
+    def days(counts, matrix = nil)
       top = counts.sort_by { |day, plays| [ -plays, day ] }.first(10).map { |day, plays| { date: day.iso8601, plays: plays } }
       best = counts.keys.sort.slice_when { |left, right| right - left > 1 }.max_by(&:length)
-      { topDays: top, weekdayHour: matrix, busiestDay: top.first,
-        longestStreak: { days: best.size, from: best.first.iso8601, to: best.last.iso8601 } }
+      result = { topDays: top, busiestDay: top.first,
+                 longestStreak: { days: best.size, from: best.first.iso8601, to: best.last.iso8601 } }
+      result[:weekdayHour] = matrix if matrix
+      result
     end
   end
 end
