@@ -56,6 +56,7 @@
      dense content. Original and Moss paint the page colour and no panel. */
   --shell: var(--bg);
   --panel: transparent;
+  --panel-pad: 0;
 
   /* Layout */
   --sidebar-w: 232px;
@@ -101,6 +102,7 @@
   --c6: #a3ad63;
   --c7: #8c918f;
   --panel: transparent;
+  --panel-pad: 0;
 }
 
 /* Moss: a dark botanical reading room. Page ground a step deeper than sidebar and bars; a richer
@@ -125,6 +127,8 @@
   --c5: #c98b9c;
   --c6: #b7b56a;
   --c7: #8f9c88;
+  --panel: transparent;
+  --panel-pad: 0;
 }
 
 /* Cotton Candy: the Idle Winny sky (idlewinny.com, components/rotating-background.tsx), drawn by
@@ -156,6 +160,7 @@
   --c6: #c9f27e;
   --c7: #d9c9f2;
   --panel: rgba(22, 8, 50, 0.5);
+  --panel-pad: var(--sp-4);
 }
 
 /* Midnight Candy: the same sky at night. Deeper stops, a stronger overlay, a slower turn. */
@@ -186,6 +191,7 @@
   --c6: #a8cc6a;
   --c7: #a194c6;
   --panel: rgba(20, 14, 40, 0.6);
+  --panel-pad: var(--sp-4);
 }
 
 /* Verdant: the same moving sky as a forest aurora. Deep forest, emerald, dark teal, muted
@@ -218,4 +224,5 @@
   --c6: #a9c472;
   --c7: #93b3a7;
   --panel: rgba(8, 24, 20, 0.55);
+  --panel-pad: var(--sp-4);
 }

@@ -1,7 +1,7 @@
 .section {
   margin-top: 72px;
   border-top: 1px solid var(--fg);
-  padding-top: 20px;
+  padding: 20px var(--panel-pad) var(--panel-pad);
   background: var(--panel);
   scroll-margin-top: calc(var(--bar-h) + 16px);
 }

@@ -129,7 +129,7 @@
   margin-top: 32px;
   border-top: 1px solid var(--ln);
   border-bottom: 1px solid var(--ln);
-  padding: 16px 0;
+  padding: 16px var(--panel-pad);
   display: grid;
   gap: 12px;
 }
@@ -221,6 +221,7 @@
 .panel {
   background: var(--panel);
   margin-top: 32px;
+  padding: 0 var(--panel-pad) var(--panel-pad);
   min-width: 0;
 }
 
@@ -521,6 +522,7 @@
 .log {
   display: grid;
   background: var(--panel);
+  padding: 0 var(--panel-pad) var(--panel-pad);
 }
 
 .logDay + .logDay {
@@ -625,7 +627,7 @@
 .onThisDay {
   background: var(--panel);
   border-top: 1px solid var(--ln);
-  padding-top: 16px;
+  padding: 16px var(--panel-pad) var(--panel-pad);
 }
 
 .asideTitle {
