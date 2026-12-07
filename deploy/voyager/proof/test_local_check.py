@@ -22,6 +22,24 @@ class LocalChecks(unittest.TestCase):
         self.assertIn("run --rm --no-deps -T backup < /dev/null", backup)
         self.assertIn('"$PROD/run-backup.sh" < /dev/null', cutover)
 
+    def test_upgrade_backs_up_before_switching_and_targets_only_app(self):
+        upgrade = (LIB.parent / "upgrade.sh").read_text()
+        self.assertNotRegex(upgrade, r"(?im)\b(?:down|railway|sudo|cloudflare|tailscale)\b|(?<!\S)-v(?!\S)")
+        backup = '"$PROD/run-backup.sh" < /dev/null'
+        self.assertIn(backup, upgrade)
+        self.assertLess(upgrade.index(backup), upgrade.index("STEP=U4"))
+        self.assertLess(upgrade.index('fail "U2 backup did not complete'), upgrade.index("STEP=U4"))
+        starts = [line for line in upgrade.splitlines() if " up -d " in line]
+        self.assertEqual(len(starts), 2)  # The app start and the printed recovery command.
+        for line in starts:
+            self.assertIn("up -d --no-deps app < /dev/null", line)
+        self.assertRegex(upgrade, r"(?s)production_compose exec -T app bin/rails runner .*?' < /dev/null")
+
+    def test_upgrade_check_exits_before_mutating_steps(self):
+        upgrade = (LIB.parent / "upgrade.sh").read_text()
+        self.assertRegex(upgrade, r'(?s)if \[ "\$CHECK" -eq 1 \]; then\n[^\n]*cached origin/main[^\n]*\nelse\n[^\n]*fetch -q origin')
+        self.assertLess(upgrade.index('if [ "$CHECK" -eq 1 ]; then exit 0; fi'), upgrade.index("STEP=U2"))
+
     def test_mount_at_root_ancestor_or_below_root(self):
         root = "/srv/services/proof-fixture/nested"
         for mount in (root, "/srv/services/proof-fixture", root + "/child"):

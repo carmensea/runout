@@ -696,6 +696,27 @@ Railway's backup service without being shown; the first run; `runout-backup.time
 - **Local copy, optional.** Copy `/srv/services/runout/postgres` nowhere: copy backups instead. The
   repository is already off-site.
 
+### Upgrading Voyager
+
+On Voyager, as `boss`, run these from a checkout of the new commit or from the production source
+checkout. Replace `<full-sha>` with the reviewed 40-character commit SHA.
+
+```sh
+deploy/voyager/upgrade.sh --check <full-sha>
+deploy/voyager/upgrade.sh <full-sha>
+```
+
+`--check` uses the production checkout's cached `origin/main` and leaves the instance and checkout
+untouched. The upgrade fetches from origin, verifies that the target is on main and descends from the
+running release, and lists the commits and added migrations. It takes a restore-checked encrypted backup
+unless you explicitly pass `--skip-backup`, then builds the app and backup images. It saves
+`instance.env.prev-<oldsha12>`, updates `RUNOUT_TAG`, and recreates only the app. The app runs migrations
+at boot. The script checks `/up`, the running image tag, the user count, and the latest play time.
+
+If only `/up` times out and there are no migration changes, the script tries to restore the previous
+app automatically. Other failures after the tag switch print the command to restore the previous tag.
+Review migration compatibility before running it. See §7 for the separate rollback to Railway.
+
 ## 7. Rollback to Railway [ROLLBACK, Gate A]
 
 **Script: `rollback.sh`**, one invocation on Voyager, resumable. It decides R1 or R2 from `cutover.state`.
