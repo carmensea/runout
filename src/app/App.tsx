@@ -15,6 +15,8 @@ import { PeriodProvider } from '../state/PeriodContext';
 import { PlaylistAvailabilityProvider } from '../pages/playlists/PlaylistAvailability';
 import { PlaylistsPage } from '../pages/playlists/PlaylistsPage';
 import { PlaylistDetailPage } from '../pages/playlists/PlaylistDetailPage';
+import { ArtistsPage } from '../pages/artists/ArtistsPage';
+import { ArtistPage } from '../pages/artists/ArtistPage';
 
 export function App() {
   return <PlaylistAvailabilityProvider><AppRoutes /></PlaylistAvailabilityProvider>;
@@ -39,8 +41,8 @@ function AppRoutes() {
           <Route path="/time-machine" element={<TimeMachinePage />} />
           <Route path="/genres/:slug" element={<GenrePage />} />
           <Route path="/loved" element={<LovedPage />} />
-          <Route path="/artists" element={<PendingScreen eyebrow="03 / Artists" title="Artists" description="Every artist in your history, ranked for the selected period." />} />
-          <Route path="/artists/:artistId" element={<PendingScreen eyebrow="03 / Artists" title="Artist" description="Listening history for one artist: monthly scrobbles, rotation periods and first scrobble." />} />
+          <Route path="/artists" element={<ArtistsPage />} />
+          <Route path="/artists/:artistId" element={<ArtistPage />} />
           <Route path="/albums/:albumId" element={<PendingScreen eyebrow="03 / Artists" title="Album" description="Listening history for one album." />} />
           <Route path="/tracks" element={<PendingScreen eyebrow="04 / Tracks" title="Tracks" description="Every track in your history, ranked for the selected period." />} />
           {memories && <Route path="/tracks/:trackId" element={<TrackPage />} />}

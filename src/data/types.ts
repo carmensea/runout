@@ -257,6 +257,63 @@ export interface GenreDetail {
   methodology: { level: 'artist'; provider: string; license: string; url: string };
 }
 
+// ---------- Artist list and detail (server/app/services/analytics/artist_*.rb) ----------
+
+export interface ArtistListRow {
+  key: string;
+  name: string;
+  plays: number;
+  share: number;
+  rank: number;
+  first_play_at: string;
+  last_play_at: string;
+  first_ever_play_at: string;
+}
+
+export interface ArtistListPage {
+  period: string;
+  total_artists: number;
+  total_plays: number;
+  artists: ArtistListRow[];
+  next_cursor: string | null;
+}
+
+export interface ArtistDetail {
+  header: {
+    key: string;
+    name: string;
+    mbid: string | null;
+    genres: { broad: Record<string, number>; sub: Record<string, number> };
+    kind: string | null;
+    totalPlays: number;
+    rankAllTime: number;
+    shareAllTime: number;
+    uniqueTracks: number;
+    uniqueAlbums: number;
+    tracksPlayedOnce: number;
+    listeningMs: number;
+    playsMissingDuration: number;
+  };
+  discovery: {
+    firstPlay: { at: string; track: string; album: string | null };
+    lastPlay: { at: string; track: string; album: string | null };
+    daysSinceFirst: number;
+    firstYear: number;
+    rankFirstYear: number;
+  };
+  monthly: Array<{ month: string; plays: number }>;
+  rotations: Array<{ startMonth: string; endMonth: string; months: number; plays: number; peakMonth: string; peakPlays: number }>;
+  days: {
+    topDays: Array<{ date: string; plays: number }>;
+    weekdayHour: number[][];
+    longestStreak: { days: number; from: string; to: string };
+    busiestDay: string;
+  };
+  topTracks: Array<{ key: string; name: string; album: string | null; plays: number; firstPlayAt: string; lastPlayAt: string }>;
+  topAlbums: Array<{ key: string; name: string; plays: number; coverUrl: string | null }>;
+  meta: { computedAt: string; timezone: string; stale: boolean };
+}
+
 // ---------- Time Machine (server/app/services/analytics/calendar.rb, plays.rb, on_this_day.rb) ----------
 
 /** The whole history at a glance. `lastDay` is the latest local day with a play, not today. */

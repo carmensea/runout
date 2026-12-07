@@ -1,7 +1,7 @@
 import { serializePeriod, type Period } from '../lib/period';
 import { createPasskey, getPasskey } from '../lib/webauthn';
 import type {
-  BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, ImportStatus, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail,
+  ArtistDetail, ArtistListPage, BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, ImportStatus, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail,
 } from './types';
 
 /**
@@ -19,6 +19,10 @@ export interface RunoutApi {
   getOnThisDay(date: string, signal?: AbortSignal): Promise<OnThisDay>;
   /** One genre in a period (GET /api/genres/:slug). */
   getGenre(slug: string, period: Period, signal?: AbortSignal): Promise<GenreDetail>;
+  /** Ranked artists in a period, optionally filtered and cursor-paged. */
+  getArtists(period: Period, query: string, cursor: string | null, signal?: AbortSignal): Promise<ArtistListPage>;
+  /** One artist's all-time listening history. */
+  getArtist(key: string, signal?: AbortSignal): Promise<ArtistDetail>;
   /** Loved songs with their listening (GET /api/loved-tracks). */
   getLovedTracks(signal?: AbortSignal): Promise<LovedLibrary>;
   /** One song with the signed-in person's listening and memories (GET /api/tracks/:key). */
@@ -266,6 +270,10 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     getPlays: (period, cursor, signal) => get<PlaysPage>('/plays', { period: serializePeriod(period), ...(cursor ? { cursor } : {}) }, signal),
     getOnThisDay: (date, signal) => get<OnThisDay>('/on-this-day', { date }, signal),
     getGenre: (slug, period, signal) => get<GenreDetail>(`/genres/${encodeURIComponent(slug)}`, { period: serializePeriod(period) }, signal),
+    getArtists: (period, query, cursor, signal) => get<ArtistListPage>('/artists', {
+      period: serializePeriod(period), limit: '100', ...(query ? { q: query } : {}), ...(cursor ? { cursor } : {}),
+    }, signal),
+    getArtist: (key, signal) => get<ArtistDetail>(`/artists/${encodeURIComponent(key)}`, {}, signal),
     getLovedTracks: (signal) => get<LovedLibrary>('/loved-tracks', {}, signal),
     getSong: (key, signal) => get<SongDetail>(`/tracks/${encodeURIComponent(key)}`, {}, signal),
     memories: {
@@ -390,6 +398,8 @@ export const disconnectedApi: RunoutApi = {
   getPlays: notConnected,
   getOnThisDay: notConnected,
   getGenre: notConnected,
+  getArtists: notConnected,
+  getArtist: notConnected,
   getLovedTracks: notConnected,
   getSong: notConnected,
   memories: { list: notConnected, create: notConnected, update: notConnected, remove: notConnected },

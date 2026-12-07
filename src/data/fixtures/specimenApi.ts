@@ -11,7 +11,7 @@ import { serializePeriod, type Period } from '../../lib/period';
 import type { HistoryApi, RunoutApi } from '../api';
 import { noAuthApi, noSourcesApi } from '../api';
 import { addDays, daysBetween } from '../../lib/dates';
-import type { ActivityBucket, CalendarDays, GenreBreakdown, HistoryCalendar, ImportStatus, OnThisDay, OverviewData, PlaysPage, TopEntry, Memory} from '../types';
+import type { ActivityBucket, ArtistDetail, CalendarDays, GenreBreakdown, HistoryCalendar, ImportStatus, OnThisDay, OverviewData, PlaysPage, TopEntry, Memory} from '../types';
 
 function rng(seed: number) {
   let s = seed;
@@ -311,6 +311,16 @@ export const specimenApi: RunoutApi = {
     byYear: Array.from({ length: 10 }, (_, i) => ({ year: 2016 + i, plays: 100, allocated: 40, share: 0.4, reachShare: 0.7 })),
     methodology: { level: 'artist', provider: 'MusicBrainz', license: 'CC BY-NC-SA 3.0', url: 'https://musicbrainz.org' },
   }),
+  getArtists: async (period, query, cursor) => {
+    const start = cursor ? Number(cursor) : 0;
+    const all = Array.from({ length: 135 }, (_, i) => ({
+      key: `artists-${i + 1}`, name: placeholder('Artist', i + 1), plays: 1000 - i * 5,
+      share: (1000 - i * 5) / 100000, rank: i + 1,
+      first_play_at: '2014-03-15T20:00:00Z', last_play_at: '2026-01-01T09:00:00Z', first_ever_play_at: '2008-01-01T00:00:00Z',
+    })).filter((a) => a.name.toLowerCase().includes(query.toLowerCase()));
+    return { period: serializePeriod(period), total_artists: 135, total_plays: 100000, artists: all.slice(start, start + 100), next_cursor: start + 100 < all.length ? String(start + 100) : null };
+  },
+  getArtist: async (key) => specimenArtist(key),
   signInUrl: () => null,
   signOut: async () => {},
   setTheme: async () => {},
@@ -351,6 +361,19 @@ export const specimenApi: RunoutApi = {
   },
   auth: noAuthApi,
 };
+
+function specimenArtist(key: string): ArtistDetail {
+  return {
+    header: { key, name: 'Artist 01', mbid: null, genres: { broad: { Rock: 1 }, sub: { 'Indie rock': 1 } }, kind: 'Group', totalPlays: 1000, rankAllTime: 1, shareAllTime: 0.1, uniqueTracks: 100, uniqueAlbums: 10, tracksPlayedOnce: 20, listeningMs: 180000000, playsMissingDuration: 10 },
+    discovery: { firstPlay: { at: '2008-01-01T12:00:00Z', track: 'Track title 01', album: 'Album title 01' }, lastPlay: { at: '2026-01-01T12:00:00Z', track: 'Track title 02', album: 'Album title 02' }, daysSinceFirst: 0, firstYear: 2008, rankFirstYear: 1 },
+    monthly: Array.from({ length: 24 }, (_, i) => ({ month: `${2024 + Math.floor(i / 12)}-${pad((i % 12) + 1)}`, plays: i % 5 === 0 ? 0 : 10 })),
+    rotations: [{ startMonth: '2024-03', endMonth: '2024-08', months: 6, plays: 100, peakMonth: '2024-06', peakPlays: 30 }],
+    days: { topDays: [{ date: '2025-01-01', plays: 20 }], weekdayHour: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0)), longestStreak: { days: 5, from: '2025-01-01', to: '2025-01-05' }, busiestDay: '2025-01-01' },
+    topTracks: Array.from({ length: 5 }, (_, i) => ({ key: `tracks-${i + 1}`, name: placeholder('Track title', i + 1), album: placeholder('Album title', 1), plays: 50 - i, firstPlayAt: '2014-01-01T00:00:00Z', lastPlayAt: '2026-01-01T00:00:00Z' })),
+    topAlbums: Array.from({ length: 5 }, (_, i) => ({ key: `albums-${i + 1}`, name: placeholder('Album title', i + 1), plays: 100 - i, coverUrl: null })),
+    meta: { computedAt: '2026-01-01T00:00:00Z', timezone: 'Europe/London', stale: false },
+  };
+}
 
 /** Placeholder memories for layout review: shapes, not anyone's words. */
 function specimenMemories(song: string): Memory[] {

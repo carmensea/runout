@@ -6,7 +6,7 @@ import {
   NotConnectedError, noAuthApi, noHistoryApi, noSourcesApi, type MemoriesApi,
 } from '../data/api';
 import type {
-  ArtistKindKey, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail,
+  ArtistDetail, ArtistKindKey, ArtistListPage, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail,
 } from '../data/types';
 import { serializePeriod } from '../lib/period';
 
@@ -120,6 +120,8 @@ export function connectedApi(overview: (period: string) => OverviewData = () => 
     getPlays: async (p) => ({ period: serializePeriod(p), total: 0, plays: [], nextCursor: null, coverage: { status: 'none', missing: [] } }),
     getOnThisDay: async (date) => ({ date, leapDay: false, years: [] }),
     getGenre: async (slug) => makeGenreDetail(slug),
+    getArtists: async () => makeArtistList(),
+    getArtist: async (key) => makeArtist(key),
     getLovedTracks: async () => makeLovedLibrary([]),
     getSong: async (key) => makeSong(key),
     memories: fakeMemoriesApi(),
@@ -132,6 +134,30 @@ export function connectedApi(overview: (period: string) => OverviewData = () => 
     catalogue: fakeCatalogueApi(),
     sources: fakeSourcesApi(),
     auth: noAuthApi,
+  };
+}
+
+export function makeArtistList(overrides: Partial<ArtistListPage> = {}): ArtistListPage {
+  return {
+    period: 'all', total_artists: 2, total_plays: 100,
+    artists: [
+      { key: 'a1', name: 'The Lanterns', plays: 60, share: 0.6, rank: 1, first_play_at: '2020-01-02T00:00:00Z', last_play_at: '2026-01-02T00:00:00Z', first_ever_play_at: '2014-01-02T00:00:00Z' },
+      { key: 'a2', name: 'Paper Kites', plays: 40, share: 0.4, rank: 2, first_play_at: '2021-02-03T00:00:00Z', last_play_at: '2025-04-05T00:00:00Z', first_ever_play_at: '2016-02-03T00:00:00Z' },
+    ], next_cursor: null, ...overrides,
+  };
+}
+
+export function makeArtist(key = 'a1', overrides: Partial<ArtistDetail> = {}): ArtistDetail {
+  return {
+    header: { key, name: 'The Lanterns', mbid: null, genres: { broad: { Rock: 0.8 }, sub: { 'Indie rock': 0.7 } }, kind: 'Group', totalPlays: 321, rankAllTime: 4, shareAllTime: 0.123, uniqueTracks: 42, uniqueAlbums: 7, tracksPlayedOnce: 11, listeningMs: 37260000, playsMissingDuration: 3 },
+    discovery: { firstPlay: { at: '2020-01-02T00:00:00Z', track: 'Harbour Lights', album: 'Low Tide' }, lastPlay: { at: '2026-01-02T00:00:00Z', track: 'North Road', album: null }, daysSinceFirst: 2192, firstYear: 2020, rankFirstYear: 2 },
+    monthly: [{ month: '2020-01', plays: 5 }, { month: '2020-02', plays: 0 }, { month: '2020-03', plays: 9 }],
+    rotations: [{ startMonth: '2020-01', endMonth: '2020-03', months: 3, plays: 14, peakMonth: '2020-03', peakPlays: 9 }],
+    days: { topDays: [{ date: '2020-03-15', plays: 8 }, { date: '2021-04-02', plays: 5 }], weekdayHour: Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_, h) => d + h)), longestStreak: { days: 4, from: '2020-03-13', to: '2020-03-16' }, busiestDay: '2020-03-15' },
+    topTracks: [{ key: 't1', name: 'Harbour Lights', album: 'Low Tide', plays: 50, firstPlayAt: '2020-01-02T00:00:00Z', lastPlayAt: '2026-01-02T00:00:00Z' }],
+    topAlbums: [{ key: 'al1', name: 'Low Tide', plays: 80, coverUrl: null }],
+    meta: { computedAt: '2026-12-01T00:00:00Z', timezone: 'Europe/London', stale: false },
+    ...overrides,
   };
 }
 
@@ -306,6 +332,12 @@ export const notConnectedApi: RunoutApi = {
     throw new NotConnectedError();
   },
   getGenre: async () => {
+    throw new NotConnectedError();
+  },
+  getArtists: async () => {
+    throw new NotConnectedError();
+  },
+  getArtist: async () => {
     throw new NotConnectedError();
   },
   signInUrl: () => '/api/auth/lastfm',
