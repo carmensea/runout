@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useAppData } from '../data/AppDataContext';
 import { navItems } from './navigation';
+import { usePlaylistAvailability } from '../pages/playlists/playlistAvailabilityContext';
 
 const NONE: readonly string[] = [];
 
@@ -11,8 +12,10 @@ const NONE: readonly string[] = [];
  */
 export function useNav() {
   const { connection } = useAppData();
-  const features = connection.status === 'success' && connection.data.status !== 'signed_out' ? connection.data.features : NONE;
-  const loading = connection.status === 'loading';
+  const playlists = usePlaylistAvailability();
+  const accountFeatures = connection.status === 'success' && connection.data.status !== 'signed_out' ? connection.data.features : NONE;
+  const features = useMemo(() => playlists.available ? [...accountFeatures, 'spotify_playlists'] : accountFeatures, [accountFeatures, playlists.available]);
+  const loading = connection.status === 'loading' || playlists.loading;
   return useMemo(() => {
     const items = navItems(features);
     return {

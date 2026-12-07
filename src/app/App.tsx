@@ -12,12 +12,22 @@ import { PendingScreen } from '../pages/PendingScreen';
 import { SettingsScreen } from '../pages/settings/SettingsScreen';
 import { LovedProvider } from '../state/LovedContext';
 import { PeriodProvider } from '../state/PeriodContext';
+import { PlaylistAvailabilityProvider } from '../pages/playlists/PlaylistAvailability';
+import { PlaylistsPage } from '../pages/playlists/PlaylistsPage';
+import { PlaylistDetailPage } from '../pages/playlists/PlaylistDetailPage';
 
 export function App() {
+  return <PlaylistAvailabilityProvider><AppRoutes /></PlaylistAvailabilityProvider>;
+}
+
+function AppRoutes() {
   const nav = useNav();
   // Pages behind a flag exist only for accounts that have it; while the account is unknown they
   // render, and the API answers for it.
   const memories = nav.loading || nav.has('memories');
+  // Playlists are discovered by a dedicated status probe. Avoid mounting the page (and starting
+  // its list/missing requests) until that probe has succeeded.
+  const playlists = nav.has('spotify_playlists');
   return (
     <PeriodProvider>
       <LovedProvider>
@@ -34,6 +44,8 @@ export function App() {
           <Route path="/tracks" element={<PendingScreen eyebrow="04 / Tracks" title="Tracks" description="Every track in your history, ranked for the selected period." />} />
           {memories && <Route path="/tracks/:trackId" element={<TrackPage />} />}
           {memories && <Route path="/memories" element={<MemoriesPage />} />}
+          {playlists && <Route path="/playlists" element={<PlaylistsPage />} />}
+          {playlists && <Route path="/playlists/:id" element={<PlaylistDetailPage />} />}
           <Route path="/lyrics" element={<PendingScreen eyebrow={nav.eyebrow('lyrics')} title="Lyrics" planned description="Lyrics search across songs in your own history, with excerpts only where a licensed provider allows them." />} />
           <Route path="/mood" element={<PendingScreen eyebrow={nav.eyebrow('mood')} title="Mood" planned description="How the music you played shifts over time, from fixed and visible tag lists. It describes the music, not you." />} />
           <Route path="/settings" element={<SettingsScreen />} />

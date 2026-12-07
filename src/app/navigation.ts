@@ -16,6 +16,7 @@ const ALL_ITEMS: readonly Omit<NavItem, 'number'>[] = [
   { id: 'tracks', label: 'Tracks', path: '/tracks', group: 'listening' },
   { id: 'loved', label: 'Loved', path: '/loved', group: 'listening' },
   { id: 'memories', label: 'Memories', path: '/memories', group: 'listening', feature: 'memories' },
+  { id: 'playlists', label: 'Playlists', path: '/playlists', group: 'listening', feature: 'spotify_playlists' },
   { id: 'lyrics', label: 'Lyrics', path: '/lyrics', group: 'planned' },
   { id: 'mood', label: 'Mood', path: '/mood', group: 'planned' },
   { id: 'settings', label: 'Settings', path: '/settings', group: 'settings' },
