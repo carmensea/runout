@@ -307,7 +307,7 @@ export interface ArtistDetail {
     topDays: Array<{ date: string; plays: number }>;
     weekdayHour: number[][];
     longestStreak: { days: number; from: string; to: string };
-    busiestDay: string;
+    busiestDay: { date: string; plays: number } | null;
   };
   topTracks: Array<{ key: string; name: string; album: string | null; plays: number; firstPlayAt: string; lastPlayAt: string }>;
   topAlbums: Array<{ key: string; name: string; plays: number; coverUrl: string | null }>;

@@ -153,7 +153,7 @@ export function makeArtist(key = 'a1', overrides: Partial<ArtistDetail> = {}): A
     discovery: { firstPlay: { at: '2020-01-02T00:00:00Z', track: 'Harbour Lights', album: 'Low Tide' }, lastPlay: { at: '2026-01-02T00:00:00Z', track: 'North Road', album: null }, daysSinceFirst: 2192, firstYear: 2020, rankFirstYear: 2 },
     monthly: [{ month: '2020-01', plays: 5 }, { month: '2020-02', plays: 0 }, { month: '2020-03', plays: 9 }],
     rotations: [{ startMonth: '2020-01', endMonth: '2020-03', months: 3, plays: 14, peakMonth: '2020-03', peakPlays: 9 }],
-    days: { topDays: [{ date: '2020-03-15', plays: 8 }, { date: '2021-04-02', plays: 5 }], weekdayHour: Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_, h) => d + h)), longestStreak: { days: 4, from: '2020-03-13', to: '2020-03-16' }, busiestDay: '2020-03-15' },
+    days: { topDays: [{ date: '2020-03-15', plays: 8 }, { date: '2021-04-02', plays: 5 }], weekdayHour: Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_, h) => d + h)), longestStreak: { days: 4, from: '2020-03-13', to: '2020-03-16' }, busiestDay: { date: '2020-03-15', plays: 8 } },
     topTracks: [{ key: 't1', name: 'Harbour Lights', album: 'Low Tide', plays: 50, firstPlayAt: '2020-01-02T00:00:00Z', lastPlayAt: '2026-01-02T00:00:00Z' }],
     topAlbums: [{ key: 'al1', name: 'Low Tide', plays: 80, coverUrl: null }],
     meta: { computedAt: '2026-12-01T00:00:00Z', timezone: 'Europe/London', stale: false },

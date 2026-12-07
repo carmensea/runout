@@ -69,7 +69,7 @@ export function ArtistPage() {
         <div className={styles.heatScroll}><div className={styles.heatInner}><Heatmap values={d.days.weekdayHour} format={fmt.count} summary={`Listening by weekday and hour for ${h.name}`} /><HeatRamp /></div></div>
         <p className={styles.streak}><strong>Longest streak:</strong> {fmt.count(d.days.longestStreak.days)} days in a row, from {fmt.date(d.days.longestStreak.from)} to {fmt.date(d.days.longestStreak.to)}</p>
         <DataTable caption="Top listening days" rows={d.days.topDays} rowKey={(row) => row.date} columns={[
-          { header: 'Date', cell: (row) => <span className={row.date === d.days.busiestDay ? styles.busiest : undefined}>{fmt.date(row.date)}{row.date === d.days.busiestDay ? ' · busiest' : ''}</span> },
+          { header: 'Date', cell: (row) => <span className={row.date === d.days.busiestDay?.date ? styles.busiest : undefined}>{fmt.date(row.date)}{row.date === d.days.busiestDay?.date ? ' · busiest' : ''}</span> },
           { header: 'Plays', numeric: true, cell: (row) => fmt.count(row.plays) },
         ]} />
       </Section>

@@ -368,7 +368,7 @@ function specimenArtist(key: string): ArtistDetail {
     discovery: { firstPlay: { at: '2008-01-01T12:00:00Z', track: 'Track title 01', album: 'Album title 01' }, lastPlay: { at: '2026-01-01T12:00:00Z', track: 'Track title 02', album: 'Album title 02' }, daysSinceFirst: 0, firstYear: 2008, rankFirstYear: 1 },
     monthly: Array.from({ length: 24 }, (_, i) => ({ month: `${2024 + Math.floor(i / 12)}-${pad((i % 12) + 1)}`, plays: i % 5 === 0 ? 0 : 10 })),
     rotations: [{ startMonth: '2024-03', endMonth: '2024-08', months: 6, plays: 100, peakMonth: '2024-06', peakPlays: 30 }],
-    days: { topDays: [{ date: '2025-01-01', plays: 20 }], weekdayHour: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0)), longestStreak: { days: 5, from: '2025-01-01', to: '2025-01-05' }, busiestDay: '2025-01-01' },
+    days: { topDays: [{ date: '2025-01-01', plays: 20 }], weekdayHour: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0)), longestStreak: { days: 5, from: '2025-01-01', to: '2025-01-05' }, busiestDay: { date: '2025-01-01', plays: 20 } },
     topTracks: Array.from({ length: 5 }, (_, i) => ({ key: `tracks-${i + 1}`, name: placeholder('Track title', i + 1), album: placeholder('Album title', 1), plays: 50 - i, firstPlayAt: '2014-01-01T00:00:00Z', lastPlayAt: '2026-01-01T00:00:00Z' })),
     topAlbums: Array.from({ length: 5 }, (_, i) => ({ key: `albums-${i + 1}`, name: placeholder('Album title', i + 1), plays: 100 - i, coverUrl: null })),
     meta: { computedAt: '2026-01-01T00:00:00Z', timezone: 'Europe/London', stale: false },

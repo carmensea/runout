@@ -15,6 +15,7 @@ describe('Artist page', () => {
     expect(screen.getByText(/Jan 2020 – Mar 2020 · 3 months · 14 plays · peak Mar 2020 \(9\)/)).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /Monthly plays:.*2020-02 0/ })).toBeInTheDocument();
     expect(screen.queryByRole('radiogroup', { name: 'Period type' })).not.toBeInTheDocument();
+    expect(screen.getByText(/ · busiest$/)).toBeInTheDocument();
   });
 
   it('links tracks only when the memories feature is on', async () => {
