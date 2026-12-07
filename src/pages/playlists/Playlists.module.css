@@ -1,7 +1,7 @@
 .panel,
 .section {
   margin-top: var(--sp-8);
-  padding: var(--panel-pad);
+  padding: var(--sp-4) var(--sp-5);
   border: 1px solid var(--ln2);
   border-radius: var(--radius);
   background: var(--panel);
