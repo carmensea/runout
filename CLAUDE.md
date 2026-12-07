@@ -60,6 +60,9 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
   reported by Spotify (`docs/spotify-plan.md`). Connecting an account and read-only API checks
   don't need it. Don't switch it on for the real account, or schedule recurring real-account
   Spotify writes, without the owner's explicit approval.
+- **Spotify playlist import stays off until the owner switches it on.**
+  `SPOTIFY_PLAYLIST_IMPORT_ENABLED` defaults off. The import is read-only towards Spotify,
+  MusicBrainz and Navidrome and stores no plays (`docs/spotify-playlists-plan.md`).
 - **One approved Spotify exception (2026-11-03, moved 2026-12-06):** the owner authorised
   continuous scrobbling of their real account through Solid Queue. The owner moved polling to
   Voyager production and set Railway's `SPOTIFY_INGESTION_ENABLED` to false. Don't switch Voyager
