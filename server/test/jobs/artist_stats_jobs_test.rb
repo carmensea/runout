@@ -13,10 +13,11 @@ class ArtistStatsJobsTest < ActiveSupport::TestCase
 
   def stats = ArtistStat.where(user: @user)
 
-  test "nightly refresh picks up a new variant and refreshes both sides of a correction" do
+  test "nightly refresh only recomputes artists affected by a correction" do
     travel_to(@started_at) do
       scrobble(@user, at: Time.utc(2020, 1, 1), variant: @a)
       corrected = scrobble(@user, at: Time.utc(2020, 1, 2), variant: @b)
+      scrobble(@user, at: Time.utc(2020, 1, 5), variant: @b)
       stable = variant(artist: "Stable")
       scrobble(@user, at: Time.utc(2020, 1, 3), variant: stable)
       ArtistStatsRebuildJob.perform_now(@user.id)
@@ -24,20 +25,40 @@ class ArtistStatsJobsTest < ActiveSupport::TestCase
       original = stats.index_by { |row| row.payload.dig("header", "name") }
 
       travel 1.day
-      new_variant = variant(artist: "alpha", track: "Another Song")
-      scrobble(@user, at: Time.utc(2020, 1, 4), variant: new_variant)
-      corrected.update!(name_variant: new_variant)
-      ScrobbleCorrection.create!(user: @user, scrobble: corrected, from_variant: @b, to_variant: new_variant,
+      corrected.update!(name_variant: @a)
+      ScrobbleCorrection.create!(user: @user, scrobble: corrected, from_variant: @b, to_variant: @a,
                                  state: "applied", reason: "test", decided_at: Time.current)
 
       # The just-committed events are in the window ending at the refresh start.
       travel 1.second
       ArtistStatsRefreshJob.perform_now(@user.id)
-      assert_equal 3, original.fetch("Alpha").reload.plays_count
-      assert_includes original.fetch("Alpha").name_variant_ids, new_variant.id
-      assert_not ArtistStat.exists?(original.fetch("Beta").id)
+      alpha = original.fetch("Alpha").reload
+      beta = original.fetch("Beta").reload
+      assert_equal [ 2, Time.current ], [ alpha.plays_count, alpha.computed_at ]
+      assert_equal [ 1, Time.current ], [ beta.plays_count, beta.computed_at ]
       assert_equal @started_at, original.fetch("Stable").reload.computed_at
       assert_equal Time.current, @user.reload.artist_stats_refreshed_at
+    end
+  end
+
+  test "nightly refresh finds a new spelling without a change to any known variant" do
+    travel_to(@started_at) do
+      scrobble(@user, at: Time.utc(2020, 1, 1), variant: @a)
+      ArtistStatsRebuildJob.perform_now(@user.id)
+      @user.update!(artist_stats_refreshed_at: Time.current)
+      saved = stats.sole
+
+      travel 1.day
+      new_spelling = variant(artist: "ALPHA", track: "Another Song")
+      scrobble(@user, at: Time.utc(2020, 1, 2), variant: new_spelling)
+      assert Analytics::SavedArtist.new(@user).fresh?(saved)
+
+      travel 1.second
+      ArtistStatsRefreshJob.perform_now(@user.id)
+      assert_equal saved.id, stats.sole.id
+      assert_equal [ @a.id, new_spelling.id ].sort, saved.reload.name_variant_ids
+      assert_equal 2, saved.plays_count
+      assert_equal Time.current, saved.computed_at
     end
   end
 
@@ -57,8 +78,13 @@ class ArtistStatsJobsTest < ActiveSupport::TestCase
           ArtistStatsRebuildJob.perform_now(@user.id)
         end
         assert_equal [ keys.first, obsolete_stat.artist_key ].sort, stats.pluck(:artist_key).sort
-        perform_enqueued_jobs(only: ArtistStatsRebuildJob)
+        completed = stats.find_by!(artist_key: keys.first)
+        travel 1.second
+        assert_no_changes -> { completed.reload.computed_at } do
+          perform_enqueued_jobs(only: ArtistStatsRebuildJob)
+        end
         assert_equal keys, stats.pluck(:artist_key).sort
+        assert_equal Time.current, stats.find_by!(artist_key: keys.last).computed_at
       end
     end
   end

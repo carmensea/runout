@@ -110,6 +110,9 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
       assert_equal 2, json.fetch("total_artists")
       assert_includes json.fetch("artists").pluck("key"), me[:artist]
       assert_not_includes json.fetch("artists").pluck("key"), other[:artist]
+      get "/api/artists", params: { q: other[:marker] }
+      assert_response :ok
+      assert_empty json.fetch("artists")
       get "/api/artists/#{me[:artist]}"
       assert_response :ok
       assert_equal 1, json.dig("header", "totalPlays")
