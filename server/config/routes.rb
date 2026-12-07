@@ -58,6 +58,8 @@ Rails.application.routes.draw do
     post "reviews/:kind/:id/:decision", to: "reviews#decide", as: :review_decision,
                                         constraints: { kind: /removal|reappeared|dispute/, id: /\d+/ }
     resource :overview, only: :show
+    get "artists", to: "artists#index"
+    get "artists/:key", to: "artists#show", constraints: { key: /a\d+|n[0-9a-f]{32}/ }
     resource :search, only: :show
     resource :calendar, only: :show
     resources :plays, only: :index

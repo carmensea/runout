@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -48,6 +48,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_000001) do
     t.index ["artist_id"], name: "index_artist_aliases_on_artist_id"
     t.index ["normalized_name"], name: "index_artist_aliases_on_normalized_name"
     t.check_constraint "source::text = ANY (ARRAY['manual'::character varying, 'musicbrainz'::character varying]::text[])", name: "artist_aliases_source"
+  end
+
+  create_table "artist_stats", force: :cascade do |t|
+    t.uuid "user_id", null: false
+    t.string "artist_key", null: false
+    t.jsonb "payload", null: false
+    t.string "timezone", null: false
+    t.bigint "plays_count", null: false
+    t.bigint "max_scrobble_id", null: false
+    t.datetime "max_removed_at"
+    t.string "catalogue_version", null: false
+    t.string "plays_version", null: false
+    t.bigint "name_variant_ids", default: [], null: false, array: true
+    t.datetime "computed_at", null: false
+    t.index ["user_id", "artist_key"], name: "index_artist_stats_on_user_id_and_artist_key", unique: true
   end
 
   create_table "artists", force: :cascade do |t|
@@ -944,6 +959,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_000001) do
     t.string "webauthn_handle"
     t.string "theme"
     t.string "features", default: [], null: false, array: true
+    t.datetime "artist_stats_refreshed_at"
     t.index ["webauthn_handle"], name: "index_users_on_webauthn_handle", unique: true
   end
 
@@ -966,6 +982,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_000001) do
   add_foreign_key "albums", "artists"
   add_foreign_key "albums", "catalogue_inferences", column: "inference_id"
   add_foreign_key "artist_aliases", "artists", on_delete: :cascade
+  add_foreign_key "artist_stats", "users", on_delete: :cascade
   add_foreign_key "artists", "artists", column: "merged_into_id"
   add_foreign_key "artists", "catalogue_inferences", column: "inference_id"
   add_foreign_key "catalogue_inferences", "artists", column: "from_id"

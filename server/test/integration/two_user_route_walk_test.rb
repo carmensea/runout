@@ -20,6 +20,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     "/api/calendar", "/api/plays?period=all", "/api/on-this-day?date=2020-05-01", "/api/genres/rock",
     "/api/loved-tracks", "/api/import", "/api/sync", "/api/reviews", "/api/listening-sources",
     "/api/listening-sources/reviews", "/api/passkeys", "/api/sessions", "/api/memories", "/api/memories?q=marker",
+    "/api/artists", "/api/artists/%{own_artist}", "/api/artists/%{other_artist}",
     "/api/tracks/%{shared}", "/api/tracks/%{own}", "/api/tracks/%{other}", "/api/catalogue/reviews",
     "/api/spotify_playlists", "/api/spotify_playlists/%{playlist_id}", "/api/spotify_playlists/status",
     "/api/spotify_playlists/missing", "/api/spotify_playlists/missing.csv"
@@ -68,7 +69,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     end
     LovedTrack.create!(user: user, name_variant: own_variant, source: "lastfm", loved_at: Time.current)
     passkey = WebauthnCredential.create!(user: user, external_id: "cred-#{marker}", public_key: "pk", nickname: "#{marker} key")
-    { user: user, token: token, marker: marker, own: own, shared: shared, memories: memories, observation: observation,
+    { user: user, token: token, marker: marker, own: own, shared: shared, artist: "a#{own_variant.reload.artist.resolved.id}", memories: memories, observation: observation,
       nav_token: nav_token, passkey: passkey, session: Session.find_by!(user: user) }
   end
 
@@ -76,7 +77,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     as me
     WALK.map do |template|
       path = format(template, shared: me[:shared], own: me[:own], other: other[:own], other_marker: other[:marker],
-                              playlist_id: @playlist.id)
+                              playlist_id: @playlist.id, own_artist: me[:artist], other_artist: other[:artist])
       get path
       [ path, response.status, response.body ]
     end
@@ -103,6 +104,17 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
         assert_not_includes body, "#{other[:marker]} memory", "#{me[:marker]} sees the other's memory at #{path}"
         assert_not_includes body, other[:marker], "#{me[:marker]} sees the other's data at #{path}" unless path.include?(other[:own]) || path.include?("q=#{other[:marker]}")
       end
+
+      get "/api/artists"
+      assert_response :ok
+      assert_equal 2, json.fetch("total_artists")
+      assert_includes json.fetch("artists").pluck("key"), me[:artist]
+      assert_not_includes json.fetch("artists").pluck("key"), other[:artist]
+      get "/api/artists/#{me[:artist]}"
+      assert_response :ok
+      assert_equal 1, json.dig("header", "totalPlays")
+      get "/api/artists/#{other[:artist]}"
+      assert_response :not_found
 
       get "/api/plays", params: { period: "all" }
       assert_equal 2, json["total"], "#{me[:marker]} counts only its own two plays"

@@ -10,6 +10,12 @@
 #     schedule: at 5am every day
 
 production:
+  artist_stats_refresh:
+    class: ArtistStatsRefreshJob
+    schedule: every day at 4am
+  artist_stats_rebuild:
+    class: ArtistStatsRebuildJob
+    schedule: every Sunday at 5am
   # Import recovery: expired leases, abandoned staging, stalled runs (HistoryImport::Recovery).
   # Does nothing that writes history, and schedules no import work while history storage is off.
   import_watchdog:
@@ -70,6 +76,12 @@ production:
 # The same entries for a supervised local import (docs/real-import-runbook.md). They run only while
 # bin/jobs runs in development with QUEUE_DATABASE_URL set, and do nothing while storage is off.
 development:
+  artist_stats_refresh:
+    class: ArtistStatsRefreshJob
+    schedule: every day at 4am
+  artist_stats_rebuild:
+    class: ArtistStatsRebuildJob
+    schedule: every Sunday at 5am
   import_watchdog:
     class: ImportWatchdogJob
     queue: default
