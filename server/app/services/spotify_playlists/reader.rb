@@ -20,7 +20,7 @@ module SpotifyPlaylists
 
     def contents(playlist)
       liked = playlist.fetch("id") == "liked"
-      return unreadable(UNREADABLE) unless liked || playlist["items"].is_a?(Hash)
+      return unreadable(UNREADABLE) unless liked || readable_to_try?(playlist)
 
       path = liked ? "/me/tracks" : "/playlists/#{playlist.fetch('id')}/items"
       items, total = liked ? pages(path, allow_absent: true) : pages(path, allow_absent: true, additional_types: "track,episode")
@@ -31,7 +31,7 @@ module SpotifyPlaylists
       entries = items.each_with_index.filter_map do |row, position|
         next unless row.is_a?(Hash)
 
-        track = liked ? row.fetch("item") { row["track"] } : row["item"]
+        track = row["item"].is_a?(Hash) ? row["item"] : row["track"]
         next unless track.is_a?(Hash)
 
         if track["type"] == "episode"
@@ -50,6 +50,12 @@ module SpotifyPlaylists
     end
 
     private
+
+    def readable_to_try?(playlist)
+      owner = playlist["owner"]
+      playlist["items"].is_a?(Hash) || playlist["tracks"].is_a?(Hash) ||
+        playlist["collaborative"] == true || (owner.is_a?(Hash) && owner["id"] == @source.external_account_id)
+    end
 
     def pages(path, allow_absent: false, **options)
       rows = []

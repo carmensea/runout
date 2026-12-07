@@ -1,4 +1,5 @@
 require "test_helper"
+require "csv"
 
 # User-level isolation, route by route (docs/voyager-migration.md §4b): two accounts that both hold
 # data (plays from two sources, memories on a song they share, a review item, a loved song, a Navidrome
@@ -10,15 +11,18 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
   include HistoryHelpers
   include NavidromeHelpers
   include ActiveJob::TestHelper
+  include SpotifyPlaylistHelpers
 
   # Every user-scoped GET route, with the parameters it needs. :shared, :own and :other are replaced
-  # by track keys below.
+  # by track keys below, and :playlist_id by Alice's playlist ID.
   WALK = [
     "/api/connection", "/api/session", "/api/overview", "/api/search?q=Song", "/api/search?q=%{other_marker}",
     "/api/calendar", "/api/plays?period=all", "/api/on-this-day?date=2020-05-01", "/api/genres/rock",
     "/api/loved-tracks", "/api/import", "/api/sync", "/api/reviews", "/api/listening-sources",
     "/api/listening-sources/reviews", "/api/passkeys", "/api/sessions", "/api/memories", "/api/memories?q=marker",
-    "/api/tracks/%{shared}", "/api/tracks/%{own}", "/api/tracks/%{other}", "/api/catalogue/reviews"
+    "/api/tracks/%{shared}", "/api/tracks/%{own}", "/api/tracks/%{other}", "/api/catalogue/reviews",
+    "/api/spotify_playlists", "/api/spotify_playlists/%{playlist_id}", "/api/spotify_playlists/status",
+    "/api/spotify_playlists/missing", "/api/spotify_playlists/missing.csv"
   ].freeze
 
   # GET routes that are not a user's data, with the reason.
@@ -71,13 +75,28 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
   def walk(me, other)
     as me
     WALK.map do |template|
-      path = format(template, shared: me[:shared], own: me[:own], other: other[:own], other_marker: other[:marker])
+      path = format(template, shared: me[:shared], own: me[:own], other: other[:own], other_marker: other[:marker],
+                              playlist_id: @playlist.id)
       get path
       [ path, response.status, response.body ]
     end
   end
 
   test "every user-scoped GET route answers each account with its own data only" do
+    enable_playlist_import("alice", "bob")
+    [ @alice, @bob ].each do |account|
+      username = account[:user].display_name.downcase
+      account[:user].create_lastfm_identity!(uid: username, username: username)
+    end
+    user = @alice[:user]
+    source = connect_spotify(user)
+    @playlist = SpotifyPlaylist.create!(user: user, listening_source: source, spotify_id: "private", name: "AliceOnly Playlist",
+                                        position: 0, status: "readable")
+    track = SpotifyTrack.create!(user: user, spotify_track_key: "spotify:private", spotify_track_id: "private", name: "AliceOnly Track",
+                                 artist_names: [ "Artist" ], library_status: "missing")
+    @playlist.entries.create!(spotify_track: track, spotify_track_key: track.spotify_track_key, name: track.name, position: 0)
+    run = SpotifyPlaylistImport.create!(user: user)
+
     [ [ @alice, @bob ], [ @bob, @alice ] ].each do |me, other|
       walk(me, other).each do |path, status, body|
         assert_includes [ 200, 404 ], status, "#{me[:marker]} #{path}"
@@ -105,6 +124,28 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
       assert_equal 1, json["sessions"].size
       get "/api/passkeys"
       assert_equal [ "#{me[:marker]} key" ], json["passkeys"].map { _1["nickname"] }
+
+      alice = me == @alice
+      get "/api/spotify_playlists"
+      assert_response :ok
+      assert_equal(alice ? [ @playlist.id ] : [], json.fetch("playlists").pluck("id"))
+      get "/api/spotify_playlists/#{@playlist.id}"
+      assert_response(alice ? :ok : :not_found)
+      assert_equal [ track.name ], json.fetch("entries").pluck("title") if alice
+      get "/api/spotify_playlists/missing"
+      assert_response :ok
+      assert_equal(alice ? [ track.name ] : [], json.fetch("songs").pluck("title"))
+      get "/api/spotify_playlists/missing.csv"
+      assert_response :ok
+      assert_equal "text/csv", response.media_type
+      assert_equal(alice ? [ track.name ] : [], CSV.parse(response.body, headers: true)["title"])
+      get "/api/spotify_playlists/status"
+      assert_response :ok
+      if alice
+        assert_equal run.id, json.fetch("run").fetch("id")
+      else
+        assert_nil json.fetch("run")
+      end
     end
   end
 
@@ -138,7 +179,10 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
   end
 
   test "every user-scoped GET route is walked or exempt with a reason" do
-    walked = WALK.map { |path| path.split("?").first.sub(/%\{\w+\}/, ":key").sub(%r{/genres/rock\z}, "/genres/:slug") }
+    walked = WALK.map do |path|
+      path.split("?").first.delete_suffix(".csv").sub("%{playlist_id}", ":id")
+        .sub(/%\{\w+\}/, ":key").sub(%r{/genres/rock\z}, "/genres/:slug")
+    end
     routes = Rails.application.routes.routes.filter_map do |route|
       next unless route.verb.to_s.include?("GET")
 

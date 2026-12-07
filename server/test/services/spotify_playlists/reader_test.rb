@@ -19,17 +19,35 @@ class SpotifyPlaylists::ReaderTest < ActiveSupport::TestCase
     assert_not_requested :get, %r{spotify.com/v1/playlists/followed/items}
 
     stub_playlist_page("/playlists/alpha/items", items: [
-      playlist_track("one").merge(track: true), nil, { item: nil }, { track: { id: "legacy" } },
+      playlist_track("one").merge(track: true), nil, { item: nil, track: true }, { item: true, track: { id: "legacy" } },
       { item: { type: "episode" } }, playlist_track("ignored", is_local: true, uri: "spotify:local:one")
     ], total: 7, next: "https://api.spotify.com/v1/playlists/alpha/items?offset=6")
     stub_playlist_page("/playlists/alpha/items", offset: 6, items: [ { item: {} } ])
     result = @reader.contents(first)
     assert_equal [ 7, 1, nil ], [ result.total, result.episodes_skipped, result.reason ]
-    assert_equal [ 0, 5, 6 ], result.entries.pluck(:position)
-    assert_equal "one", result.entries.first.fetch(:spotify_item_id)
-    assert_equal [ nil, nil, true, "spotify:local:one" ], result.entries.second.values_at(:spotify_item_id, :isrc, :is_local, :uri)
+    assert_equal [ 0, 3, 5, 6 ], result.entries.pluck(:position)
+    assert_equal %w[one legacy], result.entries.first(2).pluck(:spotify_item_id)
+    assert_equal [ nil, nil, true, "spotify:local:one" ], result.entries.fetch(2).values_at(:spotify_item_id, :isrc, :is_local, :uri)
     assert_nil result.entries.last.fetch(:name)
     assert_not_requested :get, %r{spotify.com/v1/playlists/alpha/tracks}
+  end
+
+  test "tries playlist contents for legacy listings and owned or collaborative listings without totals" do
+    stub_playlist_page("/me/playlists", items: [
+      { id: "legacy", tracks: { total: 1 } },
+      { id: "owned", owner: { id: @source.external_account_id } },
+      { id: "shared", collaborative: true }
+    ])
+    playlists = @reader.playlists
+    assert_equal %w[legacy owned shared], playlists.pluck("id")
+    playlists.each do |playlist|
+      id = playlist.fetch("id")
+      request = stub_playlist_page("/playlists/#{id}/items", items: [ playlist_track(id) ])
+      result = @reader.contents(playlist)
+      assert_nil result.reason
+      assert_equal [ id ], result.entries.pluck(:spotify_item_id)
+      assert_requested request, times: 1
+    end
   end
 
   test "liked songs uses saved track wrappers and tolerates missing access" do
