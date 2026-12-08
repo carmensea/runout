@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_000004) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_000005) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -688,6 +688,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000004) do
     t.check_constraint "match_method IS NULL OR (match_method::text = ANY (ARRAY['mbid'::character varying, 'normalized_name'::character varying, 'manual'::character varying]::text[]))", name: "name_variants_match_method"
     t.check_constraint "octet_length(variant_hash) = 32", name: "name_variants_hash_length"
     t.check_constraint "track_match IS NULL OR (track_match::text = ANY (ARRAY['mbid'::character varying, 'alias'::character varying, 'name'::character varying, 'manual'::character varying]::text[])) AND track_id IS NOT NULL OR (track_match::text = ANY (ARRAY['ambiguous'::character varying, 'unmatched'::character varying]::text[])) AND track_id IS NULL", name: "name_variants_track_match"
+  end
+
+  create_table "rate_limit_counters", primary_key: "key_digest", id: :binary, force: :cascade do |t|
+    t.integer "count", null: false
+    t.timestamptz "expires_at", null: false
+    t.index [ "expires_at" ], name: "index_rate_limit_counters_on_expires_at"
   end
 
   create_table "reconciliation_disputes", force: :cascade do |t|

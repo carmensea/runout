@@ -283,7 +283,7 @@ earlier backups age out on that schedule.
 ## 8. Phase 0 hardening (2026-12-07)
 
 1. Catalogue decisions are now admin-only.
-2. Request rate limits have a dedicated memory store and analytics use a 64 MB cache.
+2. Request rate limits have a dedicated memory store and analytics use a 64 MB cache (B1 moves the counters to PostgreSQL, below).
 3. Listening polls and gaps gain user foreign keys with validation when existing rows pass the ownership checks.
 4. Track details and new memories require a non-removed play, for every role; existing memories keep their song details. Remembering a song never played here becomes a separate feature that does not address songs by catalogue id.
 5. Identity manifests track applications per user and report conflicts for variants played by other accounts.
@@ -291,3 +291,8 @@ earlier backups age out on that schedule.
 
 After deploy, the owner grants admin access to their own account before using catalogue decisions.
 See [Catalogue administration](operator-access.md#4-catalogue-administration).
+
+### B1. PostgreSQL rate-limit counters
+
+Request rate-limit counters are keyed by HMAC-SHA256, shared across application processes,
+and survive restarts. An hourly job removes counters that expired more than an hour ago.
