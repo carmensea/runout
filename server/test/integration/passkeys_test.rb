@@ -197,6 +197,29 @@ class PasskeysTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
   end
 
+  test "recovery sign-in stays limited after replacing the store instance" do
+    5.times do
+      post_json "/api/auth/recovery", { code: "nope" }
+      assert_response :unauthorized
+    end
+    post_json "/api/auth/recovery", { code: "nope" }
+    assert_response 429
+    assert_equal "rate_limited", json["error"]
+
+    # Rails captures STORE when it registers the callback. Route that callback's increment
+    # through a fresh store instance to simulate the replacement without reloading controllers.
+    store = Runout::RateLimitStore::STORE
+    replacement = Runout::RateLimitStore::Postgres.new
+    store.define_singleton_method(:increment) { |*args, **options| replacement.increment(*args, **options) }
+    begin
+      post_json "/api/auth/recovery", { code: "nope" }
+      assert_response 429
+      assert_equal "rate_limited", json["error"]
+    ensure
+      store.singleton_class.remove_method(:increment)
+    end
+  end
+
   test "a recovery code signs in once and the response shows no passkey to insist on a new one" do
     sign_in_via_lastfm(username: "listener")
     codes = enrol!["recoveryCodes"]

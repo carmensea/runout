@@ -98,11 +98,10 @@ class ActionDispatch::IntegrationTest
 
   # Requests arrive on the app's own origin, as they do from the browser (RequestForgeryProtection).
   setup { host! "localhost:5173" }
-  # Rate limits count in the controllers' memory store; each test starts with a clean one, and a
-  # test that legitimately exceeds a limit mid-way (one person, many sign-ins) forgets the counters.
+  # Each integration test starts with fresh rate-limit counters.
   setup { forget_rate_limits! }
 
-  def forget_rate_limits! = Runout::RateLimitStore::STORE.clear
+  def forget_rate_limits! = RateLimitCounter.delete_all
 
   def reset!
     super

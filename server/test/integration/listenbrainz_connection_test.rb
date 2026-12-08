@@ -137,10 +137,10 @@ class ListenbrainzConnectionTest < ActionDispatch::IntegrationTest
     assert_equal 422, response.status, "ten attempts are allowed"
     connect("lb-token-bad")
     assert_equal 429, response.status
-    travel 61.seconds do
-      connect("lb-token-bad")
-      assert_equal 422, response.status, "the window has passed"
-    end
+    # The window is kept by the database's clock: end it there.
+    RateLimitCounter.update_all(expires_at: 1.second.ago)
+    connect("lb-token-bad")
+    assert_equal 422, response.status, "the window has passed"
   end
 
   test "analytics cache eviction leaves the connection rate limit in effect" do
