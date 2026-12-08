@@ -285,7 +285,7 @@ earlier backups age out on that schedule.
 1. Catalogue decisions are now admin-only.
 2. Request rate limits have a dedicated memory store and analytics use a 64 MB cache.
 3. Listening polls and gaps gain user foreign keys with validation when existing rows pass the ownership checks.
-4. For members, track details and new memories require a non-removed play; existing memories keep their song details. Admins keep the previous behaviour.
+4. Track details and new memories require a non-removed play, for every role; existing memories keep their song details. Remembering a song never played here becomes a separate feature that does not address songs by catalogue id.
 5. Identity manifests track applications per user and report conflicts for variants played by other accounts.
 6. Metadata overrides invalidate cached analytics.
 

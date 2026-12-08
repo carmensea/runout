@@ -17,7 +17,7 @@ module Api
     # POST /api/memories { song: "t123", body, rememberedOn, rememberedLabel }
     def create
       track = Memories::Songs.resolve(params[:song])
-      return render(json: { error: "song_not_identified" }, status: :unprocessable_content) unless track && (Current.user.admin? || Memories::Songs.played?(Current.user, track))
+      return render(json: { error: "song_not_identified" }, status: :unprocessable_content) unless track && Memories::Songs.played?(Current.user, track)
 
       memory = Current.user.memories.new(track: track, **attributes)
       memory.save!

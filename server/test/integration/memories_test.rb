@@ -97,10 +97,15 @@ class MemoriesTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_content
     assert_equal "song_not_identified", json["error"]
 
-    # An admin (the owner, in a personal deployment) keeps remembering songs before playing them.
+    # The rule does not depend on the role: an admin is refused too.
     @user.update!(role: "admin")
-    write(unplayed, "I knew this long before I had any way to count it.")
-    assert_response :created
+    get "/api/tracks/#{Memories::Songs.key_for(Memories::Songs.resolve(unplayed))}"
+    assert_response :ok
+    write(unplayed, "Admins also need a play.")
+    assert_response :unprocessable_content
+    @user.memories.destroy_all
+    get "/api/tracks/#{unplayed}"
+    assert_response :not_found
 
     write("m#{'0' * 32}", "A song with no catalogue identity yet.")
     assert_response :unprocessable_content
