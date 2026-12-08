@@ -76,3 +76,7 @@ To return the account to member access, run
 `bin/rails "auth:revoke_admin[<user UUID>,<display name>]"`.
 Both tasks check the exact display name against the account UUID. Operator sign-in sessions stay
 read-only, including when viewing an admin account.
+
+Run `bin/rails auth:admins` to list administrator UUIDs and display names.
+Before revoking admin access from the last administrator or removing that account with
+`auth:remove_account`, grant admin access to another account.

@@ -48,6 +48,19 @@ namespace :auth do
     user
   end
 
+  desc "List catalogue admin accounts"
+  task admins: :environment do
+    admins = User.transaction do
+      User.lease_connection.execute("SET TRANSACTION READ ONLY")
+      User.where(role: "admin").order(:id).pluck(:id, :display_name)
+    end
+    puts "No admin accounts." if admins.empty?
+    admins.each do |id, display_name|
+      name = display_name.gsub("\r") { "\\r" }.gsub("\n") { "\\n" }
+      puts "#{id} #{name}"
+    end
+  end
+
   desc "Grant catalogue admin access. Arguments: user UUID, display name"
   task :grant_admin, [ :user_id, :display_name ] => :environment do |_t, args|
     set_account_role!(args, "admin")
@@ -59,13 +72,35 @@ namespace :auth do
   end
 
   def set_account_role!(args, role)
-    user = find_account!(args)
-    user.with_lock do
+    message = with_locked_account!(args, preserve_admin: role == "member") do |user, admins|
+      if role == "admin" && user.admin?
+        next "#{user.display_name} (#{user.id}) is already admin."
+      end
+
+      ensure_another_admin!(user, admins) if role == "member"
+      user.update!(role: role)
+      "Set role to #{role} for #{user.display_name} (#{user.id})."
+    end
+    puts message
+  end
+
+  def with_locked_account!(args, preserve_admin:)
+    User.transaction do
+      # Lock admins in the same order before locking the target for either removal task.
+      admins = User.where(role: "admin").order(:id).lock.to_a if preserve_admin
+      user = find_account!(args)
+      user.lock!
       abort "auth: display name does not match" unless user.display_name == args[:display_name].to_s
 
-      user.update!(role: role)
+      yield user, admins
     end
-    puts "Set role to #{role} for #{user.display_name} (#{user.id})."
+  end
+
+  def ensure_another_admin!(user, admins)
+    # A concurrent grant can make the target an admin after the admin query starts.
+    if user.admin? && admins.none? { |admin| admin.id != user.id }
+      abort "auth: #{user.display_name} is the last admin; grant admin to another account first"
+    end
   end
 
   desc "Revoke a person's open invitation links (nothing else changes). Arguments: user UUID, display name"
@@ -80,7 +115,15 @@ namespace :auth do
 
   desc "Delete an invited account and everything stored for it. Arguments: user UUID, display name, and the confirmation 'DELETE <uuid>'"
   task :remove_account, [ :user_id, :display_name, :confirm ] => :environment do |_t, args|
-    user = find_account!(args)
+    user, counts = with_locked_account!(args, preserve_admin: true) do |account, admins|
+      counts = remove_account!(account, args, admins)
+      [ account, counts ]
+    end
+    Rails.logger.warn("Account removed by the operator: #{user.id}")
+    puts "Removed #{user.display_name} (#{user.id}) and #{counts.map { |k, v| "#{v} #{k}" }.join(', ')}. Backups made before now still hold a copy until they age out."
+  end
+
+  def remove_account!(user, args, admins)
     abort "auth: this account signs in with Last.fm; it is deleted from its own Settings, never here" if user.identities.exists?
     counts = { plays: user.scrobbles.count, sources: user.listening_sources.count, passkeys: user.webauthn_credentials.count, sessions: user.sessions.count }
     expected = "DELETE #{user.id}"
@@ -88,8 +131,8 @@ namespace :auth do
       abort "auth: not deleted. This would remove #{user.display_name} (#{user.id}) and #{counts.map { |k, v| "#{v} #{k}" }.join(', ')}. " \
             "To confirm, pass the third argument exactly: #{expected}"
     end
+    ensure_another_admin!(user, admins)
     user.destroy!
-    Rails.logger.warn("Account removed by the operator: #{user.id}")
-    puts "Removed #{user.display_name} (#{user.id}) and #{counts.map { |k, v| "#{v} #{k}" }.join(', ')}. Backups made before now still hold a copy until they age out."
+    counts
   end
 end
