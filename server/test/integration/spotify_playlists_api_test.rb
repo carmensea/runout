@@ -12,6 +12,17 @@ class SpotifyPlaylistsApiTest < ActionDispatch::IntegrationTest
     @user = User.sole
   end
 
+  test "an account feature grants playlist access with an empty allowlist and requires the global switch" do
+    @user.update!(features: [ "spotify_playlists" ])
+    enable_playlist_import
+    get "/api/spotify_playlists"
+    assert_response :ok
+
+    Rails.configuration.x.spotify_playlist_import_enabled = "false"
+    get "/api/spotify_playlists"
+    assert_response :not_found
+  end
+
   test "absent behind the flag or allowlist on all endpoints" do
     [ [ "false", [ "listener" ] ], [ "true", [] ], [ "true", [ "someone_else" ] ] ].each do |enabled, names|
       Rails.configuration.x.spotify_playlist_import_enabled = enabled

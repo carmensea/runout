@@ -80,3 +80,13 @@ read-only, including when viewing an admin account.
 Run `bin/rails auth:admins` to list administrator UUIDs and display names.
 Before revoking admin access from the last administrator or removing that account with
 `auth:remove_account`, grant admin access to another account.
+
+## 5. Invitations
+
+Run `bin/rails "auth:invite_code[7,Pilot]"` to print a one-time registration code. Both arguments
+are optional. Validity defaults to seven days and can be set to one through fourteen days. The
+note is an admin label. Share the code privately. The recipient registers a passkey and saves
+their recovery codes during sign-up.
+
+In personal mode, `auth:invite_link` issues a link that opens the welcome confirmation page.
+The recipient clicks to accept the invitation and sign in, then enrols a passkey.

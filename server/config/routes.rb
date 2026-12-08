@@ -27,6 +27,16 @@ Rails.application.routes.draw do
     resources :spotify_playlists, only: %i[index show], constraints: { id: /\d+/ }
     resource :session, only: %i[show destroy]
     # Runout's own sign-in (docs/milestone-5-plan.md §2.3); 404 while RUNOUT_PASSKEYS_ENABLED is off.
+    namespace :admin do
+      get "accounts", to: "accounts#index"
+      patch "accounts/:id", to: "accounts#update"
+      patch "accounts/:id/features", to: "accounts#features"
+      resources :invitations, only: [ :index, :create, :destroy ]
+    end
+
+    post "auth/join/options", to: "joins#options"
+    post "auth/join", to: "joins#create"
+    post "auth/link/accept", to: "sign_in_links#accept"
     post "auth/passkey/options", to: "passkey_auth#options", as: :passkey_sign_in_options
     post "auth/passkey", to: "passkey_auth#create", as: :passkey_sign_in
     post "auth/recovery", to: "recovery_auth#create", as: :recovery_sign_in

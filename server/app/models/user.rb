@@ -27,7 +27,7 @@ class User < ApplicationRecord
 
   # Features an account can see before everyone does (docs/milestone-5-plan.md §4.5 "Rollout").
   # Granted by hand: bin/rails features:grant[user_id,display_name,feature].
-  FEATURES = %w[memories].freeze
+  FEATURES = %w[memories lastfm_sync spotify_playlists].freeze
 
   NAME_MAX = 80
 
@@ -43,6 +43,12 @@ class User < ApplicationRecord
   def admin? = role == "admin"
 
   def feature?(name) = features.include?(name.to_s)
+
+  def set_feature!(feature, enabled)
+    with_lock do
+      update!(features: enabled ? features | [ feature ] : features - [ feature ])
+    end
+  end
 
   def self.timezone_or_default(name)
     timezones.include?(name.to_s) ? name.to_s : "UTC"

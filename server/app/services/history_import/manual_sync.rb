@@ -5,12 +5,8 @@ module HistoryImport
   # to now; Last.fm plays already stored from Spotify or Navidrome are linked, not inserted
   # (LastfmLinker).
   #
-  # Three switches, all needed:
-  # - LASTFM_SYNC_ENABLED: the button and its endpoint exist at all;
-  # - LASTFM_SYNC_ALLOWED_USERNAMES: the Last.fm usernames (of the user's linked Last.fm identity,
-  #   case-insensitive) who may use it; empty means nobody. Everyone else sees no button and gets 404;
-  # - LASTFM_HISTORY_STORAGE_ENABLED: storing Last.fm history at all (HistoryImport). Without it the
-  #   button is hidden and the endpoint answers 404, as for anyone not listed.
+  # Manual sync requires the sync and history storage switches, plus the account feature or
+  # a linked Last.fm username on the legacy allowlist.
   #
   # One run at a time per user (ImportRun's unique active index): a second click while a sync, import
   # or check runs starts nothing and reports the run in progress.
@@ -25,10 +21,9 @@ module HistoryImport
       Array(Rails.configuration.x.lastfm_sync_allowed_usernames).map { |name| Lastfm::AccountPolicy.normalize(name) }.reject(&:empty?).uniq
     end
 
-    # All three gates hold: this switch, history storage, and the user's linked Last.fm account is
-    # one of the listed ones. Otherwise the button is hidden and the endpoint answers 404.
     def available?(user)
       return false unless enabled? && HistoryImport.enabled? && user
+      return true if user.feature?("lastfm_sync")
 
       identity = Identity.find_by(user_id: user.id, provider: Identity::LASTFM)
       identity.present? && identity.revoked_at.nil? && allowed_usernames.include?(Lastfm::AccountPolicy.normalize(identity.username))

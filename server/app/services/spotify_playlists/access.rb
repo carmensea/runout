@@ -10,6 +10,7 @@ module SpotifyPlaylists
 
     def available?(user)
       return false unless enabled? && user
+      return true if user.feature?("spotify_playlists")
 
       identity = user.lastfm_identity
       identity && !identity.revoked_at && allowed_usernames.include?(Lastfm::AccountPolicy.normalize(identity.username))

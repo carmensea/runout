@@ -62,7 +62,8 @@ class PasskeysTest < ActionDispatch::IntegrationTest
     sign_in_via_lastfm(username: "listener")
     get "/api/session"
     assert_equal({ "signedIn" => true, "user" => { "displayName" => "listener", "timezone" => "Europe/London", "admin" => false },
-                   "methods" => { "passkeys" => 0, "recoveryCodes" => 0, "lastfm" => true } }, json)
+                   "methods" => { "passkeys" => 0, "recoveryCodes" => 0, "lastfm" => true } }, json.except("providers"))
+    assert_equal %w[spotify lastfm listenbrainz navidrome], json["providers"].pluck("id")
   end
 
   test "enrolling needs a session, a fresh challenge and user verification" do

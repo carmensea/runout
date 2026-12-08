@@ -20,9 +20,18 @@ namespace :auth do
     puts "Valid #{SignInLink::TTL.inspect}, single use. Open it in a private window: it signs that window in as #{user.display_name} for #{Session::OPERATOR_LIFETIME.inspect}, read-only: nothing can be changed, connected or enrolled, and memories show as placeholder words. The session is listed in their Settings as an operator sign-in. Sign out when done."
   end
 
+  desc "Print a one-time passkey signup code. Optional arguments: validity in days (default 7), note"
+  task :invite_code, [ :days, :note ] => :environment do |_t, args|
+    abort "auth: RUNOUT_PASSKEYS_ENABLED is off; the join routes would answer 404" unless Passkeys.enabled?
+    puts Invitations.issue!(days: args[:days] || 7, note: args[:note])
+  rescue Invitations::InvalidDetails
+    abort "auth: choose 1–14 days and a note of at most 120 characters"
+  end
+
   desc "Invite a person: create their account and print a single-use 24-hour link (docs/multi-user-plan.md §3). Arguments: display name, IANA timezone"
   task :invite_link, [ :display_name, :timezone ] => :environment do |_t, args|
     abort "auth: RUNOUT_PASSKEYS_ENABLED is off; the invited person could not enrol a passkey" unless Passkeys.enabled?
+    abort "auth: invitation links are available in personal mode" if Runout.hosted?
     name = args[:display_name].to_s.strip
     abort "auth: a display name is required" if name.empty?
     tz = args[:timezone].to_s.strip
@@ -37,7 +46,7 @@ namespace :auth do
     token = SignInLink.issue!(user, kind: "invitation")
     Rails.logger.warn("Invitation link issued for user #{user.id}#{' (reusing an unfinished account)' if unfinished}")
     puts "#{Rails.configuration.x.app_origin}/api/auth/link/#{token}"
-    puts "For #{name} (#{tz}). Valid 24 hours, single use. Opening it signs them in to add a passkey and save their recovery codes; after that the link is dead. If it expires first, run this task again with the same name."
+    puts "For #{name} (#{tz}). Valid 24 hours, single use. Accepting it on the welcome page signs them in to add a passkey and save their recovery codes; after that the link is dead. If it expires first, run this task again with the same name."
   end
 
   # Finds the account by its immutable id and checks the display name, so a mistyped id can't
@@ -72,41 +81,21 @@ namespace :auth do
   end
 
   def set_account_role!(args, role)
-    message = with_locked_account!(args, preserve_admin: role == "member") do |user, admins|
-      if role == "admin" && user.admin?
-        next "#{user.display_name} (#{user.id}) is already admin."
-      end
-
-      ensure_another_admin!(user, admins) if role == "member"
-      user.update!(role: role)
-      "Set role to #{role} for #{user.display_name} (#{user.id})."
-    end
-    puts message
+    user = find_account!(args)
+    changed = Accounts::Roles.set!(user, role) { |account| confirm_display_name!(account, args) }
+    puts(changed || role == "member" ? "Set role to #{role} for #{user.display_name} (#{user.id})." : "#{user.display_name} (#{user.id}) is already admin.")
+  rescue Accounts::Roles::LastAdmin
+    abort "auth: #{user.display_name} is the last admin; grant admin to another account first"
   end
 
-  def with_locked_account!(args, preserve_admin:)
-    User.transaction do
-      # Lock admins in the same order before locking the target for either removal task.
-      admins = User.where(role: "admin").order(:id).lock.to_a if preserve_admin
-      user = find_account!(args)
-      user.lock!
-      abort "auth: display name does not match" unless user.display_name == args[:display_name].to_s
-
-      yield user, admins
-    end
-  end
-
-  def ensure_another_admin!(user, admins)
-    # A concurrent grant can make the target an admin after the admin query starts.
-    if user.admin? && admins.none? { |admin| admin.id != user.id }
-      abort "auth: #{user.display_name} is the last admin; grant admin to another account first"
-    end
+  def confirm_display_name!(user, args)
+    abort "auth: display name does not match" unless user.display_name == args[:display_name].to_s
   end
 
   desc "Revoke a person's open invitation links (nothing else changes). Arguments: user UUID, display name"
   task :revoke_invitation, [ :user_id, :display_name ] => :environment do |_t, args|
     user = find_account!(args)
-    revoked = SignInLink.where(user: user, kind: "invitation").where("expires_at > ?", Time.current).update_all(expires_at: Time.current)
+    revoked = SignInLink.where(user: user, kind: "invitation", used_at: nil).where("expires_at > ?", Time.current).update_all(expires_at: Time.current)
     Rails.logger.warn("Invitation links revoked for user #{user.id}: #{revoked}")
     puts "Revoked #{revoked} open invitation link#{'s' unless revoked == 1} for #{user.display_name} (#{user.id})."
     unfinished = user.webauthn_credentials.active.none? && user.identities.none? && user.scrobbles.none? && user.listening_sources.none?
@@ -115,12 +104,15 @@ namespace :auth do
 
   desc "Delete an invited account and everything stored for it. Arguments: user UUID, display name, and the confirmation 'DELETE <uuid>'"
   task :remove_account, [ :user_id, :display_name, :confirm ] => :environment do |_t, args|
-    user, counts = with_locked_account!(args, preserve_admin: true) do |account, admins|
-      counts = remove_account!(account, args, admins)
-      [ account, counts ]
+    user = find_account!(args)
+    counts = Accounts::Roles.with_locked_account(user) do |admins|
+      confirm_display_name!(user, args)
+      remove_account!(user, args, admins)
     end
     Rails.logger.warn("Account removed by the operator: #{user.id}")
     puts "Removed #{user.display_name} (#{user.id}) and #{counts.map { |k, v| "#{v} #{k}" }.join(', ')}. Backups made before now still hold a copy until they age out."
+  rescue Accounts::Roles::LastAdmin
+    abort "auth: #{user.display_name} is the last admin; grant admin to another account first"
   end
 
   def remove_account!(user, args, admins)
@@ -131,7 +123,7 @@ namespace :auth do
       abort "auth: not deleted. This would remove #{user.display_name} (#{user.id}) and #{counts.map { |k, v| "#{v} #{k}" }.join(', ')}. " \
             "To confirm, pass the third argument exactly: #{expected}"
     end
-    ensure_another_admin!(user, admins)
+    Accounts::Roles.ensure_another_admin!(user, admins)
     user.destroy!
     counts
   end

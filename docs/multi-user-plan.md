@@ -291,3 +291,27 @@ earlier backups age out on that schedule.
 
 After deploy, the owner grants admin access to their own account before using catalogue decisions.
 See [Catalogue administration](operator-access.md#4-catalogue-administration).
+
+### B1: accounts and roles
+
+`RUNOUT_MODE` defaults to `personal` and accepts `hosted` for the separate beta deployment for
+5–20 trusted users. Hosted mode refuses Spotify API credentials and enabled Spotify ingestion or
+playlist import at boot. Signed-in session responses include a `providers` array with availability
+for Spotify polling, Last.fm, ListenBrainz and Navidrome. Each entry has an ID, an availability
+boolean and a reason when unavailable.
+
+Registration is invitation-only. An admin or operator issues a code valid for seven days by
+default (one to fourteen days). The person supplies the code, a display name and an IANA timezone,
+then registers a passkey. Successful registration creates the member account, starts their session
+and shows their recovery codes once. Recovery uses those codes. Personal-mode invitation links
+open a welcome confirmation page where the recipient can accept the link once.
+
+Admins can list account and invitation metadata, change account roles and features, and issue or
+revoke active invitations through `/api/admin`. An account list includes sign-in method counts and
+the latest session activity. The last admin retains that role until another admin is granted
+access. Operator sessions have read-only access.
+
+Grant `lastfm_sync` and `spotify_playlists` per account. The global switches still apply, and
+Last.fm sync also requires history storage. `LASTFM_SYNC_ALLOWED_USERNAMES` and
+`SPOTIFY_PLAYLIST_IMPORT_ALLOWED_USERNAMES` continue to work during the transition and are
+deprecated. `LASTFM_ALLOWED_USERNAME` still controls Last.fm sign-in.

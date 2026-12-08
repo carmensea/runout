@@ -19,6 +19,23 @@ require "rails/test_unit/railtie"
 Bundler.require(*Rails.groups)
 
 module Runout
+  def self.mode(env = ENV)
+    env.fetch("RUNOUT_MODE", "personal")
+  end
+
+  def self.hosted?(env = ENV) = mode(env) == "hosted"
+
+  def self.validate_mode!(env = ENV)
+    raise ArgumentError, "RUNOUT_MODE must be personal or hosted" unless %w[personal hosted].include?(mode(env))
+    return unless hosted?(env)
+
+    credentials = %w[SPOTIFY_CLIENT_ID SPOTIFY_CLIENT_SECRET].any? { |key| env.key?(key) }
+    switches = %w[SPOTIFY_INGESTION_ENABLED SPOTIFY_PLAYLIST_IMPORT_ENABLED].any? do |key|
+      %w[true 1].include?(env[key].to_s.strip.downcase)
+    end
+    raise ArgumentError, "Spotify's API is not available in hosted mode" if credentials || switches
+  end
+
   # The browser-facing origins. APP_ORIGIN is the canonical one: the frontend and /api are served
   # from it, OAuth callbacks land on it and sign-in starts there (in development the Vite server,
   # which proxies /api to Rails). APP_ORIGINS (comma-separated) adds other hostnames the app answers
@@ -59,6 +76,7 @@ module Runout
   class Application < Rails::Application
     # Initialize configuration defaults for originally generated Rails version.
     config.load_defaults 8.1
+    config.before_initialize { Runout.validate_mode! }
 
     # Please, add to the `ignore` list any other `lib` subdirectories that do
     # not contain `.rb` files, or that should not be reloaded or eager loaded.
@@ -94,13 +112,12 @@ module Runout
 
     # Storing Last.fm listening history: off unless explicitly "true" or "1" (HistoryImport).
     config.x.history_import_enabled = ENV.fetch("LASTFM_HISTORY_STORAGE_ENABLED", "false")
-    # "Sync from Last.fm" in Settings → Sources (HistoryImport::ManualSync, docs/spotify-plan.md §5):
-    # off unless "true" or "1", and only for the Last.fm usernames listed (comma-separated,
-    # case-insensitive; empty = nobody). It also needs LASTFM_HISTORY_STORAGE_ENABLED: this switch
-    # only lets the listed account start a sync by hand.
+    # Manual Last.fm sync also requires history storage and per-account access.
     config.x.lastfm_sync_enabled = ENV.fetch("LASTFM_SYNC_ENABLED", "false")
+    # Deprecated: grant the lastfm_sync account feature instead.
     config.x.lastfm_sync_allowed_usernames = ENV.fetch("LASTFM_SYNC_ALLOWED_USERNAMES", "").split(",")
     config.x.spotify_playlist_import_enabled = ENV.fetch("SPOTIFY_PLAYLIST_IMPORT_ENABLED", "false")
+    # Deprecated: grant the spotify_playlists account feature instead.
     config.x.spotify_playlist_import_allowed_usernames = ENV.fetch("SPOTIFY_PLAYLIST_IMPORT_ALLOWED_USERNAMES", "").split(",")
     # The recurring synchronisation tick (SyncScheduleJob): off unless "true" or "1", and it also
     # needs LASTFM_HISTORY_STORAGE_ENABLED. Storage alone no longer starts automatic syncs.

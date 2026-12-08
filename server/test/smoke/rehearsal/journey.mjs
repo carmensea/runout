@@ -59,6 +59,11 @@ async function browser(theme) {
     type: async (selector, text) => { const ok = await b.eval(`(() => { const i = document.querySelector(${JSON.stringify(selector)}); if (!i) return false; i.focus(); return true; })()`); if (ok) await send('Input.insertText', { text }, s); await sleep(200); return ok; },
     shot: async (file) => { const r = await send('Page.captureScreenshot', { format: 'png' }, s); writeFileSync(`${D}/shots/${file}`, Buffer.from(r.result.data, 'base64')); },
     api: async (path) => JSON.parse(await b.eval(`fetch('/api${path}', { credentials: 'include', headers: { Accept: 'application/json' } }).then((r) => r.text())`) || 'null'),
+    acceptInvite: async () => b.eval(`fetch('/api/auth/link/accept', {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ token: new URLSearchParams(location.search).get('token') }),
+    }).then((r) => r.status)`),
     credentials: async () => (await send('WebAuthn.getCredentials', { authenticatorId }, s)).result.credentials,
     codesOnScreen: async () => b.eval(`[...document.querySelectorAll('[aria-label="Your recovery codes"] li')].map((li) => li.textContent.trim())`),
     signOutViaMenu: async () => {
@@ -87,10 +92,13 @@ console.log(`BEFORE ${JSON.stringify(before)}`);
 // 1. Invitation (the operator's task) opened in a fresh browser.
 const invite = rails(`"auth:invite_link[Dana,America/Los_Angeles]"`);
 const link = invite.match(/http:\/\/localhost:5199\/api\/auth\/link\/[A-Za-z0-9_-]{43}/)?.[0];
-check('invitation link printed by the task', !!link, invite.split('\n')[0]);
+check('invitation link printed by the task', !!link);
 const B = await browser();
 await B.go(link);
-check('the link lands on /welcome, signed in', await B.waitText('Welcome to Runout, Dana.') && (await B.url()).startsWith('/welcome'), await B.url());
+check('opening the link goes to the welcome confirmation', (await B.url()).startsWith('/welcome/accept?'));
+check('the link opens without a session', (await B.api('/session')).signedIn === false);
+check('accepting the link starts a session', await B.acceptInvite() === 200);
+await B.go('/welcome', 'Welcome to Runout, Dana.');
 let session = await B.api('/session');
 check('no passkey, no codes, no Last.fm yet', session.methods.passkeys === 0 && session.methods.recoveryCodes === 0 && session.methods.lastfm === false, JSON.stringify(session.methods));
 await B.shot('01-welcome.png');
@@ -153,7 +161,8 @@ check('no trace of Dana', !after.users.includes('Dana'));
 const link2 = rails(`"auth:invite_link[Dana,America/Los_Angeles]"`).match(/http:\/\/localhost:5199\/api\/auth\/link\/[A-Za-z0-9_-]{43}/)?.[0];
 const C = await browser('cotton-candy');
 await C.go(link2);
-await C.waitText('Welcome to Runout, Dana.');
+check('the second invitation is accepted', await C.acceptInvite() === 200);
+await C.go('/welcome', 'Welcome to Runout, Dana.');
 await C.shot('08-welcome-cotton-candy.png');
 rails(`runner 'User.find_by(display_name: "Dana")&.destroy!'`);
 const final = counts();

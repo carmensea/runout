@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_000004) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -342,6 +342,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000004) do
     t.index ["user_id"], name: "index_inferred_artworks_on_user_id"
     t.check_constraint "provider::text = 'listenbrainz_mapping'::text", name: "inferred_artworks_provider"
     t.check_constraint "status::text = ANY (ARRAY['pending'::text, 'ok'::text, 'none'::text, 'mismatch'::text, 'failed'::text])", name: "inferred_artworks_status"
+  end
+
+  create_table "invitations", force: :cascade do |t|
+    t.string "code_digest", null: false
+    t.uuid "created_by_id"
+    t.string "note", limit: 120
+    t.datetime "expires_at", null: false
+    t.datetime "redeemed_at"
+    t.uuid "redeemed_by_id"
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["code_digest"], name: "index_invitations_on_code_digest", unique: true
+    t.index ["created_by_id"], name: "index_invitations_on_created_by_id"
+    t.index ["redeemed_by_id"], name: "index_invitations_on_redeemed_by_id"
+    t.check_constraint "redeemed_by_id IS NULL OR redeemed_at IS NOT NULL", name: "invitations_redemption"
   end
 
   create_table "lastfm_connections", force: :cascade do |t|
@@ -1003,6 +1019,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_000004) do
   add_foreign_key "import_windows", "import_windows", column: "parent_window_id", on_delete: :cascade
   add_foreign_key "import_windows", "users", on_delete: :cascade
   add_foreign_key "inferred_artworks", "users", on_delete: :cascade
+  add_foreign_key "invitations", "users", column: "created_by_id", on_delete: :nullify
+  add_foreign_key "invitations", "users", column: "redeemed_by_id", on_delete: :nullify
   add_foreign_key "lastfm_connections", "identities", on_delete: :cascade
   add_foreign_key "lastfm_connections", "users", on_delete: :cascade
   add_foreign_key "listen_submissions", "listening_sources", on_delete: :cascade

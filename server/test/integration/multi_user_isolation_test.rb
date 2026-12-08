@@ -60,6 +60,38 @@ class MultiUserIsolationTest < ActionDispatch::IntegrationTest
              /api/genres/rock /api/loved-tracks /api/import /api/sync /api/reviews /api/listening-sources
              /api/listening-sources/reviews /api/catalogue/reviews /api/passkeys /api/sessions /api/session].freeze
 
+  test "admin routes reveal no archive data and members cannot mutate accounts or invitations" do
+    owner, owner_token = invite!("Owner")
+    owner.update!(role: "admin")
+    member, member_token = invite!("Member")
+    as owner_token
+    post_json "/api/admin/invitations", { note: "Pilot" }
+    assert_response :created
+    invitation_id = json.dig("invitation", "id")
+    get "/api/admin/accounts"
+    assert_response :ok
+    assert_equal [ owner.id, member.id ].sort, json.pluck("id").sort
+    refute json.any? { |account| account.key?("plays") || account.key?("sources") }
+
+    as member_token
+    account = "/api/admin/accounts/#{owner.id}"
+    [
+      [ :get, "/api/admin/accounts", {} ], [ :get, "/api/admin/invitations", {} ],
+      [ :patch, account, { role: "member" } ], [ :patch, "#{account}/features", { feature: "memories", enabled: true } ],
+      [ :post, "/api/admin/invitations", {} ], [ :delete, "/api/admin/invitations/#{invitation_id}", {} ]
+    ].each do |method, path, body|
+      # A GET with `as: :json` and params goes out as a POST in integration tests; send GETs bare.
+      method == :get ? get(path, headers: same_origin_headers) : public_send(method, path, params: body, as: :json, headers: same_origin_headers)
+      assert_response :not_found, "#{method} #{path}"
+    end
+    %w[/api/auth/join/options /api/auth/join /api/auth/link/accept].each do |path|
+      post_json path
+      assert_response :conflict
+    end
+    assert owner.reload.admin?
+    assert Invitation.find(invitation_id).active?
+  end
+
   test "an invited account without any provider gets its own, empty answers from every endpoint" do
     a = seed_alice!
     bob, bob_token = invite!("bob")
@@ -69,7 +101,8 @@ class MultiUserIsolationTest < ActionDispatch::IntegrationTest
     assert_equal({ "status" => "none", "displayName" => "bob", "timezone" => "America/Los_Angeles", "theme" => nil, "features" => [] }, json)
     get "/api/session"
     assert_equal({ "signedIn" => true, "user" => { "displayName" => "bob", "timezone" => "America/Los_Angeles", "admin" => false },
-                   "methods" => { "passkeys" => 0, "recoveryCodes" => 0, "lastfm" => false } }, json)
+                   "methods" => { "passkeys" => 0, "recoveryCodes" => 0, "lastfm" => false } }, json.except("providers"))
+    assert_equal %w[spotify lastfm listenbrainz navidrome], json["providers"].pluck("id")
 
     # The archive waits for stored plays (409), never showing another account's.
     %w[/api/overview /api/search?q=song /api/calendar /api/plays /api/on-this-day?date=2014-03-15 /api/genres/rock /api/loved-tracks].each do |path|

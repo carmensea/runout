@@ -1,17 +1,17 @@
 # Per-account feature flags (User::FEATURES). Run over railway ssh in production. The display name
 # is checked against the id so a mistyped id cannot reach someone else's account (as auth.rake).
 namespace :features do
-  desc "Let an account see a feature. Arguments: user UUID, display name, feature (memories)"
+  desc "Let an account see a feature. Arguments: user UUID, display name, feature"
   task :grant, [ :user_id, :display_name, :feature ] => :environment do |_t, args|
     user, feature = feature_args!(args)
-    user.update!(features: (user.features | [ feature ]))
+    user.set_feature!(feature, true)
     puts "#{user.display_name}: #{user.features.join(', ')}"
   end
 
   desc "Take a feature away from an account. Arguments: user UUID, display name, feature"
   task :revoke, [ :user_id, :display_name, :feature ] => :environment do |_t, args|
     user, feature = feature_args!(args)
-    user.update!(features: user.features - [ feature ])
+    user.set_feature!(feature, false)
     puts "#{user.display_name}: #{user.features.presence&.join(', ') || 'none'}"
   end
 

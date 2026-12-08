@@ -54,6 +54,17 @@ class LastfmSyncButtonTest < ActionDispatch::IntegrationTest
     assert_equal 1, ImportRun.count
   end
 
+  test "the account feature grants access with an empty allowlist and requires both switches" do
+    imported!
+    @user.update!(features: [ "lastfm_sync" ])
+    switch_on!([])
+    assert_equal true, lastfm_status.dig("sync", "canStart")
+    Rails.configuration.x.lastfm_sync_enabled = "false"
+    assert_nil lastfm_status["sync"]
+    sync!
+    assert_response :not_found
+  end
+
   test "before the import has completed it can't start" do
     switch_on!
     assert_equal "not_imported", lastfm_status["sync"]["reason"]

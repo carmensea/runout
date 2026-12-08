@@ -44,10 +44,15 @@ module Api
       user = Current.user
       lastfm = user.lastfm_identity.present?
       spotify = user.listening_sources.where(provider: "spotify").exists?
+      Accounts::Roles.with_locked_account(user) do |admins|
+        Accounts::Roles.ensure_another_admin!(user, admins)
+        user.destroy!
+      end
       end_session
-      user.destroy!
       # Where the person can also remove Runout on the services' side; null for a service they never connected.
       render json: { deleted: true, revokeAccessUrl: (LASTFM_APPLICATIONS_URL if lastfm), spotifyAppsUrl: (SPOTIFY_APPS_URL if spotify) }
+    rescue Accounts::Roles::LastAdmin
+      render json: { error: "last_admin" }, status: :conflict
     end
   end
 end

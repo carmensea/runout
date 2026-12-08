@@ -1,6 +1,6 @@
 module Api
-  # A signed-in person's passkeys (docs/milestone-5-plan.md §2.3): list, enrol, revoke. Enrolment is
-  # the only way a credential is ever attached to a user, and it needs an existing session.
+  # A signed-in person's passkeys (docs/milestone-5-plan.md §2.3): list, enrol, revoke. These routes
+  # manage credentials for an existing session.
   class PasskeysController < ApplicationController
     include WebauthnChallenge
 

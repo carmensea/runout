@@ -112,6 +112,7 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
 
 ## Authentication
 
+- `RUNOUT_MODE` defaults to `personal` and `hosted` refuses Spotify credentials.
 - **Runout's own sign-in is behind `RUNOUT_PASSKEYS_ENABLED`** (`docs/milestone-5-plan.md` §2): passkeys,
   recovery codes, the operator link (`bin/rails auth:recovery_link`) and the session routes answer 404
   while it is off. Don't switch it on in production, enrol a passkey for the real account, or remove

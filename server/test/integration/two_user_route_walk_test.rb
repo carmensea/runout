@@ -24,7 +24,8 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     "/api/tracks", "/api/albums/%{own_album}", "/api/albums/%{other_album}",
     "/api/tracks/%{shared}", "/api/tracks/%{own}", "/api/tracks/%{other}", "/api/catalogue/reviews",
     "/api/spotify_playlists", "/api/spotify_playlists/%{playlist_id}", "/api/spotify_playlists/status",
-    "/api/spotify_playlists/missing", "/api/spotify_playlists/missing.csv"
+    "/api/spotify_playlists/missing", "/api/spotify_playlists/missing.csv",
+    "/api/admin/accounts", "/api/admin/invitations"
   ].freeze
 
   # GET routes that are not a user's data, with the reason.
@@ -205,6 +206,29 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     perform_enqueued_jobs
     assert_equal [ before[0], before[1] + 1 ], [ Scrobble.where(user: @alice[:user]).count, Scrobble.where(user: @bob[:user]).count ]
     assert_equal [ @bob[:user].id ], ListenSubmission.pluck(:user_id).uniq
+  end
+
+  test "both member accounts are refused admin mutations and signup while signed in" do
+    code = Invitations.issue!
+    invitation = Invitations.find_active(code)
+    [ [ @alice, @bob ], [ @bob, @alice ] ].each do |me, other|
+      as me
+      path = "/api/admin/accounts/#{other.fetch(:user).id}"
+      patch path, params: { role: "admin" }, as: :json, headers: same_origin_headers
+      assert_response :not_found
+      patch "#{path}/features", params: { feature: "lastfm_sync", enabled: true }, as: :json, headers: same_origin_headers
+      assert_response :not_found
+      post "/api/admin/invitations", params: {}, as: :json, headers: same_origin_headers
+      assert_response :not_found
+      delete "/api/admin/invitations/#{invitation.id}", headers: same_origin_headers
+      assert_response :not_found
+      %w[/api/auth/join/options /api/auth/join /api/auth/link/accept].each do |auth_path|
+        post auth_path, params: { code: code }, as: :json, headers: same_origin_headers
+        assert_response :conflict
+        assert_equal "already_signed_in", json["error"]
+      end
+    end
+    assert invitation.reload.active?
   end
 
   test "every user-scoped GET route is walked or exempt with a reason" do

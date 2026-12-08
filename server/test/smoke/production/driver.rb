@@ -149,16 +149,20 @@ SAME_ORIGIN = { "Origin" => "https://#{HOST}", "X-Requested-With" => "XMLHttpReq
 owner_jar = $jar.dup
 invite = docker("exec", APP, "bin/rails", "auth:invite_link[Dana,America/Los_Angeles]")
 link = invite[%r{https://#{HOST}/api/auth/link/[A-Za-z0-9_-]{43}}]
-check("the invitation task prints a link", !link.nil?, invite.lines.first.to_s.strip[0, 120])
+check("the invitation task prints a link", !link.nil?)
 $jar = {}
 preview = req(:get, URI(link).path, headers: { "User-Agent" => "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)" })
 check("a chat app's link preview gets the front page and no session", preview["location"].to_s.end_with?("/overview") && !$jar.key?("__Host-runout_session"), preview["location"])
 response = req(:get, URI(link).path)
-check("the invitation signs in and lands on /welcome", response["location"].to_s.end_with?("/welcome") && $jar.key?("__Host-runout_session"), response["location"])
+token = URI(link).path.split("/").last
+check("opening the invitation goes to the welcome confirmation without signing in",
+      URI(response["location"]).path == "/welcome/accept" && !$jar.key?("__Host-runout_session"))
+accepted = req(:post, "/api/auth/link/accept", headers: SAME_ORIGIN, body: { token: token })
+check("accepting the invitation signs in", accepted.code == "200" && $jar.key?("__Host-runout_session"))
 first_browser = $jar.dup
 $jar = {}
-check("an opened invitation opens again from another browser until a passkey exists", req(:get, URI(link).path)["location"].to_s.end_with?("/welcome") && $jar.key?("__Host-runout_session"))
-req(:delete, "/api/session", headers: SAME_ORIGIN) # that other browser signs out again
+second = req(:post, "/api/auth/link/accept", headers: SAME_ORIGIN, body: { token: token })
+check("the invitation can only be accepted once", second.code == "422" && !$jar.key?("__Host-runout_session"))
 $jar = first_browser
 session = JSON.parse(req(:get, "/api/session").body)
 check("the invited account has no passkey, no codes, no Last.fm", session["methods"] == { "passkeys" => 0, "recoveryCodes" => 0, "lastfm" => false }, session.to_json)

@@ -2,9 +2,6 @@ require "test_helper"
 require "webauthn/fake_client"
 require "rake"
 
-# Invitation-only registration (docs/multi-user-plan.md §3, PR 2): the operator's task creates the
-# account and a single-use 24-hour link; opening it signs the person in to enrol a passkey and get
-# recovery codes; the link is scoped to that enrolment and dies with it. No request can register.
 class InvitationsTest < ActionDispatch::IntegrationTest
   ORIGIN = "http://localhost:5173".freeze
 
@@ -29,6 +26,17 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     out[%r{http://localhost:5173/api/auth/link/[A-Za-z0-9_-]{43}}] or flunk("no link in #{out.inspect}")
   end
 
+  def token_for(link) = URI(link).path.split("/").last
+
+  def accept!(link)
+    post_json "/api/auth/link/accept", { token: token_for(link) }
+    assert_response :ok
+  end
+
+  def assert_welcome(link)
+    assert_redirected_to "/welcome/accept?token=#{token_for(link)}"
+  end
+
   test "the task creates the account with its timezone and a 24-hour link; the person enrols and the link dies" do
     link = invite!
     assert_equal 1, User.count
@@ -38,7 +46,10 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     assert_in_delta 24.hours.from_now, SignInLink.sole.expires_at, 5
 
     get link
-    assert_redirected_to "/welcome"
+    assert_welcome(link)
+    assert_predicate session_cookie, :blank?
+    assert_nil SignInLink.sole.used_at
+    accept!(link)
     assert_predicate session_cookie, :present?
     get "/api/session"
     assert_equal({ "passkeys" => 0, "recoveryCodes" => 0, "lastfm" => false }, json["methods"])
@@ -47,12 +58,12 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     get "/api/overview"
     assert_response :conflict, "an empty archive, nobody else's"
 
-    # Not spent by being opened: another browser (a phone after a laptop, a person after a link
-    # preview) opens it again until a passkey exists.
-    delete "/api/session", headers: same_origin_headers
-    get link
-    assert_redirected_to "/welcome"
-    assert_predicate session_cookie, :present?
+    open_session do |other|
+      other.host! "localhost:5173"
+      other.post "/api/auth/link/accept", params: { token: token_for(link) }, as: :json, headers: same_origin_headers
+      assert_equal 422, other.response.status
+      assert_equal({ "error" => "link_invalid" }, other.response.parsed_body)
+    end
 
     # Enrolment through the normal passkey flow; the first passkey brings the codes.
     client = WebAuthn::FakeClient.new(ORIGIN)
@@ -94,7 +105,7 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     assert_equal "America/Los_Angeles", User.sole.reporting_timezone
     assert_equal 2, SignInLink.count
     get link
-    assert_redirected_to "/welcome"
+    assert_welcome(link)
   end
 
   test "an enrolled account with the same name is never reused" do
@@ -122,7 +133,9 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     cookies.delete(Authentication::COOKIE_NAME) # another browser from here on; the owner stays signed in
     link = invite!
     get link
-    assert_redirected_to "/welcome"
+    assert_welcome(link)
+    post "/api/auth/link/accept", params: { token: token_for(link) }, as: :json, headers: same_origin_headers
+    assert_response :ok
     get "/api/loved-tracks"
     assert_response :conflict
     get "/api/sessions"
@@ -138,14 +151,14 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     assert_predicate session_cookie, :blank?
     assert_nil SignInLink.sole.used_at
     get link
-    assert_redirected_to "/welcome"
+    assert_welcome(link)
   end
 
-  test "an open invitation, even one already opened, is revoked by id and name without touching anything else" do
+  test "an open invitation is revoked by id and name without touching anything else" do
     link = invite!
     dana = User.sole
     get link
-    assert_redirected_to "/welcome"
+    assert_welcome(link)
     delete "/api/session", headers: same_origin_headers
     task = Rake::Task["auth:revoke_invitation"]
     assert_raises(SystemExit) { capture_io { task.invoke(dana.id, "someone else") } }

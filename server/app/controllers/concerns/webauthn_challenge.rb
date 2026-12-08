@@ -13,7 +13,10 @@ module WebauthnChallenge
   private
 
   def credential_params
-    params.require(:credential).permit(*CREDENTIAL_KEYS).to_h
+    credential = params.require(:credential)
+    raise ActionController::ParameterMissing, :credential unless credential.is_a?(ActionController::Parameters)
+
+    credential.permit(*CREDENTIAL_KEYS).to_h
   end
 
   def store_challenge(purpose, challenge)

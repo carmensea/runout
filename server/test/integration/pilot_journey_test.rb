@@ -60,7 +60,10 @@ class PilotJourneyTest < ActionDispatch::IntegrationTest
     link = out[%r{http://localhost:5173/api/auth/link/[A-Za-z0-9_-]{43}}] or flunk(out)
     cookies.delete(Authentication::COOKIE_NAME)
     get link
-    assert_redirected_to "/welcome"
+    token = URI(link).path.split("/").last
+    assert_redirected_to "/welcome/accept?token=#{token}"
+    post_json "/api/auth/link/accept", { token: token }
+    assert_response :ok
     dana = User.find_by!(display_name: "Dana")
     assert_equal "America/Los_Angeles", dana.reporting_timezone
     get "/api/session"
