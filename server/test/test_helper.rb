@@ -102,7 +102,7 @@ class ActionDispatch::IntegrationTest
   # test that legitimately exceeds a limit mid-way (one person, many sign-ins) forgets the counters.
   setup { forget_rate_limits! }
 
-  def forget_rate_limits! = ApplicationController.cache_store.clear
+  def forget_rate_limits! = Runout::RateLimitStore::STORE.clear
 
   def reset!
     super

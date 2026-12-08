@@ -279,3 +279,15 @@ checks the display name against it, and needs an explicit confirmation.
 operator can read the database and so the listening history; encrypted backups keep daily copies
 for 30 days and monthly ones for 12 months; deletion from Settings removes everything at once and
 earlier backups age out on that schedule.
+
+## 8. Phase 0 hardening (2026-12-07)
+
+1. Catalogue decisions are now admin-only.
+2. Request rate limits have a dedicated memory store and analytics use a 64 MB cache.
+3. Listening polls and gaps gain user foreign keys with validation when existing rows pass the ownership checks.
+4. For members, track details and new memories require a non-removed play; existing memories keep their song details. Admins keep the previous behaviour.
+5. Identity manifests track applications per user and report conflicts for variants played by other accounts.
+6. Metadata overrides invalidate cached analytics.
+
+After deploy, the owner grants admin access to their own account before using catalogue decisions.
+See [Catalogue administration](operator-access.md#4-catalogue-administration).

@@ -78,12 +78,27 @@ class MemoriesTest < ActionDispatch::IntegrationTest
     assert_equal [ other ], json["memories"].map { |m| m["song"]["id"] }
   end
 
-  test "a song the catalogue knows but this person never played can carry a memory; one the catalogue can't place cannot" do
+  test "unplayed and unidentifiable songs are unavailable, but old memories remain readable" do
     stranger = history_user("stranger")
     unplayed = play!(stranger, track: "Quiet Road", artist: "Dawn Chorus", album: "Early", at: Time.utc(2010, 5, 5))
+    play = scrobble(@user, at: Time.utc(2010, 6, 5), variant: stranger.scrobbles.sole.name_variant)
+    play.update!(removed_at: Time.current)
+    get "/api/tracks/#{unplayed}"
+    assert_response :not_found
+    write(unplayed, "I knew this long before I had any way to count it.")
+    assert_response :unprocessable_content
+    assert_equal "song_not_identified", json["error"]
+
+    memory = @user.memories.create!(track: Memories::Songs.resolve(unplayed), body: "An existing memory.")
     get "/api/tracks/#{unplayed}"
     assert_response :ok
-    assert_equal [ 0, nil, [] ], [ json["plays"]["total"], json["plays"]["firstPlayedAt"], json["plays"]["byYear"] ]
+    assert_equal [ 0, [ memory.id ] ], [ json.dig("plays", "total"), json["memories"].pluck("id") ]
+    write(unplayed, "A new memory still needs a play.")
+    assert_response :unprocessable_content
+    assert_equal "song_not_identified", json["error"]
+
+    # An admin (the owner, in a personal deployment) keeps remembering songs before playing them.
+    @user.update!(role: "admin")
     write(unplayed, "I knew this long before I had any way to count it.")
     assert_response :created
 
@@ -125,6 +140,10 @@ class MemoriesTest < ActionDispatch::IntegrationTest
     get "/api/memories"
     assert_equal [ @song ], json["memories"].map { |m| m["song"]["id"] }
     assert_equal 1, Memory.count, "nothing copied, nothing lost"
+
+    write(duplicate, "Another memory using the old key.")
+    assert_response :created
+    assert_equal @song, json.dig("song", "id")
   end
 
   test "another account sees, searches, edits and deletes none of this one's memories, even about the same song" do
@@ -136,9 +155,9 @@ class MemoriesTest < ActionDispatch::IntegrationTest
     cookies[Authentication::COOKIE_NAME] = token
 
     get "/api/tracks/#{@song}"
-    assert_response :ok
-    assert_empty json["memories"]
-    assert_equal 0, json["plays"]["total"], "and none of the other person's plays"
+    assert_response :not_found
+    write(@song, "I have not played this song yet.")
+    assert_response :unprocessable_content
     get "/api/memories", params: { q: "ferry" }
     assert_empty json["memories"]
     patch_memory(mine, body: "rewritten by someone else")
@@ -147,6 +166,7 @@ class MemoriesTest < ActionDispatch::IntegrationTest
     assert_response :not_found
     assert_equal "Mine, about the ferry.", Memory.find(mine).body
 
+    scrobble(other, at: Time.utc(2020, 1, 1), variant: @user.scrobbles.first.name_variant)
     write(@song, "Theirs, about the same song.")
     assert_response :created
     get "/api/tracks/#{@song}"

@@ -147,6 +147,38 @@ class Catalogue::ManifestTest < ActiveSupport::TestCase
     assert_equal [ [ nil, :conflict, :shared_with_other_sources ] ], statuses(report)
   end
 
+  test "another user's Navidrome play prevents applying a shared variant" do
+    other = history_user("other")
+    other_source = navidrome_source(other)
+    submission = @ingest.accept!(other_source, scrobble_body(AT, track: "Song", recording_mbid: nil))
+    @ingest.process!(submission.id)
+    assert_equal @variant.id, other.scrobbles.sole.name_variant_id
+
+    expected = [ [ nil, :conflict, :shared_with_other_users ] ]
+    assert_equal expected, statuses(manifest.plan(lines(row)))
+    assert_equal expected, statuses(catalogue_decisions { manifest.apply!(lines(row)) })
+    assert_equal @name_only_track.id, @variant.reload.track_id
+    assert_equal 0, CatalogueManifestEntry.count
+  end
+
+  test "a manifest entry with the same identity belongs to the account that applied it" do
+    other = history_user("other")
+    change = row
+    row_key = manifest.send(:row_key, change)
+    catalogue_decisions do
+      Catalogue::Decisions.writing do
+        CatalogueManifestEntry.create!(user: other, row_key: row_key, level: "track", name_variant: @variant,
+                                       row: change, target_id: @name_only_track.id, applied_at: NOW)
+      end
+
+      assert_equal :would_apply, at_level(manifest.plan(lines(change)), "track").status
+      assert_equal :applied, at_level(manifest.apply!(lines(change)), "track").status
+      assert_equal [ @user.id, other.id ].sort, CatalogueManifestEntry.where(row_key: row_key).pluck(:user_id).sort
+      result = at_level(manifest.plan(lines(change)), "track")
+      assert_equal [ :already, CatalogueManifestEntry.find_by!(user: @user).id ], [ result.status, result.entry_id ]
+    end
+  end
+
   test "rows that can't or shouldn't be applied say why" do
     report = manifest.plan([ "{not json", "[1]", row("recording_confidence" => "medium").to_json,
                              row("file_uid" => "1" * 32, "navidrome_display_before" => nil, "old" => { "artist" => "Nobody", "title" => "Nothing" }).to_json,

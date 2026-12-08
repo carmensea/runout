@@ -24,7 +24,7 @@ module Catalogue
   # - `plan` reads and reports; nothing is written. `apply!` writes, and needs catalogue decisions on.
   # - Idempotent: a row already applied, or a link already where the row points, is `already`.
   # - Conflicts are reported, never forced: a variant decided otherwise by a person, a variant whose
-  #   plays include other sources', old names several files shared, two rows sending one variant to
+  #   plays include other users' or other sources', old names several files shared, two rows sending one variant to
   #   different places, a target that can't be identified, a malformed row.
   # - Rows for one physical file (`file_uid`) chain: plays go to that file's latest identity. Not by
   #   `audio_sha256`: identical audio can exist as several differently tagged files. The audio hash is
@@ -246,7 +246,13 @@ module Catalogue
 
     def variant_outcomes(line, row, variant, state, signatures, name, apply)
       plays = Scrobble.where(name_variant_id: variant.id, user_id: @user.id).count
-      if Scrobble.where(name_variant_id: variant.id).where.not(source: "navidrome").exists?
+      variant_plays = Scrobble.where(name_variant_id: variant.id)
+      other_users_played = variant_plays.where.not(user_id: @user.id).exists? ||
+        ListeningObservation.where(name_variant_id: variant.id).where.not(user_id: @user.id).where.not(scrobble_id: nil).exists?
+      if other_users_played
+        return [ outcome(line, nil, :conflict, :shared_with_other_users, variant, plays) ]
+      end
+      if variant_plays.where.not(source: "navidrome").exists?
         return [ outcome(line, nil, :conflict, :shared_with_other_sources, variant, plays) ]
       end
       return [ outcome(line, nil, :conflict, :old_names_shared_by_files, variant, plays) ] if file_count(row).to_i > 1
@@ -312,7 +318,7 @@ module Catalogue
       return result.(:conflict, :conflicting_rows) if signatures.size > 1
 
       target = plan[:target].persisted? ? plan[:target].resolved : plan[:target]
-      done = CatalogueManifestEntry.applied.find_by(row_key: row_key(row), level: level, name_variant_id: variant.id)
+      done = CatalogueManifestEntry.applied.find_by(user: @user, row_key: row_key(row), level: level, name_variant_id: variant.id)
       return result.(:already, to: describe(target), entry: done&.id) if done || (target.persisted? && current == target)
       return result.(:conflict, :decided_by_a_person, to: describe(target)) if variant.public_send(:"#{level}_match") == "manual"
       return result.(:skipped, :file_count_unknown, to: describe(target)) if plan[:by] == "names" && file_count(row) != 1

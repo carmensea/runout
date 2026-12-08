@@ -5,7 +5,7 @@ module Api
     include WebauthnChallenge
 
     before_action :require_passkeys_enabled
-    rate_limit to: 10, within: 1.minute, with: -> { render json: { error: "rate_limited" }, status: :too_many_requests }
+    rate_limit store: Runout::RateLimitStore::STORE, to: 10, within: 1.minute, with: -> { render json: { error: "rate_limited" }, status: :too_many_requests }
 
     def options
       options = WebAuthn::Credential.options_for_get(user_verification: "required")

@@ -12,6 +12,7 @@ class CatalogueReviewsApiTest < ActionDispatch::IntegrationTest
   setup do
     sign_in_via_lastfm(username: "listener")
     @user = User.sole
+    @user.update!(role: "admin")
     with_history do
       @identified = variant(track: "Song", artist: "Band", album: "LP", track_mbid: MBID)
       scrobble(@user, at: Time.utc(2026, 11, 1), variant: @identified)
@@ -99,6 +100,18 @@ class CatalogueReviewsApiTest < ActionDispatch::IntegrationTest
 
       post "/api/catalogue/reviews/999999/reject", params: { version: "x" }, headers: same_origin_headers, as: :json
       assert_response :conflict
+    end
+    assert_equal "open", @review.reload.state
+  end
+
+  test "an operator session for an admin stays read-only" do
+    _, token = Session.start!(user: @user, ip_address: "127.0.0.1", user_agent: "operator", operator: true)
+    cookies[Authentication::COOKIE_NAME] = token
+
+    catalogue_decisions do
+      body = decide(@review, "reject")
+      assert_response :forbidden
+      assert_equal "operator_session", body["error"]
     end
     assert_equal "open", @review.reload.state
   end

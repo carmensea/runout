@@ -40,8 +40,7 @@ Rails.application.configure do
   # Don't log any deprecations.
   config.active_support.report_deprecations = false
 
-  # Only sign-in rate limits use the cache. One process, so memory is enough; a deploy resets them.
-  config.cache_store = :memory_store, { size: 8 * 1024 * 1024 }
+  config.cache_store = :memory_store, { size: 64 * 1024 * 1024 }
 
   # Replace the default in-process and non-durable queuing backend for Active Job.
   config.active_job.queue_adapter = :solid_queue

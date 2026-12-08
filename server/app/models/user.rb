@@ -40,6 +40,8 @@ class User < ApplicationRecord
     @timezones ||= TZInfo::Timezone.all_identifiers.to_set
   end
 
+  def admin? = role == "admin"
+
   def feature?(name) = features.include?(name.to_s)
 
   def self.timezone_or_default(name)

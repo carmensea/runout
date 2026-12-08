@@ -3,7 +3,7 @@ module Api
   # invitation (auth:invite_link), single use and expiring. No request can issue one.
   class SignInLinksController < ApplicationController
     before_action :require_passkeys_enabled
-    rate_limit to: 10, within: 1.minute, with: -> { redirect_to "/overview?auth_error=rate_limited" }
+    rate_limit store: Runout::RateLimitStore::STORE, to: 10, within: 1.minute, with: -> { redirect_to "/overview?auth_error=rate_limited" }
 
     # Link previews fetch what people paste into a chat; they get the front page, not a session.
     PREVIEW_FETCHERS = /Discordbot|Slackbot|Twitterbot|facebookexternalhit|WhatsApp|TelegramBot|LinkedInBot|Googlebot|bingbot|Applebot|SkypeUriPreview/i

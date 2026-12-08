@@ -141,9 +141,10 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
       assert_equal [ me[:memories].last.id ], json["memories"].map { _1["id"] }, "the shared song shows only my memory"
       assert_equal 1, json.dig("plays", "total")
       get "/api/tracks/#{other[:own]}"
-      assert_response :ok # the catalogue is shared; the listening and the memories are not
-      assert_equal 0, json.dig("plays", "total")
-      assert_empty json["memories"]
+      assert_response :not_found
+      post "/api/memories", params: { song: other[:own], body: "A song from the other account." }.to_json, headers: json_headers
+      assert_response :unprocessable_content
+      assert_equal "song_not_identified", json["error"]
       get "/api/memories"
       assert_equal 2, response.body.scan("#{me[:marker]} memory marker").size
       get "/api/listening-sources/reviews"

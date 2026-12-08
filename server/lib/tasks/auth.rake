@@ -48,6 +48,26 @@ namespace :auth do
     user
   end
 
+  desc "Grant catalogue admin access. Arguments: user UUID, display name"
+  task :grant_admin, [ :user_id, :display_name ] => :environment do |_t, args|
+    set_account_role!(args, "admin")
+  end
+
+  desc "Revoke catalogue admin access. Arguments: user UUID, display name"
+  task :revoke_admin, [ :user_id, :display_name ] => :environment do |_t, args|
+    set_account_role!(args, "member")
+  end
+
+  def set_account_role!(args, role)
+    user = find_account!(args)
+    user.with_lock do
+      abort "auth: display name does not match" unless user.display_name == args[:display_name].to_s
+
+      user.update!(role: role)
+    end
+    puts "Set role to #{role} for #{user.display_name} (#{user.id})."
+  end
+
   desc "Revoke a person's open invitation links (nothing else changes). Arguments: user UUID, display name"
   task :revoke_invitation, [ :user_id, :display_name ] => :environment do |_t, args|
     user = find_account!(args)

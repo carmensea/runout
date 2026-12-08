@@ -86,6 +86,19 @@ class OverviewCacheTest < ActionDispatch::IntegrationTest
     assert_equal "https://archive.org/2-250.jpg", response.parsed_body["top"]["albums"].first["imageUrl"]
   end
 
+  test "creating or editing a metadata override invalidates the cached overview" do
+    assert_equal 1, computed { get "/api/overview" }
+    assert_equal 0, computed { get "/api/overview" }
+    override = MetadataOverride.create!(entity_kind: "artist", provider_id: "11111111-1111-4111-8111-111111111111",
+                                        field: "artist_type", value: "Orchestra")
+    assert_equal 1, computed { get "/api/overview" }
+    travel 1.second do
+      override.update!(value: "Group")
+      assert_equal 1, computed { get "/api/overview" }
+      assert_equal 0, computed { get "/api/overview" }
+    end
+  end
+
   test "another account never gets this one's answer, and a changed timezone is a new answer" do
     get "/api/overview"
     first = response.parsed_body

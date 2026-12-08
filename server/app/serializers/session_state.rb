@@ -7,7 +7,7 @@ module SessionState
 
     {
       signedIn: true,
-      user: { displayName: user.display_name, timezone: user.reporting_timezone },
+      user: { displayName: user.display_name, timezone: user.reporting_timezone, admin: user.admin? },
       methods: {
         passkeys: user.webauthn_credentials.active.count,
         recoveryCodes: user.recovery_codes.unused.count,

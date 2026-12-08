@@ -11,6 +11,8 @@ module Api
     end
 
     def decide
+      return render(json: { error: "admin_required" }, status: :forbidden) unless Current.user.admin?
+
       return render(json: { error: "catalogue_decisions_disabled" }, status: :conflict) unless Catalogue::Decisions.enabled?
 
       review = Catalogue::ReviewQueue.scope(Current.user).find_by(id: params[:id]) or return render(json: { error: "changed", item: nil }, status: :conflict)

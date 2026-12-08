@@ -143,6 +143,24 @@ class ListenbrainzConnectionTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "analytics cache eviction leaves the connection rate limit in effect" do
+    cache = Rails.cache
+    Rails.cache = ActiveSupport::Cache::MemoryStore.new(size: 64.kilobytes)
+    _, session = invite!("Dana")
+    cookies[Authentication::COOKIE_NAME] = session
+    stub_validate("lb-token-bad")
+
+    10.times { connect("lb-token-bad") }
+    assert_response :unprocessable_content
+    Rails.cache.write("analytics/old", "x" * 16.kilobytes)
+    10.times { |i| Rails.cache.write("analytics/#{i}", "x" * 16.kilobytes) }
+    refute Rails.cache.exist?("analytics/old"), "the analytics store pruned its old entries"
+    connect("lb-token-bad")
+    assert_response :too_many_requests
+  ensure
+    Rails.cache = cache
+  end
+
   test "a token that is not shaped like one is refused before anything is sent" do
     _, session = invite!("Dana")
     cookies[Authentication::COOKIE_NAME] = session

@@ -7,7 +7,7 @@ module Api
     require_authentication
     before_action :find_spotify, except: %i[index reviews decide connect_listenbrainz disconnect_listenbrainz backfill_listenbrainz sync_lastfm]
     # Token attempts are bounded: a token is a secret somebody could guess at.
-    rate_limit to: 10, within: 1.minute, only: :connect_listenbrainz, with: -> { render json: { error: "rate_limited" }, status: :too_many_requests }
+    rate_limit store: Runout::RateLimitStore::STORE, to: 10, within: 1.minute, only: :connect_listenbrainz, with: -> { render json: { error: "rate_limited" }, status: :too_many_requests }
 
     def index
       render json: Listening::SourceStatus.for(Current.user)

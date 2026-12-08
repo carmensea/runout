@@ -7,7 +7,7 @@ module Api
     STATE_COOKIE = :runout_lastfm_auth
     STATE_TTL = 10.minutes
 
-    rate_limit to: 10, within: 1.minute, only: %i[start callback],
+    rate_limit store: Runout::RateLimitStore::STORE, to: 10, within: 1.minute, only: %i[start callback],
       with: -> { redirect_to "/overview?auth_error=rate_limited" }
 
     def start

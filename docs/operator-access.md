@@ -62,3 +62,17 @@ Closing the gap means an operator identity inside Runout:
 That is a new authorisation model (roles, step-up, audit) touching sign-in, sessions and Settings:
 a separate plan and PR, not an extension of #19. Until then the console link is the mechanism, with
 the limits above.
+
+## 4. Catalogue administration
+
+Catalogue decisions are admin-only. After deploying Phase 0, grant admin access to your own
+account before using catalogue decisions. In the deployed app's Rails environment, run:
+
+```sh
+bin/rails "auth:grant_admin[<user UUID>,<display name>]"
+```
+
+To return the account to member access, run
+`bin/rails "auth:revoke_admin[<user UUID>,<display name>]"`.
+Both tasks check the exact display name against the account UUID. Operator sign-in sessions stay
+read-only, including when viewing an admin account.

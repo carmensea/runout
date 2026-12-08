@@ -29,7 +29,8 @@ module Analytics
                WHERE release_id IN (SELECT mbid FROM albums WHERE mbid IS NOT NULL AND id IN (SELECT id FROM my_albums))),
              (SELECT count(*) || '/' || coalesce(max(updated_at)::text, '') FROM inferred_artworks WHERE user_id = :user),
              (SELECT coalesce(max(computed_at)::text, '') FROM genre_classifications),
-             (SELECT coalesce(max(updated_at)::text, '') FROM metadata_artists)
+             (SELECT coalesce(max(updated_at)::text, '') FROM metadata_artists),
+             (SELECT coalesce(max(updated_at)::text, '') FROM metadata_overrides)
     SQL
 
     module_function

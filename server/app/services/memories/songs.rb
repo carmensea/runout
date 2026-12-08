@@ -18,6 +18,12 @@ module Memories
       Track.find_by(id: id)&.resolved
     end
 
+    # Analytics::Identity assigns plays to the same catalogue track root.
+    def played?(user, track)
+      variants = NameVariant.where(track_id: root_ids_of([ track.id ]))
+      user.scrobbles.present.where(name_variant_id: variants.select(:id)).exists?
+    end
+
     def key_for(track) = "t#{track.resolved.id}"
 
     # The user's memories about one song, oldest written first, including those attached to tracks

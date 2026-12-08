@@ -14,7 +14,7 @@ module Api
     NONCE_COOKIE = :runout_spotify_auth
     COOKIE_PATH = "/api/auth/spotify".freeze
 
-    rate_limit to: 10, within: 1.minute, only: %i[start begin_flow callback],
+    rate_limit store: Runout::RateLimitStore::STORE, to: 10, within: 1.minute, only: %i[start begin_flow callback],
       with: -> { redirect_to settings_url(spotify_error: "rate_limited"), allow_other_host: true }
 
     def start

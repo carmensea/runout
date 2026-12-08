@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_000004) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -122,8 +122,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_000002) do
     t.datetime "updated_at", null: false
     t.index ["batch"], name: "index_catalogue_manifest_entries_on_batch"
     t.index ["name_variant_id"], name: "index_catalogue_manifest_entries_on_name_variant_id"
-    t.index ["row_key", "level", "name_variant_id"], name: "index_catalogue_manifest_entries_identity", unique: true
     t.index ["user_id"], name: "index_catalogue_manifest_entries_on_user_id"
+    t.index ["user_id", "row_key", "level", "name_variant_id"], name: "index_catalogue_manifest_entries_user_identity", unique: true
     t.check_constraint "level::text = ANY (ARRAY['artist'::text, 'album'::text, 'track'::text])", name: "catalogue_manifest_entries_level"
     t.check_constraint "state::text = ANY (ARRAY['applied'::text, 'reverted'::text])", name: "catalogue_manifest_entries_state"
   end
@@ -960,7 +960,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_000002) do
     t.string "theme"
     t.string "features", default: [], null: false, array: true
     t.datetime "artist_stats_refreshed_at"
+    t.string "role", default: "member", null: false
     t.index ["webauthn_handle"], name: "index_users_on_webauthn_handle", unique: true
+    t.check_constraint "role::text = ANY (ARRAY['member'::text, 'admin'::text])", name: "users_role"
   end
 
   create_table "webauthn_credentials", force: :cascade do |t|
@@ -1007,11 +1009,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_000002) do
   add_foreign_key "listen_submissions", "users", on_delete: :cascade
   add_foreign_key "listening_gaps", "listening_polls", on_delete: :nullify
   add_foreign_key "listening_gaps", "listening_sources", on_delete: :cascade
+  add_foreign_key "listening_gaps", "users", on_delete: :cascade
   add_foreign_key "listening_observations", "listening_sources", on_delete: :cascade
   add_foreign_key "listening_observations", "name_variants"
   add_foreign_key "listening_observations", "scrobbles"
   add_foreign_key "listening_observations", "users", on_delete: :cascade
   add_foreign_key "listening_polls", "listening_sources", on_delete: :cascade
+  add_foreign_key "listening_polls", "users", on_delete: :cascade
   add_foreign_key "listening_sources", "users", on_delete: :cascade
   add_foreign_key "loved_tracks", "name_variants"
   add_foreign_key "loved_tracks", "users", on_delete: :cascade
