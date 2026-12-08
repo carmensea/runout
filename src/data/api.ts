@@ -1,7 +1,7 @@
 import { serializePeriod, type Period } from '../lib/period';
 import { createPasskey, getPasskey } from '../lib/webauthn';
 import type {
-  AlbumDetail, ArtistDetail, ArtistListPage, BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, ImportStatus, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail, TrackListPage,
+  AdminAccount, AlbumDetail, ArtistDetail, ArtistListPage, BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, ImportStatus, Invitation, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail, TrackListPage,
 } from './types';
 
 /**
@@ -51,6 +51,8 @@ export interface RunoutApi {
   sources: SourcesApi;
   /** Runout's own sign-in: passkeys, recovery codes, other browsers (Settings, signed-out screen). */
   auth: AuthApi;
+  /** Account and invitation management, available only to administrators. */
+  admin: AdminApi;
 }
 
 export interface MemoriesApi {
@@ -74,6 +76,17 @@ export interface AuthApi {
   signInWithRecoveryCode(code: string): Promise<SessionInfo>;
   sessions(signal?: AbortSignal): Promise<BrowserSession[]>;
   revokeSession(id: number): Promise<void>;
+  acceptInvitation(token: string): Promise<SessionInfo>;
+  join(profile: { code: string; displayName: string; timezone: string; nickname?: string }): Promise<{ session: SessionInfo; recoveryCodes: string[] }>;
+}
+
+export interface AdminApi {
+  accounts(signal?: AbortSignal): Promise<AdminAccount[]>;
+  setRole(id: number, role: AdminAccount['role']): Promise<AdminAccount>;
+  setFeature(id: number, feature: string, enabled: boolean): Promise<AdminAccount>;
+  invitations(signal?: AbortSignal): Promise<Invitation[]>;
+  createInvitation(note: string, days: number): Promise<{ invitation: Invitation; code: string }>;
+  revokeInvitation(id: number): Promise<void>;
 }
 
 export interface SourcesApi {
@@ -194,6 +207,13 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     if (!res.ok) throw new ApiError(res.status, `Request to ${path} failed with HTTP ${res.status}.`, data?.error ?? null, data);
   }
 
+  async function patch<T>(path: string, body: object): Promise<T> {
+    const res = await fetch(`${root}${path}`, { method: 'PATCH', credentials: 'include', headers: WRITE_HEADERS, body: JSON.stringify(body) });
+    const data = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
+    if (!res.ok) throw new ApiError(res.status, `Request to ${path} failed with HTTP ${res.status}.`, data?.error ?? null, data);
+    return data as T;
+  }
+
   const auth: AuthApi = {
     status: async (signal) => {
       try {
@@ -220,6 +240,21 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     signInWithRecoveryCode: (code) => post<SessionInfo>('/auth/recovery', { code }),
     sessions: async (signal) => (await get<{ sessions: BrowserSession[] }>('/sessions', {}, signal)).sessions,
     revokeSession: (id) => del(`/sessions/${id}`),
+    acceptInvitation: (token) => post<SessionInfo>('/auth/link/accept', { token }),
+    join: async ({ code, displayName, timezone, nickname }) => {
+      const options = await post<PublicKeyCredentialCreationOptionsJSON>('/auth/join/options', { code, displayName, timezone });
+      const credential = await createPasskey(options);
+      return post('/auth/join', { credential, nickname });
+    },
+  };
+
+  const admin: AdminApi = {
+    accounts: (signal) => get<AdminAccount[]>('/admin/accounts', {}, signal),
+    setRole: (id, role) => patch<AdminAccount>(`/admin/accounts/${id}`, { role }),
+    setFeature: (id, feature, enabled) => patch<AdminAccount>(`/admin/accounts/${id}/features`, { feature, enabled }),
+    invitations: (signal) => get<Invitation[]>('/admin/invitations', {}, signal),
+    createInvitation: (note, days) => post('/admin/invitations', { note, days }),
+    revokeInvitation: (id) => del(`/admin/invitations/${id}`),
   };
 
   // GET /sync answers 304 while nothing changed; the previous answer is reused.
@@ -324,6 +359,7 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     },
     history,
     auth,
+    admin,
     catalogue: {
       reviews: (signal) => get<CatalogueReviewQueue>('/catalogue/reviews', {}, signal),
       decide: async (item, decision, options = {}) => (await post<{ queue: CatalogueReviewQueue }>(
@@ -389,6 +425,17 @@ export const noAuthApi: AuthApi = {
   signInWithRecoveryCode: notConnected,
   sessions: notConnected,
   revokeSession: notConnected,
+  acceptInvitation: notConnected,
+  join: notConnected,
+};
+
+export const noAdminApi: AdminApi = {
+  accounts: notConnected,
+  setRole: notConnected,
+  setFeature: notConnected,
+  invitations: notConnected,
+  createInvitation: notConnected,
+  revokeInvitation: notConnected,
 };
 
 /**
@@ -424,4 +471,5 @@ export const disconnectedApi: RunoutApi = {
   catalogue: { reviews: notConnected, decide: notConnected },
   sources: noSourcesApi,
   auth: noAuthApi,
+  admin: noAdminApi,
 };

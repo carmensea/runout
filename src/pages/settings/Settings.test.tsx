@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, NotAvailableError, ReviewChangedError, type RunoutApi } from '../../data/api';
 import type { ImportStatus, ListeningSources, ReviewItem, ReviewQueue } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
-import { connectedApi, fakeHistoryApi, fakeSourcesApi, makeImportStatus, makeSources, makeSyncHealth } from '../../test/fixtures';
+import { connectedApi, fakeAuthApi, fakeHistoryApi, fakeSourcesApi, makeImportStatus, makeSession, makeSources, makeSyncHealth } from '../../test/fixtures';
 import { location, renderApp } from '../../test/renderApp';
 
 beforeEach(() => localStorage.clear());
@@ -515,6 +515,16 @@ describe('Settings: listening sources', () => {
     expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
     expect(within(section).getByText('test-user')).toBeInTheDocument();
     expect(within(section).getByRole('link', { name: 'Connect Spotify' })).toHaveAttribute('href', '/api/auth/spotify');
+  });
+
+  it('hides Spotify in hosted mode', async () => {
+    const hosted = connectedApi();
+    hosted.auth = fakeAuthApi({ session: makeSession({ providers: [{ id: 'spotify', available: false, reason: 'hosted_mode' }] }) });
+    renderApp(hosted, '/settings');
+    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
+    expect(within(section).queryByRole('region', { name: 'Spotify' })).not.toBeInTheDocument();
+    expect(within(section).queryByRole('link', { name: /Connect Spotify/ })).not.toBeInTheDocument();
   });
 
   it('shows the connected account, says scrobbling is off, and disconnects only after confirming', async () => {

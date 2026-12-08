@@ -6,6 +6,7 @@ import type { ListenbrainzSource } from '../../data/types';
 import { describeAuthError } from '../../lib/authErrors';
 import { passkeysSupported } from '../../lib/webauthn';
 import { usePeriod } from '../../state/PeriodContext';
+import { RecoveryCodes } from '../../components/auth/RecoveryCodes';
 import pending from '../PendingScreen.module.css';
 import { ListenbrainzConnectForm, ListenbrainzHelp } from '../settings/ListenbrainzConnect';
 import settings from '../settings/Settings.module.css';
@@ -47,7 +48,8 @@ export function OnboardingPage() {
   const hasPasskey = enrolled || (session?.signedIn === true && session.methods.passkeys > 0);
   const name = connection.status === 'success' && connection.data.status !== 'signed_out' ? connection.data.displayName : null;
   const step: Step = !hasPasskey ? 'passkey' : codes && !saved ? 'codes' : 'source';
-  const connectUrl = api.sources.connectSpotifyUrl();
+  const spotifyHosted = session?.signedIn === true && session.providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
+  const connectUrl = spotifyHosted ? null : api.sources.connectSpotifyUrl();
 
   async function addPasskey() {
     setBusy(true);
@@ -108,12 +110,7 @@ export function OnboardingPage() {
         <section className={settings.panel} aria-labelledby="ob-codes">
           <span id="ob-codes" className={settings.panelTitle}>Save your recovery codes</span>
           <span>Each code signs you in once if your passkey is ever out of reach. They are shown once: put them in your password manager now.</span>
-          <ul className="mono" style={{ margin: 0, paddingLeft: 20, columns: 2 }} aria-label="Your recovery codes">
-            {codes.map((c) => <li key={c}>{c}</li>)}
-          </ul>
-          <div className={settings.actions}>
-            <button type="button" className={stateStyles.primary} onClick={() => setSaved(true)}>I’ve saved them</button>
-          </div>
+          <RecoveryCodes codes={codes} onSaved={() => setSaved(true)} />
         </section>
       )}
 

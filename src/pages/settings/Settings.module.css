@@ -438,3 +438,75 @@ button:disabled {
   margin: 0;
   min-width: 0;
 }
+
+.tableWrap {
+  max-width: 100%;
+  overflow-x: auto;
+  background: var(--panel);
+  padding: var(--panel-pad);
+}
+
+.adminTable {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  color: var(--fg2);
+  font-size: 12px;
+}
+
+.adminTable th,
+.adminTable td {
+  padding: 10px;
+  border-bottom: 1px solid var(--ln2);
+  text-align: left;
+  vertical-align: top;
+}
+
+.adminTable th {
+  color: var(--mu);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.features {
+  min-width: 155px;
+}
+
+.features label {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.inviteForm {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 140px auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.invitationCode {
+  padding: 16px;
+  border: 1px solid var(--ac);
+  background: var(--s1);
+  color: var(--fg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.statusBadge {
+  padding: 3px 7px;
+  border: 1px solid var(--ln);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+@media (max-width: 767px) {
+  .inviteForm {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ApiError } from '../../data/api';
 import { useAppData } from '../../data/AppDataContext';
 import { PasskeyCancelledError, PasskeyUnsupportedError, passkeysSupported } from '../../lib/webauthn';
@@ -90,6 +90,7 @@ export function SignIn({ lastfmUrl, align = 'center' }: { lastfmUrl: string | nu
       ) : (
         <button type="button" className={styles.toggle} onClick={() => setShowCode(true)}>Use a recovery code instead</button>
       )}
+      <Link to="/join" className={styles.toggle}>Have an invitation code? Create your account</Link>
     </div>
   );
 }

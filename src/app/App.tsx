@@ -19,9 +19,17 @@ import { ArtistsPage } from '../pages/artists/ArtistsPage';
 import { ArtistPage } from '../pages/artists/ArtistPage';
 import { TracksPage } from '../pages/tracks/TracksPage';
 import { AlbumPage } from '../pages/albums/AlbumPage';
+import { AcceptInvitationPage } from '../pages/auth/AcceptInvitationPage';
+import { JoinPage } from '../pages/auth/JoinPage';
 
 export function App() {
-  return <PlaylistAvailabilityProvider><AppRoutes /></PlaylistAvailabilityProvider>;
+  return (
+    <Routes>
+      <Route path="/join" element={<JoinPage />} />
+      <Route path="/welcome/accept" element={<AcceptInvitationPage />} />
+      <Route path="/*" element={<PlaylistAvailabilityProvider><AppRoutes /></PlaylistAvailabilityProvider>} />
+    </Routes>
+  );
 }
 
 function AppRoutes() {

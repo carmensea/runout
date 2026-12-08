@@ -9,7 +9,7 @@
  */
 import { serializePeriod, type Period } from '../../lib/period';
 import type { HistoryApi, RunoutApi } from '../api';
-import { noAuthApi, noSourcesApi } from '../api';
+import { noAdminApi, noAuthApi, noSourcesApi } from '../api';
 import { addDays, daysBetween } from '../../lib/dates';
 import type { ActivityBucket, AlbumDetail, ArtistDetail, CalendarDays, GenreBreakdown, HistoryCalendar, ImportStatus, OnThisDay, OverviewData, PlaysPage, TopEntry, Memory} from '../types';
 
@@ -370,6 +370,7 @@ export const specimenApi: RunoutApi = {
     }),
   },
   auth: noAuthApi,
+  admin: noAdminApi,
 };
 
 function specimenArtist(key: string): ArtistDetail {

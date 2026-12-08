@@ -3,7 +3,7 @@ import type {
   AuthApi, CatalogueApi, HistoryApi, RunoutApi, SourcesApi,
 } from '../data/api';
 import {
-  NotConnectedError, noAuthApi, noHistoryApi, noSourcesApi, type MemoriesApi,
+  NotConnectedError, noAdminApi, noAuthApi, noHistoryApi, noSourcesApi, type MemoriesApi,
 } from '../data/api';
 import type {
   AlbumDetail, ArtistDetail, ArtistKindKey, ArtistListPage, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail, TrackListPage,
@@ -136,6 +136,7 @@ export function connectedApi(overview: (period: string) => OverviewData = () => 
     catalogue: fakeCatalogueApi(),
     sources: fakeSourcesApi(),
     auth: noAuthApi,
+    admin: noAdminApi,
   };
 }
 
@@ -382,6 +383,7 @@ export const notConnectedApi: RunoutApi = {
   catalogue: fakeCatalogueApi(),
   sources: noSourcesApi,
   auth: noAuthApi,
+  admin: noAdminApi,
 };
 
 export function makeSession(overrides: Partial<Extract<SessionInfo, { signedIn: true }>> = {}): SessionInfo {
@@ -443,6 +445,11 @@ export function fakeAuthApi(initial: { session?: SessionInfo | null; passkeys?: 
       calls.push(`revokeSession:${id}`);
       sessions = sessions.filter((s) => s.id !== id);
     },
+    acceptInvitation: async () => {
+      session = signedIn();
+      return session;
+    },
+    join: async () => ({ session: signedIn(), recoveryCodes: codes() }),
   };
 }
 

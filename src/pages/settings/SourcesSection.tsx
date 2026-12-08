@@ -52,7 +52,7 @@ const POLL_OUTCOMES: Record<SpotifyPoll['outcome'], string> = {
  * Tokens never reach the browser.
  */
 export function SourcesSection() {
-  const { api } = useAppData();
+  const { api, auth } = useAppData();
   const sources = usePolling(
     (signal) => api.sources.status(signal),
     (data) => (data?.spotify.recentPolls?.[0]?.outcome === 'running' || data?.lastfm.sync?.activeRun ? BUSY_INTERVAL : IDLE_INTERVAL),
@@ -73,12 +73,14 @@ export function SourcesSection() {
     );
   }
   const spotify = sources.data.spotify;
+  const spotifyHosted = auth.status === 'success' && auth.data?.signedIn === true
+    && auth.data.providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
   return (
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
       {error && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
       <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
-      <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />
+      {!spotifyHosted && <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />}
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
       {heldForReview(sources.data) > 0 && <ReviewPanel onChanged={sources.refresh} />}
     </>

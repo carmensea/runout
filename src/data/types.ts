@@ -31,7 +31,41 @@ export type ConnectedState = Exclude<SignedInState, { status: 'none' }>;
 /** GET /api/session: Runout's own sign-in (passkeys, recovery codes) beside the Last.fm fallback. */
 export type SessionInfo =
   | { signedIn: false }
-  | { signedIn: true; user: { displayName: string; timezone: string }; methods: { passkeys: number; recoveryCodes: number; lastfm: boolean } };
+  | {
+      signedIn: true;
+      user: { displayName: string; timezone: string; admin?: boolean };
+      methods: { passkeys: number; recoveryCodes: number; lastfm: boolean };
+      /** Optional while older fixture servers are still in use. */
+      providers?: ProviderAvailability[];
+    };
+
+export interface ProviderAvailability {
+  id: string;
+  available: boolean;
+  reason: string | null;
+}
+
+export interface AdminAccount {
+  id: number;
+  displayName: string;
+  role: 'member' | 'admin';
+  features: string[];
+  createdAt: string;
+  lastActiveAt: string | null;
+  passkeys: number;
+  recoveryCodesLeft: number;
+  invitedBy: string | null;
+}
+
+export interface Invitation {
+  id: number;
+  note: string | null;
+  createdAt: string;
+  expiresAt: string;
+  status: 'active' | 'redeemed' | 'revoked' | 'expired';
+  redeemedBy: string | null;
+  createdBy: string | null;
+}
 
 export interface Passkey {
   id: number;

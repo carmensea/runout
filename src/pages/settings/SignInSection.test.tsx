@@ -53,7 +53,7 @@ describe('Settings: sign-in', () => {
     const codes = await screen.findByRole('region', { name: 'Your new recovery codes' });
     expect(within(codes).getAllByRole('listitem')).toHaveLength(10);
     expect(within(codes).getByText('code0-abcde')).toBeInTheDocument();
-    await user.click(within(codes).getByRole('button', { name: 'I’ve saved them' }));
+    await user.click(within(codes).getByRole('button', { name: 'I saved them' }));
     expect(screen.queryByRole('region', { name: 'Your new recovery codes' })).not.toBeInTheDocument();
   });
 

@@ -48,7 +48,7 @@ describe('Onboarding', () => {
     expect(within(codes).getAllByRole('listitem')).toHaveLength(10);
     expect(within(steps).getByText('Save your recovery codes').closest('li')).toHaveAttribute('aria-current', 'step');
 
-    await user.click(screen.getByRole('button', { name: 'I’ve saved them' }));
+    await user.click(screen.getByRole('button', { name: 'I saved them' }));
     expect(screen.getByRole('link', { name: 'Connect Spotify' })).toHaveAttribute('href', '/api/auth/spotify');
     expect(await screen.findByLabelText('ListenBrainz user token')).toHaveAttribute('type', 'password');
     expect(screen.getByText(/Nothing here needs Last.fm or Spotify/)).toBeInTheDocument();
@@ -83,5 +83,17 @@ describe('Onboarding', () => {
     renderApp(connectedApi(), '/overview?period=all');
     expect(await screen.findByText('4,321')).toBeInTheDocument();
     expect(location.current).toMatch(/^\/overview/);
+  });
+
+  it('hides Spotify in hosted mode', async () => {
+    const api = invitedApi();
+    api.auth = fakeAuthApi({ session: makeSession({
+      user: { displayName: 'Dana', timezone: 'America/Los_Angeles' },
+      methods: { passkeys: 1, recoveryCodes: 10, lastfm: false },
+      providers: [{ id: 'spotify', available: false, reason: 'hosted_mode' }],
+    }) });
+    renderApp(api, '/welcome');
+    await screen.findByRole('heading', { name: 'Welcome to Runout, Dana.' });
+    expect(screen.queryByRole('link', { name: 'Connect Spotify' })).not.toBeInTheDocument();
   });
 });

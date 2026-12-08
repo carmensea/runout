@@ -8,6 +8,7 @@ import { describeAuthError as describe } from '../../lib/authErrors';
 import { passkeysSupported } from '../../lib/webauthn';
 import pending from '../PendingScreen.module.css';
 import styles from './Settings.module.css';
+import { RecoveryCodes } from '../../components/auth/RecoveryCodes';
 
 
 /**
@@ -160,13 +161,7 @@ function RecoveryCodesPanel({ remaining, codes, onCodes, onDismiss }: {
       <span>Each code signs you in once if no passkey is at hand. Keep them in your password manager.</span>
       {codes ? (
         <div className={`${styles.confirm} ${styles.confirmChange}`} role="region" aria-label="Your new recovery codes">
-          <span>These codes are shown once. Save them now.</span>
-          <ul className="mono" style={{ margin: 0, paddingLeft: 20, columns: 2 }}>
-            {codes.map((c) => <li key={c}>{c}</li>)}
-          </ul>
-          <div className={styles.actions}>
-            <button type="button" className={stateStyles.secondary} onClick={onDismiss}>I’ve saved them</button>
-          </div>
+          <RecoveryCodes codes={codes} onSaved={onDismiss} />
         </div>
       ) : (
         <dl className={styles.facts}>

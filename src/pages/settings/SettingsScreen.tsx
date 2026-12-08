@@ -14,20 +14,20 @@ import { ReviewSection } from './ReviewSection';
 import { SignInSection } from './SignInSection';
 import { AppearancePanel } from './AppearancePanel';
 import { SourcesSection } from './SourcesSection';
+import { AdministrationSection } from './AdministrationSection';
 import settings from './Settings.module.css';
 
-const TABS = [
+const BASE_TABS = [
   { id: 'sources', label: 'Sources' },
   { id: 'history', label: 'History' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'account', label: 'Account' },
 ] as const;
-type Tab = (typeof TABS)[number]['id'];
+type Tab = (typeof BASE_TABS)[number]['id'] | 'administration';
 /** Hashes that links elsewhere in the app use; each opens the tab that holds that panel. */
 const HASH_TAB: Record<string, Tab> = {
   spotify: 'sources', review: 'history', 'sign-in': 'account', passkeys: 'account', 'recovery-codes': 'account', sessions: 'account', lastfm: 'account', data: 'account',
 };
-const isTab = (h: string): h is Tab => TABS.some((t) => t.id === h);
 
 /**
  * Settings: listening sources (Last.fm, Spotify), the listening-history import and sync,
@@ -40,8 +40,11 @@ export function SettingsScreen() {
   const location = useLocation();
   const { withPeriod } = usePeriod();
   // The hash is the tab, so links like /settings#review open the right one and reload keeps it.
+  const admin = auth.status === 'success' && auth.data?.signedIn === true && auth.data.user.admin === true;
+  const tabs: ReadonlyArray<{ id: Tab; label: string }> = admin ? [...BASE_TABS, { id: 'administration', label: 'Administration' }] : BASE_TABS;
   const hash = location.hash.slice(1);
-  const tab: Tab = HASH_TAB[hash] ?? (isTab(hash) ? hash : 'sources');
+  const mapped = HASH_TAB[hash] ?? hash;
+  const tab: Tab = tabs.some((item) => item.id === mapped) ? mapped as Tab : 'sources';
   const openTab = (id: Tab) => navigate({ search: location.search, hash: `#${id}` }, { replace: true });
   // An operator session: the server refuses every change, so the controls are disabled here too.
   const { operator } = useAppData();
@@ -91,7 +94,7 @@ export function SettingsScreen() {
           idBase="settings"
           label="Settings"
           className={settings.tabs}
-          tabs={TABS}
+          tabs={tabs}
           value={tab}
           onChange={openTab}
         />
@@ -129,6 +132,13 @@ export function SettingsScreen() {
         <section className={settings.section} id="sign-in" aria-labelledby="sign-in-title">
           <h2 id="sign-in-title" className={settings.h2}>Sign-in</h2>
           <SignInSection />
+        </section>
+      )}
+      {signedIn && admin && tab === 'administration' && (
+        <section className={settings.section} id="administration" aria-labelledby="administration-title">
+          <h2 id="administration-title" className={settings.h2}>Administration</h2>
+          <p className={settings.lede}>Manage account access and invitations. Listening data is not shown here.</p>
+          <AdministrationSection />
         </section>
       )}
       {(!signedIn || tab === 'account') && (

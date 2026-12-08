@@ -1,0 +1,29 @@
+.codes {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--fg2);
+}
+
+.codes p,
+.codes ul {
+  margin: 0;
+}
+
+.codes ul {
+  padding-left: 20px;
+  columns: 2;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+@media (max-width: 767px) {
+  .codes ul {
+    columns: 1;
+  }
+}
