@@ -3,7 +3,7 @@
 class Scrobble < ApplicationRecord
   include HistoryStorage
 
-  SOURCES = %w[lastfm spotify listenbrainz navidrome spotify_history].freeze
+  SOURCES = %w[lastfm spotify listenbrainz navidrome spotify_history scrobbler].freeze
 
   belongs_to :user
   belongs_to :name_variant

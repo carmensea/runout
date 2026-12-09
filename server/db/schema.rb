@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_000002) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_000003) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -472,7 +472,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000002) do
     t.index ["user_id"], name: "index_listening_observations_on_user_id"
     t.check_constraint "(link_state::text = ANY (ARRAY['pending_review'::text, 'duplicate'::text])) = (scrobble_id IS NULL)", name: "listening_observations_scrobble"
     t.check_constraint "link_state::text = ANY (ARRAY['created'::text, 'linked'::text, 'pending_review'::text, 'duplicate'::text])", name: "listening_observations_link_state"
-    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text, 'spotify_history'::text])", name: "listening_observations_provider"
+    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text, 'spotify_history'::text, 'scrobbler'::text])", name: "listening_observations_provider"
   end
 
   create_table "listening_polls", force: :cascade do |t|
@@ -539,7 +539,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000002) do
     t.index ["user_id", "provider"], name: "index_listening_sources_on_user_id_and_provider"
     t.index ["user_id"], name: "index_listening_sources_on_user_id"
     t.check_constraint "backfill_state::text = ANY (ARRAY['running'::text, 'done'::text])", name: "listening_sources_backfill_state"
-    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text, 'spotify_history'::text])", name: "listening_sources_provider"
+    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text, 'spotify_history'::text, 'scrobbler'::text])", name: "listening_sources_provider"
     t.check_constraint "state::text = ANY (ARRAY['connected'::character varying, 'needs_reauth'::character varying, 'disconnected'::character varying]::text[])", name: "listening_sources_state"
   end
 
@@ -834,6 +834,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000002) do
     t.check_constraint "state::text = ANY (ARRAY['observed'::character varying, 'pending_review'::character varying, 'approved'::character varying, 'dismissed'::character varying, 'restored'::character varying, 'reappeared'::character varying]::text[])", name: "scrobble_removals_state"
   end
 
+  create_table "scrobbler_tokens", force: :cascade do |t|
+    t.uuid "user_id", null: false
+    t.bigint "listening_source_id", null: false
+    t.text "name", null: false
+    t.text "token_digest", null: false
+    t.datetime "last_used_at"
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["listening_source_id"], name: "index_scrobbler_tokens_on_listening_source_id", unique: true
+    t.index ["token_digest"], name: "index_scrobbler_tokens_on_token_digest", unique: true
+    t.index ["user_id"], name: "index_scrobbler_tokens_on_user_id"
+    t.check_constraint "char_length(name) >= 1 AND char_length(name) <= 60", name: "scrobbler_tokens_name_length"
+  end
+
   create_table "scrobbles", force: :cascade do |t|
     t.uuid "user_id", null: false
     t.datetime "played_at", null: false
@@ -847,7 +862,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000002) do
     t.index ["user_id", "played_at", "seq"], name: "index_scrobbles_identity", unique: true
     t.index ["user_id", "removed_at"], name: "index_scrobbles_on_user_id_and_removed_at", where: "(removed_at IS NOT NULL)"
     t.check_constraint "seq >= 0", name: "scrobbles_seq_non_negative"
-    t.check_constraint "source::text = ANY (ARRAY['lastfm'::text, 'spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'spotify_history'::text])", name: "scrobbles_source"
+    t.check_constraint "source::text = ANY (ARRAY['lastfm'::text, 'spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'spotify_history'::text, 'scrobbler'::text])", name: "scrobbles_source"
   end
 
   create_table "sessions", force: :cascade do |t|
@@ -1096,6 +1111,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000002) do
   add_foreign_key "scrobble_removals", "scrobbles", on_delete: :cascade
   add_foreign_key "scrobble_removals", "users", column: "decided_by_id", on_delete: :nullify
   add_foreign_key "scrobble_removals", "users", on_delete: :cascade
+  add_foreign_key "scrobbler_tokens", "listening_sources", on_delete: :cascade
+  add_foreign_key "scrobbler_tokens", "users", on_delete: :cascade
   add_foreign_key "scrobbles", "import_window_fetches", column: "first_seen_fetch_id", on_delete: :nullify
   add_foreign_key "scrobbles", "name_variants"
   add_foreign_key "scrobbles", "users", on_delete: :cascade

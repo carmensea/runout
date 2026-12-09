@@ -19,6 +19,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     "/api/calendar", "/api/plays?period=all", "/api/on-this-day?date=2020-05-01", "/api/genres/rock",
     "/api/loved-tracks", "/api/import", "/api/sync", "/api/reviews", "/api/listening-sources",
     "/api/imports", "/api/imports/%{own_import_id}", "/api/imports/%{other_import_id}",
+    "/api/scrobbler-tokens",
     "/api/listening-sources/reviews", "/api/passkeys", "/api/sessions", "/api/memories", "/api/memories?q=marker",
     "/api/artists", "/api/artists/%{own_artist}", "/api/artists/%{other_artist}",
     "/api/tracks", "/api/albums/%{own_album}", "/api/albums/%{other_album}",
@@ -36,7 +37,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
   }.freeze
 
   setup do
-    @flags = %i[passkeys_enabled spotify_history_import_enabled].index_with { Rails.configuration.x.public_send(_1) }
+    @flags = %i[passkeys_enabled spotify_history_import_enabled scrobbler_ingestion_enabled].index_with { Rails.configuration.x.public_send(_1) }
     Rails.configuration.x.passkeys_enabled = "true"
     @alice = seed!("Alice", "AliceOnly", at: Time.utc(2020, 5, 1, 20))
     @bob = seed!("Bob", "BobOnly", at: Time.utc(2021, 6, 2, 21))
@@ -90,10 +91,12 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
   test "every user-scoped GET route answers each account with its own data only" do
     enable_playlist_import("alice", "bob")
     Rails.configuration.x.spotify_history_import_enabled = "true"
+    Rails.configuration.x.scrobbler_ingestion_enabled = "true"
     [ @alice, @bob ].each do |account|
       user = account[:user]
       username = user.display_name.downcase
       user.create_lastfm_identity!(uid: username, username: username)
+      account[:scrobbler_token], account[:raw_scrobbler_token] = ScrobblerToken.issue!(user, "#{account[:marker]} player")
       account[:file_import] = ListeningStorage.writing_for(FileImport::PROVIDER) do
         source = user.listening_sources.create!(provider: FileImport::PROVIDER, external_account_id: "file:#{user.id}", connected_at: Time.current)
         user.file_imports.create!(listening_source: source, provider: FileImport::PROVIDER, state: "done",
@@ -170,6 +173,13 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
       assert_equal me[:file_import].id, json.fetch("id")
       get "/api/imports/#{other[:file_import].id}"
       assert_response :not_found
+      get "/api/scrobbler-tokens"
+      assert_response :ok
+      assert_equal [ me[:scrobbler_token].id ], json.fetch("tokens").pluck("id")
+      [ me, other ].each do |account|
+        assert_not_includes response.body, account[:raw_scrobbler_token]
+        assert_not_includes response.body, account[:scrobbler_token].token_digest
+      end
 
       alice = me == @alice
       get "/api/spotify_playlists"

@@ -3,7 +3,7 @@
 class ListeningSource < ApplicationRecord
   # `lastfm`: one per user, without credentials, holding the Last.fm reports that synchronisation linked
   # to another source's play or held for review (HistoryImport::LastfmEntries). Never polled.
-  PROVIDERS = %w[spotify listenbrainz navidrome lastfm spotify_history].freeze
+  PROVIDERS = %w[spotify listenbrainz navidrome lastfm spotify_history scrobbler].freeze
   STATES = %w[connected needs_reauth disconnected].freeze
 
   belongs_to :user

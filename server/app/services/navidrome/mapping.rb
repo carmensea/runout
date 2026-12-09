@@ -18,19 +18,19 @@ module Navidrome
     module_function
 
     # Raises Malformed if the listen can't be a play.
-    def event(listen, submission_id: nil, now: Time.current)
+    def event(listen, submission_id: nil, now: Time.current, provider: "navidrome")
       meta = metadata(listen)
       listened_at = listened_at(listen, now)
       artist, track, release = names(meta)
       info = info(meta)
       Listening::Event.new(
-        provider: "navidrome",
+        provider: provider,
         # The second plus the exact names: a retried submission of the same play keeps its id, while
         # repeats of a track at different seconds, and different tracks in one second, stay apart.
         # Navidrome sends no ID of its own for a play.
         source_event_id: "#{listened_at}:#{Digest::SHA1.hexdigest("#{artist}\n#{track}\n#{release}")[0, 16]}",
         reported_at: Time.at(listened_at).utc, reported_at_raw: listened_at.to_s,
-        timestamp_kind: timestamp_kind(info),
+        timestamp_kind: provider == "scrobbler" ? "listen_started_at" : timestamp_kind(info),
         duration_ms: duration_ms(info),
         artist_name: artist, track_name: track, album_name: release,
         provider_track_id: nil, provider_album_id: nil, provider_artist_ids: [],

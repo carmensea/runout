@@ -1,15 +1,16 @@
-# The recurring Navidrome tick (Navidrome::Ingest#sweep!): submissions still pending a minute after
-# they arrived, failed ones whose retry is due, and claims left by a stopped worker are queued again.
-# Does nothing while NAVIDROME_INGESTION_ENABLED is off; stored submissions wait.
+# Queues pending and failed ListenBrainz-compatible submissions and releases stale worker claims.
+# Each provider's stored submissions wait while its ingestion switch is off.
 class NavidromeSweepJob < ApplicationJob
   queue_as :default
 
   limits_concurrency to: 1, key: "navidrome-sweep", duration: 5.minutes, on_conflict: :discard
 
   def perform
-    return unless ListeningStorage.enabled?("navidrome")
+    %w[navidrome scrobbler].each do |provider|
+      next unless ListeningStorage.enabled?(provider)
 
-    queued = Navidrome::Ingest.new.sweep!
-    Rails.logger.info("NavidromeSweepJob: queued #{queued.size}") if queued.any?
+      queued = Navidrome::Ingest.new.sweep!(provider: provider)
+      Rails.logger.info("NavidromeSweepJob: queued #{queued.size}") if queued.any?
+    end
   end
 end

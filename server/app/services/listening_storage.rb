@@ -29,6 +29,7 @@ module ListeningStorage
     when "spotify_history" then ENABLED_VALUES.include?(Rails.configuration.x.spotify_history_import_enabled.to_s.strip.downcase)
     when "listenbrainz" then ENABLED_VALUES.include?(Rails.configuration.x.listenbrainz_ingestion_enabled.to_s.strip.downcase)
     when "navidrome" then ENABLED_VALUES.include?(Rails.configuration.x.navidrome_ingestion_enabled.to_s.strip.downcase)
+    when "scrobbler" then ENABLED_VALUES.include?(Rails.configuration.x.scrobbler_ingestion_enabled.to_s.strip.downcase)
     when "lastfm_loved" then ENABLED_VALUES.include?(Rails.configuration.x.lastfm_loved_import_enabled.to_s.strip.downcase)
     when CATALOGUE then ENABLED_VALUES.include?(Rails.configuration.x.catalogue_decisions_enabled.to_s.strip.downcase)
     else false

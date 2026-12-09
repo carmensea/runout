@@ -10,6 +10,7 @@ Rails.application.routes.draw do
     get "auth/spotify/callback", to: "spotify_auth#callback", as: :spotify_callback
     post "imports/spotify-history", to: "file_imports#create"
     resources :imports, controller: "file_imports", only: %i[index show destroy]
+    resources :scrobbler_tokens, path: "scrobbler-tokens", only: %i[index create destroy], constraints: { id: /\d+/ }
     get "listening-sources", to: "listening_sources#index", as: :listening_sources
     post "listening-sources/spotify/disconnect", to: "listening_sources#disconnect", as: :spotify_disconnect
     post "listening-sources/spotify/sync", to: "listening_sources#sync", as: :spotify_sync

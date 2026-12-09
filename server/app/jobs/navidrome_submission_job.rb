@@ -1,4 +1,4 @@
-# Processes one stored Navidrome submission into observations and plays (Navidrome::Ingest#process!).
+# Processes one stored ListenBrainz-compatible submission into observations and plays.
 # Queued on receipt; anything this misses, or that fails, is queued again by NavidromeSweepJob.
 class NavidromeSubmissionJob < ApplicationJob
   queue_as :default

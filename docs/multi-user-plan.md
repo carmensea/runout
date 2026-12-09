@@ -359,3 +359,28 @@ created, linked, seen, skipped, and pending review entries. Re-upload the same f
 response returns the same ID. Check any pending matches in listening-source review. Turn the flag
 off when the approved trial ends. Deleting an import or changing real listening history requires
 separate owner approval.
+
+## B2b · Personal scrobbler tokens
+
+Runout accepts listens directly from clients that support a custom ListenBrainz submission URL.
+`SCROBBLER_INGESTION_ENABLED` defaults off. Each signed-in account can have up to ten active
+tokens, each with its own label, source, last-used time, and observation count. Runout shows
+the token once when it is created and keeps only its digest. Revoking a token disconnects its
+source and preserves its listening history.
+
+Submissions are stored before acknowledgment and processed through the same recording and review
+rules as other sources. The submitted `listened_at` is the start of the play. Now-playing reports
+expire and are never counted as plays.
+
+### Send plays from a scrobbler app
+
+With scrobbler ingestion enabled, create a named token for the client. In the client, select the
+custom ListenBrainz destination, then enter the following values.
+
+| Client | ListenBrainz API URL | Token |
+| --- | --- | --- |
+| Pano Scrobbler · custom ListenBrainz account | `<your Runout>/api/listenbrainz/1/` | The `rst_` token |
+| Web Scrobbler · custom ListenBrainz URL | `<your Runout>/api/listenbrainz/1/` | The `rst_` token |
+| multi-scrobbler · ListenBrainz output client | `<your Runout>/api/listenbrainz/1/` | The `rst_` token |
+
+If your client adds `/1/` itself, enter `<your Runout>/api/listenbrainz` as its base URL.

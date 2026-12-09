@@ -57,7 +57,8 @@ namespace :navidrome do
 
   desc "Process stored submissions again now (STATE=failed|rejected|pending, default failed; ID=<one submission>)"
   task reprocess: :environment do
-    scope = ENV["ID"].present? ? ListenSubmission.where(id: ENV["ID"]) : ListenSubmission.where(state: ENV.fetch("STATE", "failed"))
+    scope = ListenSubmission.where(listening_source: ListeningSource.where(provider: "navidrome"))
+    scope = ENV["ID"].present? ? scope.where(id: ENV["ID"]) : scope.where(state: ENV.fetch("STATE", "failed"))
     ingest = Navidrome::Ingest.new
     results = scope.order(:received_at).pluck(:id).map { |id| ingest.process!(id, force: true) }
     puts results.tally.to_json

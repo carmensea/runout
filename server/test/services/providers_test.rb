@@ -4,7 +4,7 @@ class ProvidersTest < ActiveSupport::TestCase
   setup do
     @mode = ENV["RUNOUT_MODE"]
     @spotify_secret = ENV["SPOTIFY_CLIENT_SECRET"]
-    @switches = %i[spotify_ingestion_enabled listenbrainz_ingestion_enabled navidrome_ingestion_enabled spotify_history_import_enabled]
+    @switches = %i[spotify_ingestion_enabled listenbrainz_ingestion_enabled navidrome_ingestion_enabled spotify_history_import_enabled scrobbler_ingestion_enabled]
     @config = @switches.index_with { |key| Rails.configuration.x.public_send(key) }
     @switches.each { |key| Rails.configuration.x.public_send("#{key}=", "false") }
   end
@@ -42,7 +42,7 @@ class ProvidersTest < ActiveSupport::TestCase
     ENV["RUNOUT_MODE"] = "personal"
     assert_equal({ "spotify" => [ false, "disabled" ], "lastfm" => [ true, nil ],
                    "listenbrainz" => [ false, "disabled" ], "navidrome" => [ false, "disabled" ],
-                   "spotify_history" => [ false, "disabled" ] }, providers)
+                   "spotify_history" => [ false, "disabled" ], "scrobbler" => [ false, "disabled" ] }, providers)
     @switches.each { |key| Rails.configuration.x.public_send("#{key}=", "1") }
     assert providers.values.all? { |status| status == [ true, nil ] }
 
@@ -56,7 +56,7 @@ class ProvidersTest < ActiveSupport::TestCase
     ENV["RUNOUT_MODE"] = "hosted"
     Rails.configuration.x.navidrome_ingestion_enabled = "true"
     assert_equal({ "spotify" => [ false, "hosted_mode" ], "lastfm" => [ true, nil ],
-                   "listenbrainz" => [ false, "disabled" ], "navidrome" => [ true, nil ], "spotify_history" => [ false, "disabled" ] }, providers)
+                   "listenbrainz" => [ false, "disabled" ], "navidrome" => [ true, nil ], "spotify_history" => [ false, "disabled" ], "scrobbler" => [ false, "disabled" ] }, providers)
     Rails.configuration.x.spotify_history_import_enabled = "true"
     assert_equal [ true, nil ], providers["spotify_history"]
   end
