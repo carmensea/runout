@@ -565,6 +565,7 @@ describe('Settings: scrobbler tokens', () => {
     };
     renderApp(withScrobbler(api), '/settings#sources');
     const panel = await screen.findByRole('region', { name: 'Scrobbler apps' });
+    await waitFor(() => expect(within(panel).getByLabelText('App name')).toBeEnabled());
     await user.type(within(panel).getByLabelText('App name'), 'A name');
     await user.click(within(panel).getByRole('button', { name: 'Create' }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent('Enter a name between 1 and 60 characters');
