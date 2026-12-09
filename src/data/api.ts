@@ -1,7 +1,7 @@
 import { serializePeriod, type Period } from '../lib/period';
 import { createPasskey, getPasskey } from '../lib/webauthn';
 import type {
-  AdminAccount, AlbumDetail, ArtistDetail, ArtistListPage, BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, ImportStatus, Invitation, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail, TrackListPage,
+  AdminAccount, AlbumDetail, ArtistDetail, ArtistListPage, BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, Import, ImportStatus, Invitation, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail, TrackListPage,
 } from './types';
 
 /**
@@ -45,6 +45,8 @@ export interface RunoutApi {
   setDisplayName(name: string): Promise<void>;
   /** Listening-history import, sync and review controls (Settings). */
   history: HistoryApi;
+  /** Uploaded listening-history archives (Settings → Sources). */
+  imports: ImportsApi;
   /** Catalogue questions: which artist, album or recording plays belong to (Settings → Listening history). */
   catalogue: CatalogueApi;
   /** Listening sources: Last.fm as the archive, Spotify connected directly (Settings). */
@@ -103,13 +105,20 @@ export interface SourcesApi {
   /** Same play as a stored one (`scrobbleId`), or a separate play. Returns what is left to review. */
   decide(id: number, decision: { link: number } | 'separate'): Promise<ListeningReviewItem[]>;
   /** Verifies the token with ListenBrainz once and binds the username; the token is not kept. ApiError codes: invalid_token, account_taken, ingestion_disabled, rate_limited, unavailable. */
-  connectListenbrainz(token: string): Promise<ListeningSources>;
+  connectListenbrainz(token: string, acknowledged: true): Promise<ListeningSources>;
   /** Forgets the connection. Plays already stored stay. */
   disconnectListenbrainz(): Promise<ListeningSources>;
   /** Reads ListenBrainz now and starts (or continues) the full-history import. ApiError codes: ingestion_disabled, not_connected, too_soon. */
   backfillListenbrainz(): Promise<void>;
   /** Starts one Last.fm sync from where the last one stopped, or reports the one running. ApiError codes: not_found, storage_disabled, not_eligible. */
   syncLastfm(): Promise<ListeningSources>;
+}
+
+export interface ImportsApi {
+  list(signal?: AbortSignal): Promise<Import[]>;
+  get(id: number, signal?: AbortSignal): Promise<Import>;
+  uploadSpotifyHistory(files: File[]): Promise<Import[]>;
+  remove(id: number): Promise<void>;
 }
 
 export interface CatalogueApi {
@@ -213,6 +222,22 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     if (!res.ok) throw new ApiError(res.status, `Request to ${path} failed with HTTP ${res.status}.`, data?.error ?? null, data);
     return data as T;
   }
+
+  const imports: ImportsApi = {
+    list: async (signal) => (await get<{ imports: Import[] }>('/imports', {}, signal)).imports,
+    get: (id, signal) => get<Import>(`/imports/${id}`, {}, signal),
+    uploadSpotifyHistory: async (files) => {
+      const body = new FormData();
+      files.forEach((file) => body.append('files[]', file));
+      const headers: Record<string, string> = { ...WRITE_HEADERS };
+      delete headers['Content-Type'];
+      const res = await fetch(`${root}/imports/spotify-history`, { method: 'POST', credentials: 'include', headers, body });
+      const data = (await res.json().catch(() => null)) as ({ imports?: Import[]; error?: string }) | null;
+      if (!res.ok) throw new ApiError(res.status, `Request to /imports/spotify-history failed with HTTP ${res.status}.`, data?.error ?? null, data);
+      return data?.imports ?? [];
+    },
+    remove: (id) => del(`/imports/${id}`),
+  };
 
   const auth: AuthApi = {
     status: async (signal) => {
@@ -358,6 +383,7 @@ export function createHttpApi(baseUrl: string): RunoutApi {
       return (await res.json()) as { revokeAccessUrl: string | null; spotifyAppsUrl: string | null };
     },
     history,
+    imports,
     auth,
     admin,
     catalogue: {
@@ -379,7 +405,7 @@ export function createHttpApi(baseUrl: string): RunoutApi {
         const body = decision === 'separate' ? {} : { scrobble_id: decision.link };
         return (await post<{ items: ListeningReviewItem[] }>(path, body)).items;
       },
-      connectListenbrainz: (token) => post<ListeningSources>('/listening-sources/listenbrainz', { token }),
+      connectListenbrainz: (token, acknowledged) => post<ListeningSources>('/listening-sources/listenbrainz', { token, acknowledged }),
       disconnectListenbrainz: () => post<ListeningSources>('/listening-sources/listenbrainz/disconnect'),
       backfillListenbrainz: async () => { await post('/listening-sources/listenbrainz/backfill'); },
       syncLastfm: async () => (await post<{ sources: ListeningSources }>('/listening-sources/lastfm/sync')).sources,
@@ -396,6 +422,10 @@ export const noHistoryApi: HistoryApi = {
   importStatus: notConnected, startImport: notConnected, pauseImport: notConnected, resumeImport: notConnected,
   cancelImport: notConnected, retryPeriod: notConnected, syncHealth: notConnected, refreshSync: notConnected,
   pauseSync: notConnected, resumeSync: notConnected, reviews: notConnected, decide: notConnected,
+};
+
+export const noImportsApi: ImportsApi = {
+  list: notConnected, get: notConnected, uploadSpotifyHistory: notConnected, remove: notConnected,
 };
 
 /** Listening sources when there is no server or no account. */
@@ -468,6 +498,7 @@ export const disconnectedApi: RunoutApi = {
     throw new NotConnectedError();
   },
   history: noHistoryApi,
+  imports: noImportsApi,
   catalogue: { reviews: notConnected, decide: notConnected },
   sources: noSourcesApi,
   auth: noAuthApi,

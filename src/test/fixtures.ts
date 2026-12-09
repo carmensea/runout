@@ -3,7 +3,7 @@ import type {
   AuthApi, CatalogueApi, HistoryApi, RunoutApi, SourcesApi,
 } from '../data/api';
 import {
-  NotConnectedError, noAdminApi, noAuthApi, noHistoryApi, noSourcesApi, type MemoriesApi,
+  NotConnectedError, noAdminApi, noAuthApi, noHistoryApi, noImportsApi, noSourcesApi, type MemoriesApi,
 } from '../data/api';
 import type {
   AlbumDetail, ArtistDetail, ArtistKindKey, ArtistListPage, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail, TrackListPage,
@@ -133,6 +133,7 @@ export function connectedApi(overview: (period: string) => OverviewData = () => 
     setDisplayName: async () => {},
     deleteAccount: async () => ({ revokeAccessUrl: 'https://www.last.fm/settings/applications', spotifyAppsUrl: null }),
     history: fakeHistoryApi(),
+    imports: noImportsApi,
     catalogue: fakeCatalogueApi(),
     sources: fakeSourcesApi(),
     auth: noAuthApi,
@@ -238,8 +239,9 @@ export function fakeSourcesApi(initial: ListeningSources = makeSources(), review
       if (current.navidrome) current = { ...current, navidrome: { ...current.navidrome, pendingReview: queue.filter((item) => item.provider === 'navidrome').length } };
       return queue;
     },
-    connectListenbrainz: async (token) => {
+    connectListenbrainz: async (token, acknowledged) => {
       calls.push(`connectListenbrainz:${token}`);
+      calls.push(`listenbrainzAcknowledged:${acknowledged}`);
       current = { ...current, listenbrainz: { ...current.listenbrainz, state: 'connected', account: { id: 'dana_lb', displayName: 'dana_lb' }, connectedAt: '2026-11-06T10:00:00Z' } };
       return current;
     },
@@ -380,6 +382,7 @@ export const notConnectedApi: RunoutApi = {
     throw new NotConnectedError();
   },
   history: noHistoryApi,
+  imports: noImportsApi,
   catalogue: fakeCatalogueApi(),
   sources: noSourcesApi,
   auth: noAuthApi,

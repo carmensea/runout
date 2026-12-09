@@ -71,8 +71,10 @@ describe('Onboarding', () => {
     const disclosure = await screen.findByRole('list', { name: 'What to know in this beta' });
     expect(disclosure).toHaveTextContent('ListenBrainz listening history is public');
     await user.type(await screen.findByLabelText('ListenBrainz user token'), 'lb-token');
+    await user.click(screen.getByLabelText('I understand'));
     await user.click(screen.getByRole('button', { name: 'Connect ListenBrainz' }));
     expect(sources.calls).toContain('connectListenbrainz:lb-token');
+    expect(sources.calls).toContain('listenbrainzAcknowledged:true');
     expect(await screen.findByRole('status')).toHaveTextContent('ListenBrainz is connected as dana_lb');
     expect(screen.queryByLabelText('ListenBrainz user token')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Open your Overview' }));

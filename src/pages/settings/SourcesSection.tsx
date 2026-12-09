@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import stateStyles from '../../components/states/States.module.css';
 import { ApiError } from '../../data/api';
 import { useAppData } from '../../data/AppDataContext';
-import type { LastfmSync, LastfmSyncRun, ListenbrainzSource, ListeningReviewItem, ListeningSources, SpotifyPoll, SpotifySource } from '../../data/types';
+import type { Import as FileImport, LastfmSync, LastfmSyncRun, ListenbrainzSource, ListeningReviewItem, ListeningSources, SpotifyPoll, SpotifySource } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
 import { describeListenbrainzError } from '../../lib/listenbrainzErrors';
 import { ListenbrainzConnectForm, ListenbrainzHelp } from './ListenbrainzConnect';
@@ -12,6 +12,7 @@ import styles from './Settings.module.css';
 /** Every 30 s while a poll is running or due soon, otherwise every minute. */
 const BUSY_INTERVAL = 30_000;
 const IDLE_INTERVAL = 60_000;
+const IMPORT_INTERVAL = 5_000;
 
 /** What came back from connecting Spotify (`?spotify_error=` on the return to Settings). */
 const CONNECT_ERRORS: Record<string, string> = {
@@ -75,15 +76,149 @@ export function SourcesSection() {
   const spotify = sources.data.spotify;
   const spotifyHosted = auth.status === 'success' && auth.data?.signedIn === true
     && auth.data.providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
+  const historyAvailable = auth.status === 'success' && auth.data?.signedIn === true
+    && auth.data.providers?.some((provider) => provider.id === 'spotify_history' && provider.available);
   return (
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
       {error && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
       <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
       {!spotifyHosted && <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />}
+      {historyAvailable && <SpotifyHistoryPanel />}
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
       {heldForReview(sources.data) > 0 && <ReviewPanel onChanged={sources.refresh} />}
     </>
+  );
+}
+
+const IMPORT_ERRORS: Record<string, string> = {
+  import_disabled: 'Spotify history imports are switched off on this server.',
+  too_large: 'Those files are too large to upload.',
+  invalid_files: 'Choose 1–20 JSON files, or one zip file.',
+  zip_invalid: 'That zip file could not be read.',
+  not_streaming_history: 'Those files do not look like Spotify Extended streaming history.',
+  rate_limited: 'Too many uploads. Wait a while and try again.',
+  internal: 'The upload could not be saved. Try again.',
+  import_parsing: 'That import is being read and cannot be removed yet.',
+};
+
+const IMPORT_FAILURES: Record<string, string> = {
+  invalid_files: 'The selected files were invalid.',
+  zip_invalid: 'The zip file could not be read.',
+  not_streaming_history: 'No Spotify streaming history was found.',
+  too_large: 'The upload was too large.',
+  internal: 'The import stopped because of an internal error.',
+};
+
+function SpotifyHistoryPanel() {
+  const { api, fmt, timeZone } = useAppData();
+  const imports = usePolling(
+    (signal) => api.imports.list(signal),
+    (data) => data?.some((item) => item.state === 'received' || item.state === 'parsing') ? IMPORT_INTERVAL : null,
+  );
+  const [files, setFiles] = useState<File[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<number | null>(null);
+
+  async function upload() {
+    if (!files.length || pending) return;
+    setPending(true);
+    setError(null);
+    try {
+      await api.imports.uploadSpotifyHistory(files);
+      setFiles([]);
+      if (fileInput.current) fileInput.current.value = '';
+      imports.refresh();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : null;
+      setError((code && IMPORT_ERRORS[code]) ?? 'That upload did not work. Try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function remove(id: number) {
+    setPending(true);
+    setError(null);
+    try {
+      await api.imports.remove(id);
+      setConfirming(null);
+      imports.refresh();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : null;
+      setError((code && IMPORT_ERRORS[code]) ?? 'That import could not be removed. Try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const items = imports.status === 'success'
+    ? [...imports.data].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id)
+    : [];
+  return (
+    <section className={styles.panel} aria-labelledby="source-spotify-history" id="spotify-history">
+      <span id="source-spotify-history" className={styles.panelTitle}>Spotify listening history</span>
+      <span>
+        Request your “Extended streaming history” from Spotify’s privacy page; it arrives by email within about 30 days.
+        Upload the Streaming_History_Audio files, or the whole zip. Runout keeps the plays and drops your IP address, country,
+        device and private-session plays. Plays already in Runout from another source are matched, not duplicated.
+      </span>
+      <label className={styles.fieldLabel}>
+        Spotify history files
+        <input ref={fileInput} type="file" accept=".json,.zip" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
+      </label>
+      <div className={styles.actions}>
+        <button type="button" className={stateStyles.primary} disabled={pending || files.length === 0} onClick={upload}>
+          {pending ? 'Uploading' : 'Upload'}
+        </button>
+      </div>
+      {error && <p className={styles.error} role="alert">{error}</p>}
+      {imports.status === 'loading' && <p className={styles.note} role="status">Loading imports</p>}
+      {imports.status === 'error' && <p className={styles.error} role="alert">Your imports could not be loaded.</p>}
+      {items.length > 0 && (
+        <ul className={`${styles.list} ${styles.importList}`}>
+          {items.map((item) => (
+            <li key={item.id} className={styles.importRow}>
+              <div className={styles.importDetails}>
+                <strong>{item.originalFilename}</strong>
+                <span>{importState(item)} · {fmt.dateTime(item.createdAt, timeZone)}</span>
+                {item.state === 'done' && <ImportSummary item={item} />}
+                {item.state === 'failed' && item.errorCode && <span>{IMPORT_FAILURES[item.errorCode] ?? 'The import did not finish.'}</span>}
+              </div>
+              {item.state !== 'parsing' && confirming !== item.id && (
+                <button type="button" className={stateStyles.secondary} disabled={pending} onClick={() => setConfirming(item.id)}>Remove</button>
+              )}
+              {confirming === item.id && (
+                <div className={`${styles.confirm} ${styles.importConfirm}`} role="group" aria-label={`Remove ${item.originalFilename}`}>
+                  <span>Remove this import? Plays that only this file added are removed; plays other sources also recorded stay.</span>
+                  <div className={styles.actions}>
+                    <button type="button" className={styles.danger} disabled={pending} onClick={() => remove(item.id)}>Remove import</button>
+                    <button type="button" className={stateStyles.secondary} disabled={pending} onClick={() => setConfirming(null)}>Keep import</button>
+                  </div>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function importState(item: FileImport): string {
+  return { received: 'Queued', parsing: 'Importing', done: 'Done', failed: 'Failed' }[item.state];
+}
+
+function ImportSummary({ item }: { item: FileImport }) {
+  const count = (key: string) => item.counts[key] ?? 0;
+  const skipped = count('too_short') + count('podcast') + count('private_session');
+  return (
+    <span>
+      {count('recorded_created')} new plays, {count('recorded_linked')} matched to plays already here,{' '}
+      {count('pending_review') > 0 ? <a href="/settings#review">{count('pending_review')} for review</a> : '0 for review'}, {skipped} skipped (too short, podcasts, private sessions)
+    </span>
   );
 }
 
@@ -473,6 +608,12 @@ function ListenbrainzPanel({ listenbrainz, onChanged }: { listenbrainz: Listenbr
           <>
             <dt>Account</dt>
             <dd>{listenbrainz.account.displayName}</dd>
+            {listenbrainz.acknowledgedAt && (
+              <>
+                <dt>Public data</dt>
+                <dd>Public-data notice accepted {at(listenbrainz.acknowledgedAt)}</dd>
+              </>
+            )}
             <dt>Importing</dt>
             <dd>{importingText(listenbrainz)}</dd>
             <dt>Last import</dt>

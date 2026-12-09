@@ -45,6 +45,17 @@ export interface ProviderAvailability {
   reason: string | null;
 }
 
+export interface Import {
+  id: number;
+  provider: 'spotify_history';
+  state: 'received' | 'parsing' | 'done' | 'failed';
+  originalFilename: string;
+  createdAt: string;
+  finishedAt: string | null;
+  counts: Record<string, number>;
+  errorCode: string | null;
+}
+
 export interface AdminAccount {
   /** A UUID. */
   id: string;
@@ -750,6 +761,7 @@ export interface ListenbrainzSource {
   state: 'not_connected' | 'connected' | 'needs_reauth' | 'disconnected';
   account: { id: string; displayName: string } | null;
   connectedAt?: string;
+  acknowledgedAt?: string | null;
   disconnectedAt?: string | null;
   paused?: boolean;
   lastPollAt?: string | null;

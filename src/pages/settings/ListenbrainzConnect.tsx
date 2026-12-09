@@ -13,6 +13,7 @@ export function ListenbrainzConnectForm({ state, onConnected }: { state: Listenb
   const { api } = useAppData();
   const [token, setToken] = useState('');
   const [pending, setPending] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputId = 'listenbrainz-token';
   const label = state === 'not_connected' ? 'Connect ListenBrainz' : 'Connect ListenBrainz again';
@@ -21,8 +22,9 @@ export function ListenbrainzConnectForm({ state, onConnected }: { state: Listenb
     setPending(true);
     setError(null);
     try {
-      await api.sources.connectListenbrainz(token.trim());
+      await api.sources.connectListenbrainz(token.trim(), true);
       setToken('');
+      setAcknowledged(false);
       onConnected();
     } catch (e) {
       setError(describeListenbrainzError(e));
@@ -34,8 +36,9 @@ export function ListenbrainzConnectForm({ state, onConnected }: { state: Listenb
   return (
     <>
       <span className={styles.note}>
-        Your ListenBrainz listening history is public on listenbrainz.org, with or without Runout. Connecting only tells Runout
-        which account is yours: Runout checks the token once with ListenBrainz and does not keep it.
+        ListenBrainz listens are public. Anyone can see your listening history on listenbrainz.org, and MetaBrainz publishes it as open data.
+        Runout only reads from your ListenBrainz account; connecting doesn’t publish anything new. If you want your future plays to stay
+        private, send them to Runout directly instead; they are then not sent to ListenBrainz.
       </span>
       <span className={styles.note}>
         To find the token: sign in at listenbrainz.org, open Settings from your username at the top right, and copy the
@@ -45,8 +48,12 @@ export function ListenbrainzConnectForm({ state, onConnected }: { state: Listenb
         ListenBrainz user token
         <input id={inputId} className={styles.select} type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
       </label>
+      <label className={styles.checkLabel}>
+        <input type="checkbox" required checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
+        I understand
+      </label>
       <div className={styles.actions}>
-        <button type="button" className={stateStyles.primary} disabled={pending || token.trim() === ''} onClick={connect}>
+        <button type="button" className={stateStyles.primary} disabled={pending || token.trim() === '' || !acknowledged} onClick={connect}>
           {pending ? 'Checking with ListenBrainz' : label}
         </button>
       </div>

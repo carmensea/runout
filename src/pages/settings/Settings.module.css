@@ -386,6 +386,43 @@ button:disabled {
   color: var(--fg2);
 }
 
+.checkLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg);
+}
+
+.importList {
+  min-width: 0;
+}
+
+.importRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ln2);
+  min-width: 0;
+}
+
+.importDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.importDetails strong {
+  color: var(--fg);
+}
+
+.importConfirm {
+  flex: 1 1 100%;
+}
+
 @media (max-width: 1023px) {
   .main {
     padding: 32px 24px 72px;
@@ -427,6 +464,14 @@ button:disabled {
 
   .facts dd {
     margin-bottom: 8px;
+  }
+
+  .importRow {
+    flex-wrap: wrap;
+  }
+
+  .importDetails {
+    flex: 1 1 100%;
   }
 }
 

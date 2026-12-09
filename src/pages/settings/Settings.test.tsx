@@ -1,13 +1,14 @@
 import { act, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, NotAvailableError, ReviewChangedError, type RunoutApi } from '../../data/api';
-import type { ImportStatus, ListeningSources, ReviewItem, ReviewQueue } from '../../data/types';
+import { ApiError, NotAvailableError, ReviewChangedError, type ImportsApi, type RunoutApi } from '../../data/api';
+import type { Import as FileImport, ImportStatus, ListeningSources, ReviewItem, ReviewQueue } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
 import { connectedApi, fakeAuthApi, fakeHistoryApi, fakeSourcesApi, makeImportStatus, makeSession, makeSources, makeSyncHealth } from '../../test/fixtures';
 import { location, renderApp } from '../../test/renderApp';
 
 beforeEach(() => localStorage.clear());
+afterEach(() => vi.useRealTimers());
 
 function api(history: ReturnType<typeof fakeHistoryApi>, connection: Awaited<ReturnType<RunoutApi['getConnection']>> | null = null): RunoutApi {
   return {
@@ -347,13 +348,15 @@ describe('Settings: ListenBrainz', () => {
     const sources = fakeSourcesApi();
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
     const panel = await screen.findByRole('region', { name: 'ListenBrainz' });
-    expect(panel).toHaveTextContent('Your ListenBrainz listening history is public');
+    expect(panel).toHaveTextContent('ListenBrainz listens are public');
     const input = within(panel).getByLabelText('ListenBrainz user token');
     expect(input).toHaveAttribute('type', 'password');
     expect(within(panel).getByRole('button', { name: 'Connect ListenBrainz' })).toBeDisabled();
     await user.type(input, ' lb-token ');
+    await user.click(within(panel).getByLabelText('I understand'));
     await user.click(within(panel).getByRole('button', { name: 'Connect ListenBrainz' }));
     expect(sources.calls).toContain('connectListenbrainz:lb-token');
+    expect(sources.calls).toContain('listenbrainzAcknowledged:true');
     await waitFor(() => expect(panel).toHaveTextContent('dana_lb'));
     expect(panel).not.toHaveTextContent('lb-token');
     await user.click(within(panel).getByRole('button', { name: 'Disconnect ListenBrainz' }));
@@ -373,6 +376,7 @@ describe('Settings: ListenBrainz', () => {
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
     const panel = await screen.findByRole('region', { name: 'ListenBrainz' });
     await user.type(within(panel).getByLabelText('ListenBrainz user token'), 'nope');
+    await user.click(within(panel).getByLabelText('I understand'));
     await user.click(within(panel).getByRole('button', { name: 'Connect ListenBrainz' }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent('didn’t recognise that token');
     await user.clear(within(panel).getByLabelText('ListenBrainz user token'));
@@ -430,6 +434,7 @@ describe('Settings: ListenBrainz', () => {
     const panel = await screen.findByRole('region', { name: 'ListenBrainz' });
     expect(panel).toHaveTextContent('no longer has an account by that name');
     await user.type(within(panel).getByLabelText('ListenBrainz user token'), 'new-token');
+    await user.click(within(panel).getByLabelText('I understand'));
     await user.click(within(panel).getByRole('button', { name: 'Connect ListenBrainz again' }));
     expect(renamed.calls).toContain('connectListenbrainz:new-token');
   });
@@ -439,6 +444,72 @@ describe('Settings: ListenBrainz', () => {
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
     await screen.findByRole('region', { name: 'Listening sources' });
     expect(screen.queryByRole('region', { name: 'ListenBrainz' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Settings: Spotify history files', () => {
+  const doneImport: FileImport = {
+    id: 1, provider: 'spotify_history', state: 'done', originalFilename: 'Streaming_History_Audio_2025.json',
+    createdAt: '2026-12-09T12:00:00Z', finishedAt: '2026-12-09T12:01:00Z', errorCode: null,
+    counts: { recorded_created: 12, recorded_linked: 3, pending_review: 2, too_short: 4, podcast: 1, private_session: 2 },
+  };
+
+  function withImports(imports: ImportsApi, available = true, operator = false): RunoutApi {
+    return {
+      ...connectedApi(), imports,
+      auth: fakeAuthApi({ session: makeSession({ providers: [{ id: 'spotify_history', available, reason: available ? null : 'disabled' }] }) }),
+      ...(operator ? { getConnection: async () => ({ status: 'synced' as const, displayName: 'Listener', username: 'listener', timezone: 'Europe/London', lastSyncedAt: '2026-12-09T12:00:00Z', features: [], operator: { expiresAt: '2026-12-09T13:00:00Z' } }) } : {}),
+    };
+  }
+
+  it('is hidden when unavailable', async () => {
+    const imports: ImportsApi = { list: async () => [], get: async () => doneImport, uploadSpotifyHistory: async () => [], remove: async () => {} };
+    renderApp(withImports(imports, false), '/settings#sources');
+    await screen.findByRole('region', { name: 'Listening sources' });
+    expect(screen.queryByRole('region', { name: 'Spotify listening history' })).not.toBeInTheDocument();
+  });
+
+  it('shows the summary, confirms removal, and explains a parsing conflict', async () => {
+    const user = userEvent.setup();
+    const imports: ImportsApi = {
+      list: async () => [doneImport], get: async () => doneImport, uploadSpotifyHistory: async () => [],
+      remove: async () => { throw new ApiError(409, 'busy', 'import_parsing'); },
+    };
+    renderApp(withImports(imports), '/settings#sources');
+    const panel = await screen.findByRole('region', { name: 'Spotify listening history' });
+    await waitFor(() => expect(panel).toHaveTextContent('12 new plays, 3 matched to plays already here, 2 for review, 7 skipped'));
+    expect(within(panel).getByRole('link', { name: '2 for review' })).toHaveAttribute('href', '/settings#review');
+    await user.click(within(panel).getByRole('button', { name: 'Remove' }));
+    expect(within(panel).getByRole('group', { name: /Remove Streaming_History/ })).toHaveTextContent('Plays that only this file added are removed');
+    await user.click(within(panel).getByRole('button', { name: 'Remove import' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('being read and cannot be removed yet');
+  });
+
+  it('maps upload errors to plain guidance', async () => {
+    const user = userEvent.setup();
+    const imports: ImportsApi = {
+      list: async () => [], get: async () => doneImport, remove: async () => {},
+      uploadSpotifyHistory: async () => { throw new ApiError(422, 'invalid', 'invalid_files'); },
+    };
+    renderApp(withImports(imports), '/settings#sources');
+    const panel = await screen.findByRole('region', { name: 'Spotify listening history' });
+    await user.upload(within(panel).getByLabelText('Spotify history files'), new File(['[]'], 'history.json', { type: 'application/json' }));
+    await user.click(within(panel).getByRole('button', { name: 'Upload' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('Choose 1–20 JSON files, or one zip file');
+  });
+
+  it('stops polling when no import is running and disables controls for an operator', async () => {
+    vi.useFakeTimers();
+    const list = vi.fn(async () => [doneImport]);
+    const imports: ImportsApi = { list, get: async () => doneImport, uploadSpotifyHistory: async () => [], remove: async () => {} };
+    renderApp(withImports(imports, true, true), '/settings#sources');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('region', { name: 'Spotify listening history' })).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Spotify history files')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled();
+    vi.useRealTimers();
   });
 });
 

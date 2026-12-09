@@ -8,6 +8,7 @@ const LISTENBRAINZ_ERRORS: Record<string, string> = {
   unavailable: 'ListenBrainz couldn’t be reached. Try again in a few minutes.',
   not_connected: 'ListenBrainz isn’t connected.',
   too_soon: 'Started moments ago. Give it a minute.',
+  acknowledgement_required: 'Please accept the public-data notice before connecting ListenBrainz.',
 };
 
 /** The sentence for a ListenBrainz API error code, or a general one. */
