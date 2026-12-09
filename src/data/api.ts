@@ -1,7 +1,7 @@
 import { serializePeriod, type Period } from '../lib/period';
 import { createPasskey, getPasskey } from '../lib/webauthn';
 import type {
-  AdminAccount, AlbumDetail, ArtistDetail, ArtistListPage, BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, Import, ImportStatus, Invitation, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail, TrackListPage,
+  AdminAccount, AlbumDetail, ArtistDetail, ArtistListPage, BrowserSession, CalendarDays, CatalogueDecision, CatalogueReviewItem, CatalogueReviewQueue, ConnectionState, GenreDetail, HistoryCalendar, Import, ImportStatus, Invitation, LovedLibrary, OnThisDay, OverviewData, Passkey, PlaysPage, ReviewDecisionName, ListeningReviewItem, ListeningSources, ReviewDecisionResult, ReviewItem, ReviewQueue, ScrobblerToken, SearchResults, SessionInfo, SyncHealth, Memory, MemoryInput, MemoriesResponse, SongDetail, TrackListPage,
 } from './types';
 
 /**
@@ -47,6 +47,8 @@ export interface RunoutApi {
   history: HistoryApi;
   /** Uploaded listening-history archives (Settings → Sources). */
   imports: ImportsApi;
+  /** Personal tokens used by ListenBrainz-compatible scrobbler apps. */
+  scrobblerTokens: ScrobblerTokensApi;
   /** Catalogue questions: which artist, album or recording plays belong to (Settings → Listening history). */
   catalogue: CatalogueApi;
   /** Listening sources: Last.fm as the archive, Spotify connected directly (Settings). */
@@ -119,6 +121,12 @@ export interface ImportsApi {
   get(id: number, signal?: AbortSignal): Promise<Import>;
   uploadSpotifyHistory(files: File[]): Promise<Import[]>;
   remove(id: number): Promise<void>;
+}
+
+export interface ScrobblerTokensApi {
+  list(signal?: AbortSignal): Promise<{ tokens: ScrobblerToken[]; apiRoot: string }>;
+  create(name: string): Promise<{ token: string; item: ScrobblerToken }>;
+  revoke(id: number): Promise<void>;
 }
 
 export interface CatalogueApi {
@@ -237,6 +245,18 @@ export function createHttpApi(baseUrl: string): RunoutApi {
       return data?.imports ?? [];
     },
     remove: (id) => del(`/imports/${id}`),
+  };
+
+  const scrobblerTokens: ScrobblerTokensApi = {
+    list: async (signal) => {
+      const path = '/scrobbler-tokens';
+      const res = await fetch(`${root}${path}`, { signal, credentials: 'include', headers: { Accept: 'application/json' } });
+      const data = (await res.json().catch(() => null)) as ({ tokens: ScrobblerToken[]; apiRoot: string; error?: string }) | null;
+      if (!res.ok) throw new ApiError(res.status, `Request to ${path} failed with HTTP ${res.status}.`, data?.error ?? null, data);
+      return data as { tokens: ScrobblerToken[]; apiRoot: string };
+    },
+    create: (name) => post('/scrobbler-tokens', { name }),
+    revoke: (id) => del(`/scrobbler-tokens/${id}`),
   };
 
   const auth: AuthApi = {
@@ -384,6 +404,7 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     },
     history,
     imports,
+    scrobblerTokens,
     auth,
     admin,
     catalogue: {
@@ -426,6 +447,10 @@ export const noHistoryApi: HistoryApi = {
 
 export const noImportsApi: ImportsApi = {
   list: notConnected, get: notConnected, uploadSpotifyHistory: notConnected, remove: notConnected,
+};
+
+export const noScrobblerTokensApi: ScrobblerTokensApi = {
+  list: notConnected, create: notConnected, revoke: notConnected,
 };
 
 /** Listening sources when there is no server or no account. */
@@ -499,6 +524,7 @@ export const disconnectedApi: RunoutApi = {
   },
   history: noHistoryApi,
   imports: noImportsApi,
+  scrobblerTokens: noScrobblerTokensApi,
   catalogue: { reviews: notConnected, decide: notConnected },
   sources: noSourcesApi,
   auth: noAuthApi,

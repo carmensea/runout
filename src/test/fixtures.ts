@@ -3,7 +3,7 @@ import type {
   AuthApi, CatalogueApi, HistoryApi, RunoutApi, SourcesApi,
 } from '../data/api';
 import {
-  NotConnectedError, noAdminApi, noAuthApi, noHistoryApi, noImportsApi, noSourcesApi, type MemoriesApi,
+  NotConnectedError, noAdminApi, noAuthApi, noHistoryApi, noImportsApi, noScrobblerTokensApi, noSourcesApi, type MemoriesApi,
 } from '../data/api';
 import type {
   AlbumDetail, ArtistDetail, ArtistKindKey, ArtistListPage, BrowserSession, CatalogueReviewItem, CatalogueReviewQueue, Passkey, SessionInfo, GenreDetail, ImportStatus, ListeningReviewItem, ListeningSources, LovedLibrary, LovedTrack, OverviewData, ReviewQueue, SpotifySource, SyncHealth, Memory, SongDetail, TrackListPage,
@@ -134,6 +134,7 @@ export function connectedApi(overview: (period: string) => OverviewData = () => 
     deleteAccount: async () => ({ revokeAccessUrl: 'https://www.last.fm/settings/applications', spotifyAppsUrl: null }),
     history: fakeHistoryApi(),
     imports: noImportsApi,
+    scrobblerTokens: noScrobblerTokensApi,
     catalogue: fakeCatalogueApi(),
     sources: fakeSourcesApi(),
     auth: noAuthApi,
@@ -383,6 +384,7 @@ export const notConnectedApi: RunoutApi = {
   },
   history: noHistoryApi,
   imports: noImportsApi,
+  scrobblerTokens: noScrobblerTokensApi,
   catalogue: fakeCatalogueApi(),
   sources: noSourcesApi,
   auth: noAuthApi,

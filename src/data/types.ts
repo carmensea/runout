@@ -56,6 +56,16 @@ export interface Import {
   errorCode: string | null;
 }
 
+/** A named credential for one ListenBrainz-compatible scrobbler app. The raw token is never returned here. */
+export interface ScrobblerToken {
+  id: number;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  plays: number;
+}
+
 export interface AdminAccount {
   /** A UUID. */
   id: string;

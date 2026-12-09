@@ -423,6 +423,62 @@ button:disabled {
   flex: 1 1 100%;
 }
 
+.tokenBox {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--ac);
+  background: var(--s1);
+  color: var(--fg2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tokenBox strong,
+.tokenDetails strong {
+  color: var(--fg);
+}
+
+.tokenValue {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.tokenValue code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+
+.tokenList {
+  min-width: 0;
+}
+
+.tokenRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ln2);
+  min-width: 0;
+}
+
+.tokenDetails {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.tokenConfirm {
+  flex: 1 1 100%;
+}
+
 @media (max-width: 1023px) {
   .main {
     padding: 32px 24px 72px;
@@ -471,6 +527,22 @@ button:disabled {
   }
 
   .importDetails {
+    flex: 1 1 100%;
+  }
+
+  .tokenValue {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .tokenValue > span {
+    grid-column: 1 / -1;
+  }
+
+  .tokenRow {
+    flex-wrap: wrap;
+  }
+
+  .tokenDetails {
     flex: 1 1 100%;
   }
 }

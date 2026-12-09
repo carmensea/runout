@@ -1,8 +1,8 @@
 import { act, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, NotAvailableError, ReviewChangedError, type ImportsApi, type RunoutApi } from '../../data/api';
-import type { Import as FileImport, ImportStatus, ListeningSources, ReviewItem, ReviewQueue } from '../../data/types';
+import { ApiError, NotAvailableError, ReviewChangedError, type ImportsApi, type RunoutApi, type ScrobblerTokensApi } from '../../data/api';
+import type { Import as FileImport, ImportStatus, ListeningSources, ReviewItem, ReviewQueue, ScrobblerToken } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
 import { connectedApi, fakeAuthApi, fakeHistoryApi, fakeSourcesApi, makeImportStatus, makeSession, makeSources, makeSyncHealth } from '../../test/fixtures';
 import { location, renderApp } from '../../test/renderApp';
@@ -510,6 +510,106 @@ describe('Settings: Spotify history files', () => {
     expect(screen.getByLabelText('Spotify history files')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled();
     vi.useRealTimers();
+  });
+});
+
+describe('Settings: scrobbler tokens', () => {
+  const active: ScrobblerToken = {
+    id: 1, name: 'Pano phone', createdAt: '2026-12-08T10:00:00Z', lastUsedAt: null, revokedAt: null, plays: 0,
+  };
+  const revoked: ScrobblerToken = {
+    id: 2, name: 'Old browser', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: '2026-12-09T11:00:00Z',
+    revokedAt: '2026-12-09T12:00:00Z', plays: 12,
+  };
+
+  function withScrobbler(scrobblerTokens: ScrobblerTokensApi, available = true, operator = false): RunoutApi {
+    return {
+      ...connectedApi(), scrobblerTokens,
+      auth: fakeAuthApi({ session: makeSession({ providers: [{ id: 'scrobbler', available, reason: available ? null : 'disabled' }] }) }),
+      ...(operator ? { getConnection: async () => ({ status: 'synced' as const, displayName: 'Listener', username: 'listener', timezone: 'Europe/London', lastSyncedAt: '2026-12-09T12:00:00Z', features: [], operator: { expiresAt: '2026-12-09T13:00:00Z' } }) } : {}),
+    };
+  }
+
+  it('is hidden when the provider is unavailable', async () => {
+    const api: ScrobblerTokensApi = { list: async () => ({ tokens: [], apiRoot: '/api/listenbrainz/1/' }), create: async () => ({ token: 'rst_secret', item: active }), revoke: async () => {} };
+    renderApp(withScrobbler(api, false), '/settings#sources');
+    await screen.findByRole('region', { name: 'Listening sources' });
+    expect(screen.queryByRole('region', { name: 'Scrobbler apps' })).not.toBeInTheDocument();
+  });
+
+  it('shows a newly created token once and dismisses it without storing it', async () => {
+    const user = userEvent.setup();
+    const api: ScrobblerTokensApi = {
+      list: async () => ({ tokens: [], apiRoot: 'https://example.test/api/listenbrainz/1/' }),
+      create: async (name) => ({ token: 'rst_one_time_secret', item: { ...active, name } }),
+      revoke: async () => {},
+    };
+    renderApp(withScrobbler(api), '/settings#sources');
+    const panel = await screen.findByRole('region', { name: 'Scrobbler apps' });
+    await waitFor(() => expect(within(panel).getByLabelText('App name')).toBeEnabled());
+    await user.type(within(panel).getByLabelText('App name'), 'Web Scrobbler');
+    await user.click(within(panel).getByRole('button', { name: 'Create' }));
+    expect(await within(panel).findByText('rst_one_time_secret')).toBeInTheDocument();
+    expect(panel).toHaveTextContent('https://example.test/api/listenbrainz/1/');
+    expect(Object.values(localStorage)).not.toContain('rst_one_time_secret');
+    await user.click(within(panel).getByRole('button', { name: 'Dismiss' }));
+    expect(within(panel).queryByText('rst_one_time_secret')).not.toBeInTheDocument();
+  });
+
+  it('maps create errors to useful guidance', async () => {
+    const user = userEvent.setup();
+    const api: ScrobblerTokensApi = {
+      list: async () => ({ tokens: [], apiRoot: '/api/listenbrainz/1/' }),
+      create: async () => { throw new ApiError(422, 'invalid', 'invalid_name'); },
+      revoke: async () => {},
+    };
+    renderApp(withScrobbler(api), '/settings#sources');
+    const panel = await screen.findByRole('region', { name: 'Scrobbler apps' });
+    await user.type(within(panel).getByLabelText('App name'), 'A name');
+    await user.click(within(panel).getByRole('button', { name: 'Create' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('Enter a name between 1 and 60 characters');
+  });
+
+  it('orders active tokens first, shows their details, and confirms revocation', async () => {
+    const user = userEvent.setup();
+    const revoke = vi.fn(async () => {});
+    const api: ScrobblerTokensApi = {
+      list: async () => ({ tokens: [revoked, active], apiRoot: '/api/listenbrainz/1/' }),
+      create: async () => ({ token: 'rst_secret', item: active }), revoke,
+    };
+    renderApp(withScrobbler(api), '/settings#sources');
+    const panel = await screen.findByRole('region', { name: 'Scrobbler apps' });
+    const rows = await within(panel).findAllByRole('listitem');
+    const activeRow = rows[0]!;
+    const revokedRow = rows[1]!;
+    expect(activeRow).toHaveTextContent('Pano phone');
+    expect(activeRow).toHaveTextContent('Never used');
+    expect(activeRow).toHaveTextContent('0 plays');
+    expect(revokedRow).toHaveTextContent('Old browser');
+    expect(revokedRow).toHaveTextContent('Revoked 2026-12-09 12:00');
+    expect(within(revokedRow).queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
+    await user.click(within(activeRow).getByRole('button', { name: 'Revoke' }));
+    expect(within(activeRow).getByRole('group', { name: 'Revoke Pano phone' })).toHaveTextContent('plays already received stay');
+    await user.click(within(activeRow).getByRole('button', { name: 'Revoke token' }));
+    expect(revoke).toHaveBeenCalledWith(1);
+  });
+
+  it('disables creation at the cap and all controls for an operator', async () => {
+    const tokens = Array.from({ length: 10 }, (_, index) => ({ ...active, id: index + 1, name: `App ${index + 1}` }));
+    const api: ScrobblerTokensApi = {
+      list: async () => ({ tokens, apiRoot: '/api/listenbrainz/1/' }), create: async () => ({ token: 'rst_secret', item: active }), revoke: async () => {},
+    };
+    const { unmount } = renderApp(withScrobbler(api), '/settings#sources');
+    const panel = await screen.findByRole('region', { name: 'Scrobbler apps' });
+    expect(panel).toHaveTextContent('10 of 10 tokens in use');
+    expect(within(panel).getByRole('button', { name: 'Create' })).toBeDisabled();
+    unmount();
+    renderApp(withScrobbler({ ...api, list: async () => ({ tokens: [active], apiRoot: '/api/listenbrainz/1/' }) }, true, true), '/settings#sources');
+    const operatorPanel = await screen.findByRole('region', { name: 'Scrobbler apps' });
+    await within(operatorPanel).findByText('Pano phone');
+    expect(within(operatorPanel).getByLabelText('App name')).toBeDisabled();
+    expect(within(operatorPanel).getByRole('button', { name: 'Create' })).toBeDisabled();
+    expect(within(operatorPanel).getByRole('button', { name: 'Revoke' })).toBeDisabled();
   });
 });
 

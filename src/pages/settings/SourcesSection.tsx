@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import stateStyles from '../../components/states/States.module.css';
 import { ApiError } from '../../data/api';
 import { useAppData } from '../../data/AppDataContext';
-import type { Import as FileImport, LastfmSync, LastfmSyncRun, ListenbrainzSource, ListeningReviewItem, ListeningSources, SpotifyPoll, SpotifySource } from '../../data/types';
+import type { Import as FileImport, LastfmSync, LastfmSyncRun, ListenbrainzSource, ListeningReviewItem, ListeningSources, ScrobblerToken, SpotifyPoll, SpotifySource } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
 import { describeListenbrainzError } from '../../lib/listenbrainzErrors';
 import { ListenbrainzConnectForm, ListenbrainzHelp } from './ListenbrainzConnect';
@@ -78,6 +78,8 @@ export function SourcesSection() {
     && auth.data.providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
   const historyAvailable = auth.status === 'success' && auth.data?.signedIn === true
     && auth.data.providers?.some((provider) => provider.id === 'spotify_history' && provider.available);
+  const scrobblerAvailable = auth.status === 'success' && auth.data?.signedIn === true
+    && auth.data.providers?.some((provider) => provider.id === 'scrobbler' && provider.available);
   return (
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
@@ -85,9 +87,165 @@ export function SourcesSection() {
       <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
       {!spotifyHosted && <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />}
       {historyAvailable && <SpotifyHistoryPanel />}
+      {scrobblerAvailable && <ScrobblerTokensPanel />}
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
       {heldForReview(sources.data) > 0 && <ReviewPanel onChanged={sources.refresh} />}
     </>
+  );
+}
+
+const SCROBBLER_ERRORS: Record<string, string> = {
+  invalid_name: 'Enter a name between 1 and 60 characters.',
+  too_many_tokens: 'All 10 token slots are in use. Revoke one before creating another.',
+  ingestion_disabled: 'Scrobbler apps are switched off on this server.',
+  rate_limited: 'Too many tokens were created recently. Wait a while and try again.',
+  not_found: 'That token could not be found. Reload the page and try again.',
+};
+
+function ScrobblerTokensPanel() {
+  const { api, fmt, operator, timeZone } = useAppData();
+  const listing = usePolling((signal) => api.scrobblerTokens.list(signal), () => null);
+  const [name, setName] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ token: string; apiRoot: string } | null>(null);
+  const [confirming, setConfirming] = useState<number | null>(null);
+  const tokens = listing.status === 'success'
+    ? [...listing.data.tokens].sort((a, b) => Number(a.revokedAt !== null) - Number(b.revokedAt !== null)
+      || b.createdAt.localeCompare(a.createdAt) || b.id - a.id)
+    : [];
+  const activeCount = tokens.filter((token) => token.revokedAt === null).length;
+  const atCap = activeCount >= 10;
+
+  async function create() {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 60 || pending || atCap || operator || listing.status !== 'success') return;
+    setPending(true);
+    setError(null);
+    try {
+      const result = await api.scrobblerTokens.create(trimmed);
+      setCreated({ token: result.token, apiRoot: listing.data.apiRoot });
+      setName('');
+      listing.refresh();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : null;
+      setError((code && SCROBBLER_ERRORS[code]) ?? 'That token could not be created. Try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function revoke(id: number) {
+    setPending(true);
+    setError(null);
+    try {
+      await api.scrobblerTokens.revoke(id);
+      setConfirming(null);
+      listing.refresh();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : null;
+      setError((code && SCROBBLER_ERRORS[code]) ?? 'That token could not be revoked. Try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className={styles.panel} aria-labelledby="source-scrobbler-apps">
+      <span id="source-scrobbler-apps" className={styles.panelTitle}>Scrobbler apps</span>
+      <span>
+        Send plays to Runout directly from apps that support ListenBrainz, such as Pano Scrobbler (Android), Web Scrobbler
+        (browser) or multi-scrobbler. Plays go only to Runout, privately. Create one token per app.
+      </span>
+      <label className={styles.fieldLabel}>
+        App name
+        <input
+          type="text"
+          value={name}
+          minLength={1}
+          maxLength={60}
+          placeholder="Pano Scrobbler on my phone"
+          disabled={Boolean(operator) || pending || atCap || listing.status !== 'success'}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
+      <div className={styles.actions}>
+        <button type="button" className={stateStyles.primary} disabled={Boolean(operator) || pending || atCap || listing.status !== 'success' || name.trim().length === 0} onClick={create}>
+          {pending ? 'Working' : 'Create'}
+        </button>
+        {atCap && <span className={styles.note}>{activeCount} of 10 tokens in use</span>}
+      </div>
+      {created && (
+        <div className={styles.tokenBox} role="status">
+          <strong>Copy these details now</strong>
+          <TokenValue label="Token" value={created.token} />
+          <TokenValue label="API URL" value={created.apiRoot} />
+          <span>In the app&apos;s ListenBrainz settings, set the API URL to the address above and paste this token. The token is shown only now.</span>
+          <div className={styles.actions}>
+            <button type="button" className={stateStyles.secondary} onClick={() => setCreated(null)}>Dismiss</button>
+          </div>
+        </div>
+      )}
+      {error && <p className={styles.error} role="alert">{error}</p>}
+      {listing.status === 'loading' && <p className={styles.note} role="status">Loading tokens</p>}
+      {listing.status === 'error' && <p className={styles.error} role="alert">Your scrobbler tokens could not be loaded.</p>}
+      {tokens.length > 0 && (
+        <ul className={`${styles.list} ${styles.tokenList}`}>
+          {tokens.map((token) => (
+            <ScrobblerTokenRow
+              key={token.id}
+              token={token}
+              confirming={confirming === token.id}
+              disabled={Boolean(operator) || pending}
+              formatDate={(iso) => fmt.dateTime(iso, timeZone)}
+              onConfirm={() => setConfirming(token.id)}
+              onCancel={() => setConfirming(null)}
+              onRevoke={() => revoke(token.id)}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function TokenValue({ label, value }: { label: string; value: string }) {
+  return (
+    <div className={styles.tokenValue}>
+      <span>{label}</span>
+      <code>{value}</code>
+      <button type="button" className={stateStyles.secondary} aria-label={`Copy ${label}`} onClick={() => void navigator.clipboard.writeText(value)}>Copy</button>
+    </div>
+  );
+}
+
+function ScrobblerTokenRow({ token, confirming, disabled, formatDate, onConfirm, onCancel, onRevoke }: {
+  token: ScrobblerToken;
+  confirming: boolean;
+  disabled: boolean;
+  formatDate(iso: string): string;
+  onConfirm(): void;
+  onCancel(): void;
+  onRevoke(): void;
+}) {
+  return (
+    <li className={styles.tokenRow}>
+      <div className={styles.tokenDetails}>
+        <strong>{token.name}</strong>
+        <span>{token.revokedAt ? `Revoked ${formatDate(token.revokedAt)}` : token.lastUsedAt ? `Last used ${formatDate(token.lastUsedAt)}` : 'Never used'}</span>
+        <span>{token.plays === 1 ? '1 play' : `${token.plays} plays`} · Created {formatDate(token.createdAt)}</span>
+      </div>
+      {!token.revokedAt && !confirming && <button type="button" className={stateStyles.secondary} disabled={disabled} onClick={onConfirm}>Revoke</button>}
+      {confirming && (
+        <div className={`${styles.confirm} ${styles.tokenConfirm}`} role="group" aria-label={`Revoke ${token.name}`}>
+          <span>Revoke this token? The app stops sending plays; plays already received stay.</span>
+          <div className={styles.actions}>
+            <button type="button" className={styles.danger} disabled={disabled} onClick={onRevoke}>Revoke token</button>
+            <button type="button" className={stateStyles.secondary} disabled={disabled} onClick={onCancel}>Keep token</button>
+          </div>
+        </div>
+      )}
+    </li>
   );
 }
 
