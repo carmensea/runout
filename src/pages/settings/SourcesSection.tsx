@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import stateStyles from '../../components/states/States.module.css';
 import { ApiError } from '../../data/api';
 import { useAppData } from '../../data/AppDataContext';
@@ -217,7 +217,7 @@ function ImportSummary({ item }: { item: FileImport }) {
   return (
     <span>
       {count('recorded_created')} new plays, {count('recorded_linked')} matched to plays already here,{' '}
-      {count('pending_review') > 0 ? <a href="/settings#review">{count('pending_review')} for review</a> : '0 for review'}, {skipped} skipped (too short, podcasts, private sessions)
+      {count('pending_review') > 0 ? <Link to="/settings#review">{count('pending_review')} for review</Link> : '0 for review'}, {skipped} skipped (too short, podcasts, private sessions)
     </span>
   );
 }
