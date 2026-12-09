@@ -16,6 +16,7 @@ module ListeningStorage
 
   ENABLED_VALUES = %w[true 1].freeze
   KEY = :runout_listening_source
+  FILE_REMOVAL_KEY = :runout_removing_file_import
   CATALOGUE = "catalogue".freeze
   CATALOGUE_MODELS = %w[Artist Album Track ArtistAlias CatalogueReview CatalogueInference ReviewDecision CatalogueManifestEntry].freeze
 
@@ -25,6 +26,7 @@ module ListeningStorage
     case provider.to_s
     when "lastfm" then HistoryImport.enabled?
     when "spotify" then ENABLED_VALUES.include?(Rails.configuration.x.spotify_ingestion_enabled.to_s.strip.downcase)
+    when "spotify_history" then ENABLED_VALUES.include?(Rails.configuration.x.spotify_history_import_enabled.to_s.strip.downcase)
     when "listenbrainz" then ENABLED_VALUES.include?(Rails.configuration.x.listenbrainz_ingestion_enabled.to_s.strip.downcase)
     when "navidrome" then ENABLED_VALUES.include?(Rails.configuration.x.navidrome_ingestion_enabled.to_s.strip.downcase)
     when "lastfm_loved" then ENABLED_VALUES.include?(Rails.configuration.x.lastfm_loved_import_enabled.to_s.strip.downcase)
@@ -35,22 +37,28 @@ module ListeningStorage
 
   def current = ActiveSupport::IsolatedExecutionState[KEY]
 
-  # Runs the block as a write by `provider`, which must be switched on.
-  def writing_for(provider)
+  # An import can be removed with its audit entry even while uploads are paused.
+  def writing_for(provider, removing_file_import: false)
     provider = provider.to_s
-    raise DisabledError, "Storing #{provider} listening history is disabled" unless enabled?(provider)
+    removing = removing_file_import && provider == "spotify_history"
+    raise DisabledError, "Storing #{provider} listening history is disabled" unless removing || enabled?(provider)
 
     previous = current
+    previous_removing = ActiveSupport::IsolatedExecutionState[FILE_REMOVAL_KEY]
     begin
       ActiveSupport::IsolatedExecutionState[KEY] = provider
+      ActiveSupport::IsolatedExecutionState[FILE_REMOVAL_KEY] = removing
       yield
     ensure
       ActiveSupport::IsolatedExecutionState[KEY] = previous
+      ActiveSupport::IsolatedExecutionState[FILE_REMOVAL_KEY] = previous_removing
     end
   end
 
   # `model`: the class about to be written, when known (HistoryStorage passes it).
   def writable?(model = nil)
+    return model == ReviewDecision if ActiveSupport::IsolatedExecutionState[FILE_REMOVAL_KEY]
+
     return true if HistoryImport.enabled?
     return false unless current.present? && enabled?(current)
 

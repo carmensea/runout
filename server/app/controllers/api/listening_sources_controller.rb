@@ -42,10 +42,13 @@ module Api
       render json: Listening::SourceStatus.for(Current.user)
     end
 
-    # POST /api/listening-sources/listenbrainz { token }: verifies the token once with ListenBrainz,
+    # POST /api/listening-sources/listenbrainz { token, acknowledged }: verifies the token once with ListenBrainz,
     # binds the username to this account, and forgets the token (Listenbrainz::Account).
     def connect_listenbrainz
       return render(json: { error: "ingestion_disabled" }, status: :conflict) unless ListeningStorage.enabled?("listenbrainz")
+      unless params[:acknowledged] == true
+        return render json: { error: "acknowledgement_required" }, status: :unprocessable_content
+      end
       return render(json: { error: "invalid_token" }, status: :unprocessable_content) if params[:token].to_s.strip.empty?
 
       Listenbrainz::Account.new.connect!(user: Current.user, token: params[:token])

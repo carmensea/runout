@@ -8,6 +8,8 @@ Rails.application.routes.draw do
     get "auth/spotify", to: "spotify_auth#start", as: :spotify_connect
     get "auth/spotify/begin", to: "spotify_auth#begin_flow", as: :spotify_begin
     get "auth/spotify/callback", to: "spotify_auth#callback", as: :spotify_callback
+    post "imports/spotify-history", to: "file_imports#create"
+    resources :imports, controller: "file_imports", only: %i[index show destroy]
     get "listening-sources", to: "listening_sources#index", as: :listening_sources
     post "listening-sources/spotify/disconnect", to: "listening_sources#disconnect", as: :spotify_disconnect
     post "listening-sources/spotify/sync", to: "listening_sources#sync", as: :spotify_sync

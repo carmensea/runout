@@ -30,7 +30,18 @@ module Listening
     LOCK = "history:%s".freeze
     RETAGGED_RETRY_PROVIDERS = %w[navidrome].freeze
 
-    def initialize(source, now: -> { Time.current })
+    def self.lock_history!(user_id)
+      ApplicationRecord.connection.execute(ApplicationRecord.sanitize_sql_array(
+        [ "SELECT pg_advisory_xact_lock(hashtext(?))", format(LOCK, user_id) ]
+      ))
+    end
+
+    def initialize(source, now: -> { Time.current }, file_import: nil)
+      if file_import && [ file_import.user_id, file_import.listening_source_id, file_import.provider ] != [ source.user_id, source.id, source.provider ]
+        raise ArgumentError, "file import is for a different listening source"
+      end
+
+      @file_import = file_import
       @source = source
       @now = now
     end
@@ -45,7 +56,7 @@ module Listening
 
       ListeningStorage.writing_for(@source.provider) do
         ApplicationRecord.transaction do
-          lock!
+          self.class.lock_history!(@source.user_id)
           existing = ListeningObservation.find_by(listening_source_id: @source.id, source_event_id: event.source_event_id)
           if existing then seen!(existing, event)
           elsif (earlier = retry_candidate(event))
@@ -57,10 +68,6 @@ module Listening
     end
 
     private
-
-    def lock!
-      ApplicationRecord.connection.execute(ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(hashtext(?))", format(LOCK, @source.user_id) ]))
-    end
 
     def add!(event)
       variant = variant_for(event)
@@ -97,7 +104,7 @@ module Listening
         reported_at: event.reported_at, reported_at_raw: event.reported_at_raw, timestamp_kind: event.timestamp_kind,
         duration_ms: event.duration_ms, name_variant: variant, provider_track_id: event.provider_track_id,
         provider_album_id: event.provider_album_id, provider_artist_ids: Array(event.provider_artist_ids), isrc: event.isrc,
-        context: event.context, scrobble: scrobble, link_state: state, linked_by: state == "linked" ? "rule" : nil,
+        context: event.context, file_import: @file_import, scrobble: scrobble, link_state: state, linked_by: state == "linked" ? "rule" : nil,
         match_evidence: decision.evidence, received_at: now, last_seen_at: now
       )
       Result.new(outcome: state.to_sym, observation: observation)

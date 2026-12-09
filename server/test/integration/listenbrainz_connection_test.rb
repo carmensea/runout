@@ -29,8 +29,8 @@ class ListenbrainzConnectionTest < ActionDispatch::IntegrationTest
     [ user, token ]
   end
 
-  def connect(token)
-    post "/api/listening-sources/listenbrainz", params: { token: token }, headers: same_origin_headers, as: :json
+  def connect(token, acknowledged: true)
+    post "/api/listening-sources/listenbrainz", params: { token: token, acknowledged: acknowledged }, headers: same_origin_headers, as: :json
   end
 
   test "a valid token binds the ListenBrainz username and is not kept; the response and the source carry no token" do
@@ -45,8 +45,25 @@ class ListenbrainzConnectionTest < ActionDispatch::IntegrationTest
     assert_not_includes response.body, "lb-secret-token"
     source = ListeningSource.find_by!(provider: "listenbrainz", external_account_id: "dana_lb")
     assert_nil source.credentials, "the token is discarded after verification"
+    assert_not_nil source.public_data_acknowledged_at
+    assert_equal source.public_data_acknowledged_at.iso8601, json.dig("listenbrainz", "acknowledgedAt")
     assert_requested(:get, VALIDATE, headers: { "User-Agent" => Listenbrainz::Client.user_agent })
     assert_equal "[FILTERED]", ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters).filter("token" => "lb-secret-token")["token"], "the request parameter never reaches the logs"
+  end
+
+  test "the public-data acknowledgement must be a JSON boolean before token verification" do
+    _, session = invite!("Dana")
+    cookies[Authentication::COOKIE_NAME] = session
+    stub_validate("lb-secret-token", user_name: "dana_lb")
+
+    post "/api/listening-sources/listenbrainz", params: { token: "lb-secret-token" }, headers: same_origin_headers, as: :json
+    assert_equal [ 422, "acknowledgement_required" ], [ response.status, json["error"] ]
+    [ false, "true" ].each do |value|
+      connect("lb-secret-token", acknowledged: value)
+      assert_equal [ 422, "acknowledgement_required" ], [ response.status, json["error"] ]
+    end
+    assert_empty ListeningSource.all
+    assert_not_requested(:get, VALIDATE)
   end
 
   test "an invalid token, an empty token, and the flag being off are refused without creating anything" do
@@ -109,7 +126,11 @@ class ListenbrainzConnectionTest < ActionDispatch::IntegrationTest
     assert_response :not_found
 
     stub_validate("lb-token-2", user_name: "dana_lb")
-    connect("lb-token-2")
+    previous_ack = source.public_data_acknowledged_at
+    travel 1.minute do
+      connect("lb-token-2")
+    end
+    assert_operator source.reload.public_data_acknowledged_at, :>, previous_ack
     assert_response :ok
     assert_equal 1, ListeningSource.count, "the same source, reconnected"
     assert_equal [ "connected", nil ], source.reload.values_at(:state, :disconnected_at)

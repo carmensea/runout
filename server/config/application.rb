@@ -126,6 +126,10 @@ module Runout
     config.x.metadata_enrichment_enabled = ENV.fetch("METADATA_ENRICHMENT_ENABLED", "false")
     # Storing plays reported by Spotify (ListeningStorage, docs/spotify-plan.md). Off unless exactly
     # "true" or "1"; connecting an account and read-only checks don't need it.
+    config.x.spotify_history_import_enabled = ENV.fetch("SPOTIFY_HISTORY_IMPORT_ENABLED", "false")
+    config.x.spotify_history_min_ms = 30_000
+    config.x.file_imports_root = ENV["FILE_IMPORTS_ROOT"].presence || Rails.root.join("storage", "imports")
+
     config.x.spotify_ingestion_enabled = ENV.fetch("SPOTIFY_INGESTION_ENABLED", "false")
     # ListenBrainz as a listening source (docs/listenbrainz-spotify-feasibility.md): off unless "true"
     # or "1". While off, accounts cannot be connected and nothing is read or stored.

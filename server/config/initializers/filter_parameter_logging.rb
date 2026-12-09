@@ -8,7 +8,7 @@ Rails.application.config.filter_parameters += [
   :sk, :api_sig, :api_key, :session_key, :credentials, :state, :code,
   :access_token, :refresh_token, :credential, :note,
   # Listens submitted to the ListenBrainz-compatible API: what was played stays out of the log.
-  :track_metadata,
+  :track_metadata, :files,
   # Music diary: a person's own words never reach the log.
   :body, :rememberedLabel, :remembered_label
 ]

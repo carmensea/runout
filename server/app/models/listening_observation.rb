@@ -11,6 +11,7 @@ class ListeningObservation < ApplicationRecord
 
   belongs_to :user
   belongs_to :listening_source
+  belongs_to :file_import, optional: true
   belongs_to :name_variant
   belongs_to :scrobble, optional: true
 

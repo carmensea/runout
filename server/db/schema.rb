@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -148,6 +148,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
     t.check_constraint "kind::text = ANY (ARRAY['ambiguous'::character varying, 'possible_match'::character varying]::text[])", name: "catalogue_reviews_kind"
     t.check_constraint "level::text = ANY (ARRAY['artist'::character varying, 'album'::character varying, 'track'::character varying]::text[])", name: "catalogue_reviews_level"
     t.check_constraint "state::text = ANY (ARRAY['open'::character varying, 'resolved'::character varying, 'dismissed'::character varying, 'superseded'::character varying]::text[])", name: "catalogue_reviews_state"
+  end
+
+  create_table "file_imports", force: :cascade do |t|
+    t.uuid "user_id", null: false
+    t.bigint "listening_source_id", null: false
+    t.string "provider", null: false
+    t.string "state", null: false
+    t.text "original_filename", null: false
+    t.bigint "byte_size", null: false
+    t.text "sha256", null: false
+    t.jsonb "counts", default: {}, null: false
+    t.string "error_code"
+    t.datetime "started_at"
+    t.datetime "finished_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["listening_source_id"], name: "index_file_imports_on_listening_source_id"
+    t.index ["user_id", "provider", "sha256"], name: "index_file_imports_on_user_id_and_provider_and_sha256", unique: true
+    t.index ["user_id"], name: "index_file_imports_on_user_id"
+    t.check_constraint "char_length(original_filename) <= 255", name: "file_imports_filename_length"
+    t.check_constraint "provider::text = 'spotify_history'::text", name: "file_imports_provider"
+    t.check_constraint "state::text = ANY (ARRAY['received'::text, 'parsing'::text, 'done'::text, 'failed'::text])", name: "file_imports_state"
   end
 
   create_table "genre_classifications", force: :cascade do |t|
@@ -438,6 +460,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
     t.jsonb "later_values"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "file_import_id"
+    t.index ["file_import_id"], name: "index_listening_observations_on_file_import_id"
     t.index ["listening_source_id", "source_event_id"], name: "index_listening_observations_identity", unique: true
     t.index ["listening_source_id"], name: "index_listening_observations_on_listening_source_id"
     t.index ["name_variant_id"], name: "index_listening_observations_on_name_variant_id"
@@ -448,7 +472,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
     t.index ["user_id"], name: "index_listening_observations_on_user_id"
     t.check_constraint "(link_state::text = ANY (ARRAY['pending_review'::text, 'duplicate'::text])) = (scrobble_id IS NULL)", name: "listening_observations_scrobble"
     t.check_constraint "link_state::text = ANY (ARRAY['created'::text, 'linked'::text, 'pending_review'::text, 'duplicate'::text])", name: "listening_observations_link_state"
-    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text])", name: "listening_observations_provider"
+    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text, 'spotify_history'::text])", name: "listening_observations_provider"
   end
 
   create_table "listening_polls", force: :cascade do |t|
@@ -509,12 +533,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
     t.jsonb "now_playing"
     t.datetime "now_playing_at"
     t.datetime "now_playing_until"
+    t.timestamptz "public_data_acknowledged_at"
     t.index ["ingest_token_digest"], name: "index_listening_sources_on_ingest_token_digest", unique: true, where: "(ingest_token_digest IS NOT NULL)"
     t.index ["provider", "external_account_id"], name: "index_listening_sources_on_provider_and_external_account_id", unique: true
     t.index ["user_id", "provider"], name: "index_listening_sources_on_user_id_and_provider"
     t.index ["user_id"], name: "index_listening_sources_on_user_id"
     t.check_constraint "backfill_state::text = ANY (ARRAY['running'::text, 'done'::text])", name: "listening_sources_backfill_state"
-    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text])", name: "listening_sources_provider"
+    t.check_constraint "provider::text = ANY (ARRAY['spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'lastfm'::text, 'spotify_history'::text])", name: "listening_sources_provider"
     t.check_constraint "state::text = ANY (ARRAY['connected'::character varying, 'needs_reauth'::character varying, 'disconnected'::character varying]::text[])", name: "listening_sources_state"
   end
 
@@ -822,7 +847,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
     t.index ["user_id", "played_at", "seq"], name: "index_scrobbles_identity", unique: true
     t.index ["user_id", "removed_at"], name: "index_scrobbles_on_user_id_and_removed_at", where: "(removed_at IS NOT NULL)"
     t.check_constraint "seq >= 0", name: "scrobbles_seq_non_negative"
-    t.check_constraint "source::text = ANY (ARRAY['lastfm'::text, 'spotify'::text, 'listenbrainz'::text, 'navidrome'::text])", name: "scrobbles_source"
+    t.check_constraint "source::text = ANY (ARRAY['lastfm'::text, 'spotify'::text, 'listenbrainz'::text, 'navidrome'::text, 'spotify_history'::text])", name: "scrobbles_source"
   end
 
   create_table "sessions", force: :cascade do |t|
@@ -1016,6 +1041,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
   add_foreign_key "catalogue_reviews", "catalogue_inferences", column: "inference_id"
   add_foreign_key "catalogue_reviews", "name_variants", on_delete: :cascade
   add_foreign_key "catalogue_reviews", "users", column: "decided_by_id", on_delete: :nullify
+  add_foreign_key "file_imports", "listening_sources", on_delete: :cascade
+  add_foreign_key "file_imports", "users", on_delete: :cascade
   add_foreign_key "genres", "genres", column: "parent_id"
   add_foreign_key "identities", "users", on_delete: :cascade
   add_foreign_key "import_runs", "users", on_delete: :cascade
@@ -1034,6 +1061,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000001) do
   add_foreign_key "listening_gaps", "listening_polls", on_delete: :nullify
   add_foreign_key "listening_gaps", "listening_sources", on_delete: :cascade
   add_foreign_key "listening_gaps", "users", on_delete: :cascade
+  add_foreign_key "listening_observations", "file_imports", on_delete: :nullify
   add_foreign_key "listening_observations", "listening_sources", on_delete: :cascade
   add_foreign_key "listening_observations", "name_variants"
   add_foreign_key "listening_observations", "scrobbles"

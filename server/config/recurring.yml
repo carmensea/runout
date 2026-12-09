@@ -10,6 +10,10 @@
 #     schedule: at 5am every day
 
 production:
+  file_imports_cleanup:
+    class: FileImportsCleanupJob
+    queue: default
+    schedule: every day at 3am
   rate_limit_counters_cleanup:
     class: RateLimitCountersCleanupJob
     schedule: every hour
@@ -79,6 +83,10 @@ production:
 # The same entries for a supervised local import (docs/real-import-runbook.md). They run only while
 # bin/jobs runs in development with QUEUE_DATABASE_URL set, and do nothing while storage is off.
 development:
+  file_imports_cleanup:
+    class: FileImportsCleanupJob
+    queue: default
+    schedule: every day at 3am
   rate_limit_counters_cleanup:
     class: RateLimitCountersCleanupJob
     schedule: every hour

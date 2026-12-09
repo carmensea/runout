@@ -18,6 +18,7 @@ class User < ApplicationRecord
   has_many :reconciliation_disputes, dependent: nil
   has_many :review_decisions, dependent: nil
   has_many :listening_sources, dependent: nil # deleted with the user by the database
+  has_many :file_imports, dependent: nil # deleted with the user by the database
   has_many :listening_observations, dependent: nil
   has_many :loved_tracks, dependent: nil # deleted with the user by the database
   has_many :memories, dependent: nil # deleted with the user by the database

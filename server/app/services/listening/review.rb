@@ -67,7 +67,7 @@ module Listening
     def decide(observation, by, at: nil, source: "person", **details)
       ListeningStorage.writing_for(observation.provider) do
         ApplicationRecord.transaction do
-          ApplicationRecord.connection.execute(ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(hashtext(?))", format(Recorder::LOCK, observation.user_id) ]))
+          Recorder.lock_history!(observation.user_id)
           o = ListeningObservation.lock.find(observation.id)
           raise Invalid, "already decided" unless o.link_state == "pending_review"
 

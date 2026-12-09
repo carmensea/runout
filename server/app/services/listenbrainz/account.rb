@@ -26,7 +26,7 @@ module Listenbrainz
         raise AccountTaken, "this ListenBrainz account is connected to another Runout account" if source && source.user_id != user.id
 
         source ||= ListeningSource.new(user: user, provider: "listenbrainz", external_account_id: username, connected_at: now)
-        source.update!(display_name: username, state: "connected", credentials: nil, scopes: nil, disconnected_at: nil,
+        source.update!(public_data_acknowledged_at: now, display_name: username, state: "connected", credentials: nil, scopes: nil, disconnected_at: nil,
                        last_error: nil, last_error_at: nil, next_poll_at: nil, consecutive_failures: 0,
                        connected_at: source.state == "disconnected" ? now : source.connected_at)
         source

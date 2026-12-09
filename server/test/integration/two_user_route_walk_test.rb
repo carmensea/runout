@@ -13,12 +13,12 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
   include ActiveJob::TestHelper
   include SpotifyPlaylistHelpers
 
-  # Every user-scoped GET route, with the parameters it needs. :shared, :own and :other are replaced
-  # by track keys below, and :playlist_id by Alice's playlist ID.
+  # Every user-scoped GET route, with placeholders for each account's track keys and record IDs.
   WALK = [
     "/api/connection", "/api/session", "/api/overview", "/api/search?q=Song", "/api/search?q=%{other_marker}",
     "/api/calendar", "/api/plays?period=all", "/api/on-this-day?date=2020-05-01", "/api/genres/rock",
     "/api/loved-tracks", "/api/import", "/api/sync", "/api/reviews", "/api/listening-sources",
+    "/api/imports", "/api/imports/%{own_import_id}", "/api/imports/%{other_import_id}",
     "/api/listening-sources/reviews", "/api/passkeys", "/api/sessions", "/api/memories", "/api/memories?q=marker",
     "/api/artists", "/api/artists/%{own_artist}", "/api/artists/%{other_artist}",
     "/api/tracks", "/api/albums/%{own_album}", "/api/albums/%{other_album}",
@@ -36,7 +36,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
   }.freeze
 
   setup do
-    @flags = %i[passkeys_enabled].index_with { Rails.configuration.x.public_send(_1) }
+    @flags = %i[passkeys_enabled spotify_history_import_enabled].index_with { Rails.configuration.x.public_send(_1) }
     Rails.configuration.x.passkeys_enabled = "true"
     @alice = seed!("Alice", "AliceOnly", at: Time.utc(2020, 5, 1, 20))
     @bob = seed!("Bob", "BobOnly", at: Time.utc(2021, 6, 2, 21))
@@ -80,7 +80,8 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
     WALK.map do |template|
       path = format(template, shared: me[:shared], own: me[:own], other: other[:own], other_marker: other[:marker],
                               playlist_id: @playlist.id, own_artist: me[:artist], other_artist: other[:artist],
-                              own_album: me[:album], other_album: other[:album])
+                              own_album: me[:album], other_album: other[:album],
+                              own_import_id: me[:file_import].id, other_import_id: other[:file_import].id)
       get path
       [ path, response.status, response.body ]
     end
@@ -88,9 +89,16 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
 
   test "every user-scoped GET route answers each account with its own data only" do
     enable_playlist_import("alice", "bob")
+    Rails.configuration.x.spotify_history_import_enabled = "true"
     [ @alice, @bob ].each do |account|
-      username = account[:user].display_name.downcase
-      account[:user].create_lastfm_identity!(uid: username, username: username)
+      user = account[:user]
+      username = user.display_name.downcase
+      user.create_lastfm_identity!(uid: username, username: username)
+      account[:file_import] = ListeningStorage.writing_for(FileImport::PROVIDER) do
+        source = user.listening_sources.create!(provider: FileImport::PROVIDER, external_account_id: "file:#{user.id}", connected_at: Time.current)
+        user.file_imports.create!(listening_source: source, provider: FileImport::PROVIDER, state: "done",
+                                  original_filename: "#{account[:marker]}.json", byte_size: 2, sha256: Digest::SHA256.hexdigest("[]"))
+      end
     end
     user = @alice[:user]
     source = connect_spotify(user)
@@ -154,6 +162,14 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
       assert_equal 1, json["sessions"].size
       get "/api/passkeys"
       assert_equal [ "#{me[:marker]} key" ], json["passkeys"].map { _1["nickname"] }
+      get "/api/imports"
+      assert_response :ok
+      assert_equal [ me[:file_import].id ], json.fetch("imports").pluck("id")
+      get "/api/imports/#{me[:file_import].id}"
+      assert_response :ok
+      assert_equal me[:file_import].id, json.fetch("id")
+      get "/api/imports/#{other[:file_import].id}"
+      assert_response :not_found
 
       alice = me == @alice
       get "/api/spotify_playlists"
@@ -233,7 +249,7 @@ class TwoUserRouteWalkTest < ActionDispatch::IntegrationTest
 
   test "every user-scoped GET route is walked or exempt with a reason" do
     walked = WALK.map do |path|
-      path.split("?").first.delete_suffix(".csv").sub("%{playlist_id}", ":id")
+      path.split("?").first.delete_suffix(".csv").sub(/%\{\w+_id\}/, ":id")
         .sub(/%\{\w+\}/, ":key").sub(%r{/genres/rock\z}, "/genres/:slug")
     end
     routes = Rails.application.routes.routes.filter_map do |route|

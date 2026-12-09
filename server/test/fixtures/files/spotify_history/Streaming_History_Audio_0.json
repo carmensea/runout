@@ -1,0 +1,24 @@
+[
+  {
+    "ts": "2025-02-03T12:00:45Z",
+    "ms_played": 45000,
+    "master_metadata_track_name": "Paper Observatory",
+    "master_metadata_album_artist_name": "The Imaginary Sextant",
+    "master_metadata_album_album_name": "Blueprints for the Moon",
+    "spotify_track_uri": "spotify:track:SyntheticTrack1",
+    "reason_start": "trackdone",
+    "reason_end": "endplay",
+    "shuffle": false,
+    "skipped": true,
+    "offline": true,
+    "ip_addr": "192.0.2.41",
+    "ip_addr_decrypted": "192.0.2.42",
+    "user_agent": "SyntheticPrivacyAgent",
+    "user_agent_decrypted": "SyntheticDecryptedAgent",
+    "conn_country": "XZ",
+    "platform": "SyntheticPrivacyPlatform",
+    "username": "synthetic-private-username",
+    "offline_timestamp": 1738584045,
+    "incognito_mode": false
+  }
+]

@@ -12,7 +12,7 @@ module Listening
   # - `mbids`: MusicBrainz IDs the provider read from the file's own tags (Navidrome), as
   #   { artist_mbid:, track_mbid:, album_mbid: }; they go on the name variant like Last.fm's and the
   #   catalogue matcher decides whether to trust them. Nil for providers that send none.
-  # - `duration_ms` is the track's length as the provider reports it, never time listened.
+  # - `duration_ms` is the provider's track length or, for Spotify history files, the time played.
   Event = Data.define(:provider, :source_event_id, :reported_at, :reported_at_raw, :timestamp_kind, :duration_ms,
                       :artist_name, :track_name, :album_name, :provider_track_id, :provider_album_id, :provider_artist_ids,
                       :isrc, :context, :mbids) do
@@ -29,6 +29,7 @@ module Listening
     # measured against real plays before ingestion is switched on (docs/spotify-plan.md §4). The
     # candidate window covers both readings.
     "spotify_played_at" => { meaning: "Spotify played_at (documented as when the track was played; believed to be the end of playback)" },
+    "spotify_history_end" => { meaning: "end of playback from Spotify Extended Streaming History" },
     # ListenBrainz listens from scrobblers (Pano, Web Scrobbler): when the track started, to the
     # second. Linked to other providers' plays by start time (Listening::CrossSource).
     "listen_started_at" => { meaning: "start of the play, second precision, as the scrobbler submitted it" },

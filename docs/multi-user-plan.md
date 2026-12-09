@@ -320,3 +320,42 @@ deprecated. `LASTFM_ALLOWED_USERNAME` still controls Last.fm sign-in.
 
 Request rate-limit counters are keyed by HMAC-SHA256, shared across application processes,
 and survive restarts. An hourly job removes counters that expired more than an hour ago.
+
+## B2a · Spotify Extended Streaming History
+
+A signed-in account can upload JSON files from Spotify's Extended Streaming History export, or a ZIP
+containing them, through `POST /api/imports/spotify-history`. `SPOTIFY_HISTORY_IMPORT_ENABLED` defaults
+off. The importer runs in personal and hosted mode without Spotify API credentials. Each JSON file
+has its own import status and SHA-256, including when uploaded as part of a ZIP. Only the matching
+audio filenames in a ZIP are processed. Each import from that ZIP reports the archive's ignored
+entry count.
+
+Each track played for at least 30 seconds by default qualifies. Private sessions, podcast and
+audiobook entries, short plays, and malformed entries are counted separately. The importer uses
+Spotify's end timestamp and time played to estimate the start, and uses the existing one-second
+tolerance for matching Spotify end timestamps and track IDs. A new play counts once. Another source's
+matching play gets an observation, ambiguous matches go to review, and overlapping files report
+existing observations as seen. The first import that recorded an observation owns it.
+
+The parsed history drops IP addresses, country, platform, user agents, incognito flags, offline
+timestamps and usernames. The raw export is stored privately while queued or parsing, removed on
+success, and kept for up to seven days plus the daily cleanup interval on failure. Deleting an
+import removes its observations. For plays created by that import, a surviving observation keeps
+the play present. A file-only play is marked removed, and the removal is audited. Listing, viewing, and removing imports stay available when uploads are off.
+
+ListenBrainz connection and reconnection require the account holder's public-data acknowledgement.
+The connection status includes the time they acknowledged it.
+
+### Owner runbook for an approved trial
+
+With the owner's explicit approval, apply the migrations forward and enable
+`SPOTIFY_HISTORY_IMPORT_ENABLED` for both the web process and the job worker in the approved
+environment. Give both processes the same private storage directory using `FILE_IMPORTS_ROOT`
+(`config.x.file_imports_root`, default `storage/imports`). Keep that directory outside public serving and backups.
+
+Sign in as the owner and POST the approved export as multipart `files[]` using the signed-in,
+same-origin API session. Check the returned IDs with `GET /api/imports/:id`. Review the counts for
+created, linked, seen, skipped, and pending review entries. Re-upload the same file and confirm the
+response returns the same ID. Check any pending matches in listening-source review. Turn the flag
+off when the approved trial ends. Deleting an import or changing real listening history requires
+separate owner approval.

@@ -6,7 +6,8 @@ module Providers
       entry("spotify", spotify_reason),
       entry("lastfm", ("not_configured" unless Lastfm::Config.configured?)),
       entry("listenbrainz", disabled_reason("listenbrainz")),
-      entry("navidrome", disabled_reason("navidrome"))
+      entry("navidrome", disabled_reason("navidrome")),
+      entry("spotify_history", disabled_reason("spotify_history"))
     ]
   end
 
