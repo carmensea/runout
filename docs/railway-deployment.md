@@ -328,7 +328,8 @@ failure logs the step name only. `deploy/backup/test.sh` runs all of this in CI,
 **Schema gotcha:** a check constraint written `column IN ('a', 'b')` on a string column is deparsed
 differently after `pg_restore`, so the job's schema comparison fails on the first backup after such a
 migration (it did on 2026-11-04 for `loved_tracks`). Write `column::text IN ('a', 'b')` instead; that form
-survives a restore unchanged.
+survives a restore unchanged. CI's "Schema survives a restore" job refuses the unsafe form whichever
+PostgreSQL 18 release it runs on (`deploy/backup/schema_restore_check.sh`).
 
 **Retention:** the newest 30 backups, plus the newest of each older month for 12 months.
 
