@@ -8,7 +8,7 @@ import { connectedApi, fakeAuthApi, makeSession } from '../../test/fixtures';
 import { renderApp } from '../../test/renderApp';
 
 function account(overrides: Partial<AdminAccount> = {}): AdminAccount {
-  return { id: 1, displayName: 'Dana', role: 'admin', features: ['memories'], createdAt: '2026-12-01T12:00:00Z', lastActiveAt: '2026-12-07T12:00:00Z', passkeys: 2, recoveryCodesLeft: 8, invitedBy: 'Owner', ...overrides };
+  return { id: '6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f', displayName: 'Dana', role: 'admin', features: ['memories'], createdAt: '2026-12-01T12:00:00Z', lastActiveAt: '2026-12-07T12:00:00Z', passkeys: 2, recoveryCodesLeft: 8, invitedBy: 'Owner', ...overrides };
 }
 
 function invitation(overrides: Partial<Invitation> = {}): Invitation {
@@ -77,7 +77,7 @@ describe('Settings administration', () => {
     await user.click(await screen.findByRole('button', { name: 'Admin' }));
     const confirm = screen.getByRole('group', { name: 'Confirm role change' });
     await user.click(within(confirm).getByRole('button', { name: 'Confirm' }));
-    await waitFor(() => expect(admin.calls).toContain('role:1:member'));
+    await waitFor(() => expect(admin.calls).toContain('role:6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f:member'));
 
     const blocked = fakeAdmin({ setRole: async () => { throw new ApiError(409, 'last', 'last_admin'); } });
     renderApp(adminApi(blocked), '/settings#administration');
@@ -93,7 +93,7 @@ describe('Settings administration', () => {
     const admin = fakeAdmin();
     renderApp(adminApi(admin), '/settings#administration');
     await user.click(await screen.findByRole('checkbox', { name: 'Last.fm sync' }));
-    await waitFor(() => expect(admin.calls).toContain('feature:1:lastfm_sync:true'));
+    await waitFor(() => expect(admin.calls).toContain('feature:6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f:lastfm_sync:true'));
     await user.type(screen.getByLabelText('Private note (optional)'), 'Beta friend');
     await user.click(screen.getByRole('button', { name: 'Create invitation' }));
     expect(await screen.findByText('ABCD-EFGH-IJKL-MNOP')).toBeInTheDocument();

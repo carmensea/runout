@@ -46,7 +46,8 @@ export interface ProviderAvailability {
 }
 
 export interface AdminAccount {
-  id: number;
+  /** A UUID. */
+  id: string;
   displayName: string;
   role: 'member' | 'admin';
   features: string[];

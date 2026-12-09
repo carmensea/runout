@@ -82,8 +82,8 @@ export interface AuthApi {
 
 export interface AdminApi {
   accounts(signal?: AbortSignal): Promise<AdminAccount[]>;
-  setRole(id: number, role: AdminAccount['role']): Promise<AdminAccount>;
-  setFeature(id: number, feature: string, enabled: boolean): Promise<AdminAccount>;
+  setRole(id: string, role: AdminAccount['role']): Promise<AdminAccount>;
+  setFeature(id: string, feature: string, enabled: boolean): Promise<AdminAccount>;
   invitations(signal?: AbortSignal): Promise<Invitation[]>;
   createInvitation(note: string, days: number): Promise<{ invitation: Invitation; code: string }>;
   revokeInvitation(id: number): Promise<void>;
