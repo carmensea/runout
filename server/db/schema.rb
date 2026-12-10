@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_000003) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -168,8 +168,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000003) do
     t.index ["user_id", "provider", "sha256"], name: "index_file_imports_on_user_id_and_provider_and_sha256", unique: true
     t.index ["user_id"], name: "index_file_imports_on_user_id"
     t.check_constraint "char_length(original_filename) <= 255", name: "file_imports_filename_length"
-    t.check_constraint "provider::text = 'spotify_history'::text", name: "file_imports_provider"
+    t.check_constraint "provider::text = ANY (ARRAY['spotify_history'::text, 'listenbrainz'::text])", name: "file_imports_provider"
     t.check_constraint "state::text = ANY (ARRAY['received'::text, 'parsing'::text, 'done'::text, 'failed'::text])", name: "file_imports_state"
+  end
+
+  create_table "file_import_attestations", force: :cascade do |t|
+    t.bigint "file_import_id", null: false
+    t.bigint "listening_observation_id", null: false
+    t.index ["file_import_id", "listening_observation_id"], name: "index_file_import_attestations_identity", unique: true
+    t.index ["file_import_id"], name: "index_file_import_attestations_on_file_import_id"
+    t.index ["listening_observation_id"], name: "index_file_import_attestations_on_listening_observation_id"
   end
 
   create_table "genre_classifications", force: :cascade do |t|
@@ -465,7 +473,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000003) do
     t.index ["listening_source_id", "source_event_id"], name: "index_listening_observations_identity", unique: true
     t.index ["listening_source_id"], name: "index_listening_observations_on_listening_source_id"
     t.index ["name_variant_id"], name: "index_listening_observations_on_name_variant_id"
-    t.index ["scrobble_id", "provider"], name: "index_listening_observations_one_per_provider", unique: true, where: "(scrobble_id IS NOT NULL)"
+    t.index ["scrobble_id", "listening_source_id"], name: "index_listening_observations_one_per_source", unique: true, where: "(scrobble_id IS NOT NULL)"
     t.index ["scrobble_id"], name: "index_listening_observations_on_scrobble_id"
     t.index ["user_id", "link_state"], name: "index_listening_observations_on_user_id_and_link_state"
     t.index ["user_id", "reported_at"], name: "index_listening_observations_on_user_id_and_reported_at"
@@ -1056,6 +1064,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_000003) do
   add_foreign_key "catalogue_reviews", "catalogue_inferences", column: "inference_id"
   add_foreign_key "catalogue_reviews", "name_variants", on_delete: :cascade
   add_foreign_key "catalogue_reviews", "users", column: "decided_by_id", on_delete: :nullify
+  add_foreign_key "file_import_attestations", "file_imports", on_delete: :cascade
+  add_foreign_key "file_import_attestations", "listening_observations", on_delete: :cascade
   add_foreign_key "file_imports", "listening_sources", on_delete: :cascade
   add_foreign_key "file_imports", "users", on_delete: :cascade
   add_foreign_key "genres", "genres", column: "parent_id"

@@ -1,44 +1,9 @@
-require "fileutils"
-require "tempfile"
-
 module SpotifyHistory
   module RawFiles
     module_function
-
-    def path(import)
-      File.join(Rails.configuration.x.file_imports_root, import.user_id, "#{import.id}.json")
-    end
-
-    def write(import, input)
-      target = path(import)
-      dir = File.dirname(target)
-      FileUtils.mkdir_p(dir, mode: 0o700)
-      Tempfile.create("upload", dir, binmode: true) do |temp|
-        input.rewind
-        IO.copy_stream(input, temp)
-        temp.close
-        File.rename(temp.path, target)
-      end
-    end
-
-    # Cascaded imports and abandoned uploads have no row to drive retention.
-    def remove_orphans
-      root = Rails.configuration.x.file_imports_root.to_s
-      Dir.glob("*/*.json", base: root).each do |relative|
-        user_id, filename = relative.split("/")
-        next unless user_id.match?(/\A[0-9a-f-]{36}\z/) && filename.match?(/\A[0-9]+\.json\z/)
-
-        target = File.join(root, relative)
-        File.unlink(target) if File.mtime(target) <= 7.days.ago && !FileImport.exists?(user_id: user_id, id: File.basename(filename, ".json"))
-      rescue Errno::ENOENT
-        next
-      end
-    end
-
-    def remove(import)
-      File.unlink(path(import))
-    rescue Errno::ENOENT
-      nil
-    end
+    def path(import) = FileImports::RawFiles.path(import)
+    def write(import, input) = FileImports::RawFiles.write(import, input)
+    def remove_orphans = FileImports::RawFiles.remove_orphans
+    def remove(import) = FileImports::RawFiles.remove(import)
   end
 end

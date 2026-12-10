@@ -64,6 +64,10 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
   `SPOTIFY_HISTORY_IMPORT_ENABLED` defaults off. Don't switch it on in a deployed environment
   or import a real account's files without the owner's explicit approval. Imported plays are real
   listening data: never delete or rewrite them without approval.
+- **ListenBrainz export import stays off until the owner switches it on.**
+  `LISTENBRAINZ_IMPORT_ENABLED` defaults off independently of ListenBrainz account ingestion. Don't
+  switch it on in a deployed environment or import a real account's file without the owner's explicit
+  approval. Imported plays are real listening data: never delete or rewrite them without approval.
 - **Spotify playlist import stays off until the owner switches it on.**
   `SPOTIFY_PLAYLIST_IMPORT_ENABLED` defaults off. The import is read-only towards Spotify,
   MusicBrainz and Navidrome and stores no plays (`docs/spotify-playlists-plan.md`).

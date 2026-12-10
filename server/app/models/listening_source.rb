@@ -22,6 +22,7 @@ class ListeningSource < ApplicationRecord
 
   scope :spotify, -> { where(provider: "spotify") }
   scope :active, -> { where(state: "connected") }
+  scope :listenbrainz_accounts, -> { where(provider: "listenbrainz").where.not("external_account_id LIKE ?", "file:%") }
 
   def paused? = paused_at.present?
   def connected? = state == "connected"

@@ -1,10 +1,10 @@
 module Api
   class FileImportsController < ApplicationController
     require_authentication
-    before_action :require_import_enabled, only: :create
+    before_action :require_import_enabled, only: %i[create create_listenbrainz]
     before_action :find_import, only: %i[show destroy]
 
-    rate_limit store: Runout::RateLimitStore::STORE, to: 10, within: 1.hour, only: :create, by: -> { Current.user.id },
+    rate_limit store: Runout::RateLimitStore::STORE, to: 10, within: 1.hour, only: %i[create create_listenbrainz], by: -> { Current.user.id },
                with: -> { render json: { error: "rate_limited" }, status: :too_many_requests }
 
     def index
@@ -28,6 +28,19 @@ module Api
       render json: { error: "internal" }, status: :service_unavailable
     end
 
+    def create_listenbrainz
+      import = ActiveRecord::Base.logger.silence(Logger::UNKNOWN) do
+        ListenbrainzImport::Upload.new(Current.user, params[:files]).call
+      end
+      render json: { imports: [ import.status_json ] }, status: :accepted
+    rescue ListenbrainzImport::Error => error
+      render json: { error: error.code }, status: error.code == "too_large" ? :content_too_large : :unprocessable_content
+    rescue ListeningStorage::DisabledError
+      import_disabled
+    rescue SystemCallError, IOError
+      render json: { error: "internal" }, status: :service_unavailable
+    end
+
     def destroy
       if SpotifyHistory::Removal.call(@import, by: Current.user)
         head :no_content
@@ -41,7 +54,8 @@ module Api
     private
 
     def require_import_enabled
-      import_disabled unless ListeningStorage.enabled?(FileImport::PROVIDER)
+      provider = action_name == "create_listenbrainz" ? "listenbrainz_import" : FileImport::PROVIDER
+      import_disabled unless ListeningStorage.enabled?(provider)
     end
 
     def import_disabled

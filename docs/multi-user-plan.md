@@ -360,6 +360,32 @@ response returns the same ID. Check any pending matches in listening-source revi
 off when the approved trial ends. Deleting an import or changing real listening history requires
 separate owner approval.
 
+## B2c · ListenBrainz Export History
+
+A signed-in account can upload exactly one ZIP exported by ListenBrainz through
+`POST /api/imports/listenbrainz`. `LISTENBRAINZ_IMPORT_ENABLED` defaults off and is independent of
+`LISTENBRAINZ_INGESTION_ENABLED`: an import needs no connected account and makes no request to
+ListenBrainz. The archive is limited to 250 MB compressed, 50 MB per entry, 1 GB uncompressed in
+total, and 600 monthly listen files. Unsafe paths and entries whose size or CRC do not match are
+rejected.
+
+The importer reads monthly JSONL files one line at a time and records valid listens oldest first
+through the same mapping and recorder as the ListenBrainz poller. Malformed lines are skipped and
+counted. If the export username matches this account's verified ListenBrainz source, that source is
+used; otherwise a private per-account file source is used. A file source is never polled or shown as
+a connected account, and an unverified export username never binds an account.
+
+Imports are deduplicated per account and archive SHA-256. Overlapping archives and a connected
+source can independently attest the same listen without counting it twice. Deleting an import
+removes only its attestation; a play remains when another import, a poll, or another source also
+attests it. Raw ZIPs use the same private directory and seven-day failed-import cleanup as Spotify
+history files, and are removed immediately after a successful import.
+
+For an owner-approved import, enable `LISTENBRAINZ_IMPORT_ENABLED` in both the web and job-worker
+processes and use the same `FILE_IMPORTS_ROOT`. Keep `LISTENBRAINZ_INGESTION_ENABLED` separate: it
+continues to control account connection and polling only. Listing, status, and deletion remain
+available while uploads are disabled.
+
 ## B2b · Personal scrobbler tokens
 
 Runout accepts listens directly from clients that support a custom ListenBrainz submission URL.

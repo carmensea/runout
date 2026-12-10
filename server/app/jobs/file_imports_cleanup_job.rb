@@ -15,12 +15,12 @@ class FileImportsCleanupJob < ApplicationJob
     FileImport.where(state: "done").or(FileImport.where(state: "failed", finished_at: ..7.days.ago)).find_each do |import|
       import.with_lock do
         if import.state == "done" || (import.state == "failed" && import.finished_at <= 7.days.ago)
-          SpotifyHistory::RawFiles.remove(import)
+          FileImports::RawFiles.remove(import)
         end
       end
     rescue ActiveRecord::RecordNotFound
       next
     end
-    SpotifyHistory::RawFiles.remove_orphans
+    FileImports::RawFiles.remove_orphans
   end
 end

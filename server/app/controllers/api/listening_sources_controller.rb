@@ -62,7 +62,7 @@ module Api
     end
 
     def disconnect_listenbrainz
-      source = Current.user.listening_sources.where(provider: "listenbrainz").where.not(state: "disconnected").order(:id).last
+      source = Current.user.listening_sources.listenbrainz_accounts.where.not(state: "disconnected").order(:id).last
       return render(json: { error: "not_connected" }, status: :not_found) unless source
 
       Listenbrainz::Account.new.disconnect!(source)
@@ -74,7 +74,7 @@ module Api
     def backfill_listenbrainz
       return render(json: { error: "ingestion_disabled" }, status: :conflict) unless ListeningStorage.enabled?("listenbrainz")
 
-      source = Current.user.listening_sources.where(provider: "listenbrainz", state: "connected").order(:id).last
+      source = Current.user.listening_sources.listenbrainz_accounts.where(state: "connected").order(:id).last
       return render(json: { error: "not_connected" }, status: :conflict) unless source
 
       last = source.polls.where(trigger: "manual").maximum(:started_at)

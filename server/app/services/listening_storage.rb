@@ -1,7 +1,8 @@
 # Which source may write listening history right now (docs/spotify-plan.md §2;
 # docs/long-term-architecture.md §9 #1). Last.fm history is gated by LASTFM_HISTORY_STORAGE_ENABLED
 # (HistoryImport), Spotify's by SPOTIFY_INGESTION_ENABLED, the Last.fm loved list by
-# LASTFM_LOVED_IMPORT_ENABLED (`lastfm_loved`), Navidrome's by NAVIDROME_INGESTION_ENABLED: each
+# LASTFM_LOVED_IMPORT_ENABLED (`lastfm_loved`), ListenBrainz file imports by
+# LISTENBRAINZ_IMPORT_ENABLED, Navidrome's by NAVIDROME_INGESTION_ENABLED: each
 # source has its own switch, so directly scrobbled plays never depend on Last.fm's terms, and
 # turning Spotify on never lets Last.fm history in.
 #
@@ -27,6 +28,7 @@ module ListeningStorage
     when "lastfm" then HistoryImport.enabled?
     when "spotify" then ENABLED_VALUES.include?(Rails.configuration.x.spotify_ingestion_enabled.to_s.strip.downcase)
     when "spotify_history" then ENABLED_VALUES.include?(Rails.configuration.x.spotify_history_import_enabled.to_s.strip.downcase)
+    when "listenbrainz_import" then ENABLED_VALUES.include?(Rails.configuration.x.listenbrainz_import_enabled.to_s.strip.downcase)
     when "listenbrainz" then ENABLED_VALUES.include?(Rails.configuration.x.listenbrainz_ingestion_enabled.to_s.strip.downcase)
     when "navidrome" then ENABLED_VALUES.include?(Rails.configuration.x.navidrome_ingestion_enabled.to_s.strip.downcase)
     when "scrobbler" then ENABLED_VALUES.include?(Rails.configuration.x.scrobbler_ingestion_enabled.to_s.strip.downcase)
@@ -41,7 +43,7 @@ module ListeningStorage
   # An import can be removed with its audit entry even while uploads are paused.
   def writing_for(provider, removing_file_import: false)
     provider = provider.to_s
-    removing = removing_file_import && provider == "spotify_history"
+    removing = removing_file_import && %w[spotify_history listenbrainz_import].include?(provider)
     raise DisabledError, "Storing #{provider} listening history is disabled" unless removing || enabled?(provider)
 
     previous = current

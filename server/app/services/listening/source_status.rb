@@ -9,7 +9,7 @@ module Listening
 
     def for(user)
       source = user.listening_sources.spotify.order(Arel.sql("state = 'disconnected'"), updated_at: :desc).first
-      lb = user.listening_sources.where(provider: "listenbrainz").order(Arel.sql("state = 'disconnected'"), updated_at: :desc).first
+      lb = user.listening_sources.listenbrainz_accounts.order(Arel.sql("state = 'disconnected'"), updated_at: :desc).first
       nd = user.listening_sources.find_by(provider: "navidrome")
       {
         lastfm: lastfm(user),

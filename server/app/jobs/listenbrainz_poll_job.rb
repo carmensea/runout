@@ -10,7 +10,7 @@ class ListenbrainzPollJob < ApplicationJob
   def perform
     return unless ListeningStorage.enabled?("listenbrainz")
 
-    sources = ListeningSource.where(provider: "listenbrainz", state: "connected", paused_at: nil).order(:id)
+    sources = ListeningSource.listenbrainz_accounts.where(state: "connected", paused_at: nil).order(:id)
     ids = sources.pluck(:id)
     ids.each_with_index { |id, i| ListenbrainzPollSourceJob.set(wait: TICK * i / ids.size).perform_later(id) }
     # History still to read (Listenbrainz::Backfill): one bounded run per account per tick, after its poll.

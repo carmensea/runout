@@ -54,7 +54,7 @@ module Listening
     def record!(event)
       raise ArgumentError, "event is for #{event.provider}, source is #{@source.provider}" unless event.provider == @source.provider
 
-      ListeningStorage.writing_for(@source.provider) do
+      ListeningStorage.writing_for(storage_provider) do
         ApplicationRecord.transaction do
           self.class.lock_history!(@source.user_id)
           existing = ListeningObservation.find_by(listening_source_id: @source.id, source_event_id: event.source_event_id)
@@ -69,10 +69,28 @@ module Listening
 
     private
 
+    def storage_provider
+      @file_import&.provider == "listenbrainz" ? "listenbrainz_import" : @source.provider
+    end
+
     def add!(event)
       variant = variant_for(event)
-      decision = CrossSource.new(user_id: @source.user_id, provider: @source.provider).decide(event, variant)
+      decision = same_provider_event(event) || CrossSource.new(user_id: @source.user_id, provider: @source.provider).decide(event, variant)
       observe!(event, variant, decision)
+    end
+
+    # ListenBrainz exports use the poller's event id. A connected source and the per-user file
+    # source may therefore attest the same event; keep both observations so removing the file does
+    # not remove the connected source's attestation.
+    def same_provider_event(event)
+      earlier = ListeningObservation.where(user_id: @source.user_id, provider: event.provider, source_event_id: event.source_event_id)
+                                    .where.not(listening_source_id: @source.id).order(:id).first
+      return unless earlier
+
+      evidence = { rule: "same_provider_event", candidates: [ { observation_id: earlier.id, scrobble_id: earlier.scrobble_id } ] }
+      action = earlier.scrobble_id ? :link : :review
+      CrossSource::Decision.new(action: action, scrobble_id: earlier.scrobble_id,
+                                evidence: evidence.merge(reason: action == :link ? "same_provider_event" : "pending_same_provider_event"))
     end
 
     def variant_for(event)
@@ -107,6 +125,7 @@ module Listening
         context: event.context, file_import: @file_import, scrobble: scrobble, link_state: state, linked_by: state == "linked" ? "rule" : nil,
         match_evidence: decision.evidence, received_at: now, last_seen_at: now
       )
+      attest!(observation)
       Result.new(outcome: state.to_sym, observation: observation)
     end
 
@@ -148,9 +167,18 @@ module Listening
       differs = reported.reject { |k, v| stored[k] == v }
       differs["matched_on"] = matched_on if matched_on && differs.any?
       attributes = { times_seen: observation.times_seen + 1, last_seen_at: @now.call }
+      # A later poll of the same connected source makes this observation independent of its file.
+      attributes[:file_import_id] = nil if @file_import.nil? && observation.file_import_id
       attributes[:later_values] = differs if differs.any?
       observation.update!(attributes)
+      attest!(observation)
       Result.new(outcome: differs.any? ? :changed : :seen, observation: observation)
+    end
+
+    def attest!(observation)
+      return unless @file_import
+
+      FileImportAttestation.find_or_create_by!(file_import: @file_import, listening_observation: observation)
     end
   end
 end

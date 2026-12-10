@@ -14,6 +14,7 @@ class ListeningObservation < ApplicationRecord
   belongs_to :file_import, optional: true
   belongs_to :name_variant
   belongs_to :scrobble, optional: true
+  has_many :file_import_attestations, dependent: :delete_all
 
   validates :link_state, inclusion: { in: LINK_STATES }
   validates :source_event_id, :reported_at, :reported_at_raw, :timestamp_kind, presence: true

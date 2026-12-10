@@ -134,6 +134,9 @@ module Runout
     # ListenBrainz as a listening source (docs/listenbrainz-spotify-feasibility.md): off unless "true"
     # or "1". While off, accounts cannot be connected and nothing is read or stored.
     config.x.listenbrainz_ingestion_enabled = ENV.fetch("LISTENBRAINZ_INGESTION_ENABLED", "false")
+    # Importing a user-provided ListenBrainz export is independent of connecting or polling an
+    # account and makes no request to ListenBrainz.
+    config.x.listenbrainz_import_enabled = ENV.fetch("LISTENBRAINZ_IMPORT_ENABLED", "false")
     # Navidrome as a listening source (docs/navidrome-plan.md §1): Navidrome submits plays to Runout's
     # ListenBrainz-compatible API. Off unless "true" or "1": the API answers 503 and nothing is stored.
     config.x.navidrome_ingestion_enabled = ENV.fetch("NAVIDROME_INGESTION_ENABLED", "false")
