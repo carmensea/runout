@@ -71,7 +71,10 @@ class ListenbrainzImportTest < ActionDispatch::IntegrationTest
     get "/api/listening-sources"
     assert_equal "not_connected", response.parsed_body.dig("listenbrainz", "state")
     @config.listenbrainz_ingestion_enabled = "true"
-    assert_no_enqueued_jobs(only: ListenbrainzPollSourceJob) { ListenbrainzPollJob.perform_now }
+    file_poll = ->(job) { job[:job] == ListenbrainzPollSourceJob && job[:args].first == source.id }
+    assert_enqueued_with(job: ListenbrainzPollSourceJob, args: [ foreign.id ]) do
+      assert_no_enqueued_jobs(only: file_poll) { ListenbrainzPollJob.perform_now }
+    end
     assert_empty source.polls
   end
 

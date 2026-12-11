@@ -473,7 +473,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_000001) do
     t.index ["listening_source_id", "source_event_id"], name: "index_listening_observations_identity", unique: true
     t.index ["listening_source_id"], name: "index_listening_observations_on_listening_source_id"
     t.index ["name_variant_id"], name: "index_listening_observations_on_name_variant_id"
-    t.index ["scrobble_id", "listening_source_id"], name: "index_listening_observations_one_per_source", unique: true, where: "(scrobble_id IS NOT NULL)"
+    t.index ["scrobble_id", "provider"], name: "index_listening_observations_one_per_provider", unique: true, where: "((scrobble_id IS NOT NULL) AND ((provider)::text <> 'listenbrainz'::text))"
+    t.index ["scrobble_id", "listening_source_id"], name: "index_listening_observations_one_per_source", unique: true, where: "((scrobble_id IS NOT NULL) AND ((provider)::text = 'listenbrainz'::text))"
     t.index ["scrobble_id"], name: "index_listening_observations_on_scrobble_id"
     t.index ["user_id", "link_state"], name: "index_listening_observations_on_user_id_and_link_state"
     t.index ["user_id", "reported_at"], name: "index_listening_observations_on_user_id_and_reported_at"

@@ -136,6 +136,22 @@ class ScrobblerTokensTest < ActionDispatch::IntegrationTest
     assert_response :created
   end
 
+  test "two scrobbler sources can record separate plays with the same event id" do
+    first, first_token = ScrobblerToken.issue!(@user, "First player")
+    second, second_token = ScrobblerToken.issue!(@user, "Second player")
+
+    [ first_token, second_token ].each do |token|
+      submit(token)
+      assert_response :ok
+      perform_enqueued_jobs(only: NavidromeSubmissionJob)
+    end
+
+    observations = [ first, second ].map { |token| token.listening_source.observations.sole }
+    assert_equal observations.first.source_event_id, observations.last.source_event_id
+    assert_equal %w[created created], observations.map(&:link_state)
+    assert_equal 2, observations.map(&:scrobble_id).uniq.size
+  end
+
   test "tokens and plays are private to their owner even when another account has the same play" do
     token, raw_token = ScrobblerToken.issue!(@user, "Player")
     other = User.create!(display_name: "Other listener")

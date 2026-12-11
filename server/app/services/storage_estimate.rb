@@ -3,6 +3,8 @@
 # indexes plus TOAST), and always rolls back. Shapes: about one distinct name variant per five
 # plays, a long-tail catalogue, and one full staging window.
 module StorageEstimate
+  REPORT_TABLES = (StorageReport::LASTFM_TABLES + %w[listening_observations file_import_attestations]).freeze
+
   # Every table the estimate writes to, all expected to be empty beforehand.
   EMPTY_CHECK_SQL = <<~SQL.freeze
     SELECT NOT EXISTS (SELECT 1 FROM scrobble_removals) AND NOT EXISTS (SELECT 1 FROM scrobble_corrections)
@@ -12,10 +14,13 @@ module StorageEstimate
        AND NOT EXISTS (SELECT 1 FROM tracks) AND NOT EXISTS (SELECT 1 FROM albums) AND NOT EXISTS (SELECT 1 FROM artists)
        AND NOT EXISTS (SELECT 1 FROM catalogue_reviews) AND NOT EXISTS (SELECT 1 FROM artist_aliases) AND NOT EXISTS (SELECT 1 FROM catalogue_manifest_entries)
        AND NOT EXISTS (SELECT 1 FROM reconciliation_disputes) AND NOT EXISTS (SELECT 1 FROM review_decisions) AND NOT EXISTS (SELECT 1 FROM loved_tracks)
+       AND NOT EXISTS (SELECT 1 FROM listening_observations) AND NOT EXISTS (SELECT 1 FROM file_import_attestations)
   SQL
   TRUNCATE_SQL = <<~SQL.freeze
-    TRUNCATE memories, loved_tracks, listening_observations, catalogue_inferences, mbid_disputes, review_decisions, reconciliation_disputes, scrobble_removals, scrobble_corrections, scrobbles, import_window_rows, import_window_fetches,
-             import_windows, import_runs, catalogue_manifest_entries, catalogue_reviews, artist_aliases, name_variants, tracks, albums, artists
+    TRUNCATE memories, loved_tracks, file_import_attestations, listening_observations, catalogue_inferences, mbid_disputes,
+             review_decisions, reconciliation_disputes, scrobble_removals, scrobble_corrections, scrobbles, import_window_rows,
+             import_window_fetches, import_windows, import_runs, catalogue_manifest_entries, catalogue_reviews, artist_aliases,
+             name_variants, tracks, albums, artists
   SQL
 
   # Values are bound through sanitize_sql_array (named placeholders), never interpolated.
@@ -97,7 +102,7 @@ module StorageEstimate
       STATEMENTS.each { |sql| conn.execute(ActiveRecord::Base.sanitize_sql_array([ sql, params ])) }
       conn.execute("ANALYZE")
 
-      sizes = StorageReport.rows
+      sizes = StorageReport.rows(tables: REPORT_TABLES)
       sizes.reject { |row| row.rows.zero? }.each do |row|
         lines << format("%-22s %9d rows %10s", row.table, row.rows, ActiveSupport::NumberHelper.number_to_human_size(row.bytes))
       end

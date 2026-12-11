@@ -83,6 +83,8 @@ module Listening
     # source may therefore attest the same event; keep both observations so removing the file does
     # not remove the connected source's attestation.
     def same_provider_event(event)
+      return unless event.provider == "listenbrainz"
+
       earlier = ListeningObservation.where(user_id: @source.user_id, provider: event.provider, source_event_id: event.source_event_id)
                                     .where.not(listening_source_id: @source.id).order(:id).first
       return unless earlier

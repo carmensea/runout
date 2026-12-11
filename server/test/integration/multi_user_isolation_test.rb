@@ -102,7 +102,7 @@ class MultiUserIsolationTest < ActionDispatch::IntegrationTest
     get "/api/session"
     assert_equal({ "signedIn" => true, "user" => { "displayName" => "bob", "timezone" => "America/Los_Angeles", "admin" => false },
                    "methods" => { "passkeys" => 0, "recoveryCodes" => 0, "lastfm" => false } }, json.except("providers"))
-    assert_equal %w[spotify lastfm listenbrainz navidrome spotify_history scrobbler], json["providers"].pluck("id")
+    assert_equal %w[spotify lastfm listenbrainz listenbrainz_import navidrome spotify_history scrobbler], json["providers"].pluck("id")
 
     # The archive waits for stored plays (409), never showing another account's.
     %w[/api/overview /api/search?q=song /api/calendar /api/plays /api/on-this-day?date=2014-03-15 /api/genres/rock /api/loved-tracks].each do |path|

@@ -14,9 +14,9 @@ module StorageReport
 
   module_function
 
-  def rows
+  def rows(tables: LASTFM_TABLES)
     connection = ActiveRecord::Base.connection
-    LASTFM_TABLES.select { |table| connection.table_exists?(table) }.map do |table|
+    tables.select { |table| connection.table_exists?(table) }.map do |table|
       quoted = connection.quote(table)
       Row.new(
         table: table,
