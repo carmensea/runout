@@ -20,13 +20,13 @@ Open `http://localhost:3000` on the machine running Docker. Set `RUNOUT_PORT` in
 
 ### Create the first account
 
-For a passkey-only account, run the existing invitation task, then open `http://localhost:3000/join` (with your chosen port). Enter the one-time code in the browser, register a passkey, and save the recovery codes. Last.fm and Spotify credentials can stay blank.
+Run the setup task and open the link it prints in a browser on the machine running Docker. Enter your display name and timezone, create a passkey, and save the recovery codes. You can add listening sources from Settings after signing in.
 
 ```sh
-compose exec app bin/rails auth:invite_code
+compose exec app bin/rails selfhost:setup_link
 ```
 
-If you want Last.fm history on this account, start with Last.fm sign-in below and then add a passkey in Settings.
+The link is private, expires after 15 minutes, and works once. Running the task again replaces the unused link. After the first account is created, use a saved recovery code or run `compose exec app bin/rails 'auth:recovery_link[user_id,display_name]'` to recover access.
 
 ### Settings and data
 
@@ -44,11 +44,13 @@ Set these three values in `.env.settings` and apply them with `compose up -d --n
 | --- | --- |
 | `LASTFM_API_KEY` | The API key from your own Last.fm API application. |
 | `LASTFM_SHARED_SECRET` | The shared secret from the same API application. |
-| `LASTFM_ALLOWED_USERNAME` | The single Last.fm username allowed to sign in and sync. |
+| `LASTFM_ALLOWED_USERNAME` | The single Last.fm username allowed to connect, sign in, and sync. |
 
 Compose enables sign-in, history storage, manual sync, and automatic sync when all three values are present. Clear all three to turn Last.fm off. The sign-in callback uses the app's localhost origin and chosen port, followed by `/api/auth/lastfm/callback`.
 
-On a fresh install, **sign in with Last.fm first**. That sign-in creates the Runout account linked to your Last.fm identity. An existing passkey-only account cannot attach a Last.fm identity through this flow. Once signed in, start the one-time full history import from the container.
+Sign in to Runout with your passkey. In **Settings → Sources**, choose **Connect Last.fm** and authorize the configured Last.fm account. When you return to Settings, open **Listening history** and choose **Start import** to bring in your full history. That tab also shows progress.
+
+To start the import or check progress from the container, use these commands.
 
 ```sh
 compose exec app bin/rails import:start

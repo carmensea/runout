@@ -112,6 +112,8 @@ export interface SourcesApi {
   disconnectListenbrainz(): Promise<ListeningSources>;
   /** Reads ListenBrainz now and starts (or continues) the full-history import. ApiError codes: ingestion_disabled, not_connected, too_soon. */
   backfillListenbrainz(): Promise<void>;
+  /** Starts authorization for the current self-hosted account and opens Last.fm. */
+  connectLastfm(): Promise<void>;
   /** Starts one Last.fm sync from where the last one stopped, or reports the one running. ApiError codes: not_found, storage_disabled, not_eligible. */
   syncLastfm(): Promise<ListeningSources>;
 }
@@ -432,6 +434,10 @@ export function createHttpApi(baseUrl: string): RunoutApi {
       connectListenbrainz: (token, acknowledged) => post<ListeningSources>('/listening-sources/listenbrainz', { token, acknowledged }),
       disconnectListenbrainz: () => post<ListeningSources>('/listening-sources/listenbrainz/disconnect'),
       backfillListenbrainz: async () => { await post('/listening-sources/listenbrainz/backfill'); },
+      connectLastfm: async () => {
+        const { url } = await post<{ url: string }>('/auth/lastfm/connect');
+        window.location.assign(url);
+      },
       syncLastfm: async () => (await post<{ sources: ListeningSources }>('/listening-sources/lastfm/sync')).sources,
     },
   };
@@ -469,6 +475,7 @@ export const noSourcesApi: SourcesApi = {
   connectListenbrainz: notConnected,
   disconnectListenbrainz: notConnected,
   backfillListenbrainz: notConnected,
+  connectLastfm: notConnected,
   syncLastfm: notConnected,
 };
 

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_10_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -384,6 +384,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_000001) do
     t.datetime "revoked_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "setup", default: false, null: false
     t.index ["code_digest"], name: "index_invitations_on_code_digest", unique: true
     t.index ["created_by_id"], name: "index_invitations_on_created_by_id"
     t.index ["redeemed_by_id"], name: "index_invitations_on_redeemed_by_id"

@@ -863,6 +863,29 @@ describe('Settings: listening sources', () => {
   });
 });
 
+describe('Settings: Connect Last.fm', () => {
+  it.each([true, false])('shows the connection control only when available (%s)', async (available) => {
+    const user = userEvent.setup();
+    const sources = fakeSourcesApi({
+      ...makeSources(), lastfm: { role: 'archive', connected: false, username: null, ...(available ? { connectEnabled: true } : {}) },
+    });
+    renderApp({
+      ...connectedApi(), sources,
+      getConnection: async () => ({ status: 'none', displayName: 'Test listener', timezone: 'UTC', features: [] }),
+    }, '/settings#sources');
+
+    const panel = await screen.findByRole('region', { name: 'Last.fm' });
+    const button = within(panel).queryByRole('button', { name: 'Connect Last.fm' });
+    if (available) {
+      expect(button).toBeEnabled();
+      await user.click(within(panel).getByRole('button', { name: 'Connect Last.fm' }));
+      expect(sources.calls).toEqual(['connectLastfm']);
+    } else {
+      expect(button).not.toBeInTheDocument();
+    }
+  });
+});
+
 describe('Settings: Sync from Last.fm', () => {
   const withSync = (sync: NonNullable<ListeningSources['lastfm']['sync']>): ListeningSources => {
     const base = makeSources();

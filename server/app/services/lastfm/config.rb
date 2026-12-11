@@ -17,6 +17,10 @@ module Lastfm
       api_key.present? && shared_secret.present? && AccountPolicy.configured?
     end
 
+    def connect_enabled?
+      Runout.self_hosted? && AccountPolicy.single_account? && configured?
+    end
+
     # `overrides` adjust one client (for example, the probe uses max_attempts: 1). The test suite
     # sets config.x.lastfm_client_options so retries don't sleep.
     def client(**overrides)

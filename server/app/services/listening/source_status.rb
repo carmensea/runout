@@ -23,6 +23,7 @@ module Listening
     def lastfm(user)
       base = { role: "archive", connected: user.lastfm_identity.present?, username: user.lastfm_identity&.username,
                pendingReview: ListeningObservation.where(user_id: user.id, provider: "lastfm", link_state: "pending_review").count }
+      base[:connectEnabled] = true if Lastfm::Config.connect_enabled?
       sync = HistoryImport::ManualSync.status(user)
       sync ? base.merge(sync: sync) : base
     end

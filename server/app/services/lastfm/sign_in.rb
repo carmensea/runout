@@ -1,6 +1,7 @@
 module Lastfm
   # Completes Last.fm web authentication: exchanges the callback token for a session key, verifies
-  # who signed in, and finds or creates the local user under Lastfm::AccountPolicy.
+  # who signed in, and finds or creates the local user under Lastfm::AccountPolicy. A self-hosted
+  # connection can supply its signed-in user to attach the identity to that account.
   #
   # Identity rules (docs/backend-plan.md §2):
   # - Runout's user ID is its own UUID and never derives from Last.fm data.
@@ -22,6 +23,7 @@ module Lastfm
     # Single-account mode: an account is already linked under a different username (for example
     # after a rename). Needs an explicit relink.
     class RelinkRequired < Error; end
+    class AccountTaken < Error; end
 
     Result = Data.define(:user, :identity, :created)
 
@@ -29,7 +31,9 @@ module Lastfm
       @client = client
     end
 
-    def call(token:, timezone: nil)
+    def call(token:, timezone: nil, user: nil)
+      raise AccountNotAllowed, "Last.fm connection is unavailable" if user && !Config.connect_enabled?
+
       session = @client.get_session(token)
       profile = @client.user_info(session_key: session[:session_key])
       unless profile[:username].casecmp?(session[:username])
@@ -41,7 +45,7 @@ module Lastfm
       attempts = 0
       begin
         attempts += 1
-        link(profile, session, timezone)
+        link(profile, session, timezone, user)
       rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => e
         # Two first sign-ins at once: one loses the unique index (or the uniqueness validation, if
         # the other had already committed). Retrying finds the identity the other request created.
@@ -53,7 +57,7 @@ module Lastfm
 
     private
 
-    def link(profile, session, timezone)
+    def link(profile, session, timezone, user)
       uid = AccountPolicy.normalize(profile[:username])
 
       # A savepoint, so a unique-index violation can be retried even inside an outer transaction.
@@ -62,10 +66,12 @@ module Lastfm
         created = identity.nil?
 
         if identity
+          raise AccountTaken, "the Last.fm identity is already linked" if user && identity.user_id != user.id
+
           verify_unchanged!(identity, profile)
         else
           refuse_second_account! if AccountPolicy.single_account?
-          identity = create_account(uid, profile, timezone)
+          identity = user ? attach_identity(user, uid, profile) : create_account(uid, profile, timezone)
         end
 
         identity.update!(
@@ -104,6 +110,10 @@ module Lastfm
         display_name: profile[:username],
         reporting_timezone: User.timezone_or_default(timezone)
       )
+      attach_identity(user, uid, profile)
+    end
+
+    def attach_identity(user, uid, profile)
       identity = user.identities.create!(provider: Identity::LASTFM, uid: uid, username: profile[:username],
                                          registered_at: profile[:registered_at])
       user.create_lastfm_connection!(identity: identity)

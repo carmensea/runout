@@ -7,6 +7,7 @@ ENV.update(
   "RAILS_LOG_LEVEL" => "fatal",
   "RUNOUT_MODE" => "personal",
   "RUNOUT_LOCAL_HTTP" => "true",
+  "RUNOUT_SELF_HOSTED" => "true",
   "RUNOUT_PASSKEYS_ENABLED" => "true",
   "APP_ORIGIN" => "http://localhost:80",
   "APP_ORIGINS" => "",
@@ -37,9 +38,16 @@ class SelfhostBootTest < Minitest::Test
     refute Spotify::Config.configured?
     refute Rails.configuration.assume_ssl
     refute Rails.configuration.force_ssl
+    assert Runout.self_hosted?
     assert_equal "http://localhost", Rails.configuration.x.app_origin
     assert_equal [ "http://localhost" ], WebAuthn.configuration.allowed_origins
     assert_equal "runout_session", Authentication::COOKIE_NAME
+  end
+
+  def test_lastfm_connection_is_unavailable_without_provider_configuration
+    headers = { "Origin" => "http://localhost", "X-Requested-With" => "XMLHttpRequest" }
+    @browser.post "/api/auth/lastfm/connect", as: :json, headers: headers
+    assert_equal 404, @browser.response.status
   end
 
   def test_passkey_challenge_cookie_round_trips_over_plain_http

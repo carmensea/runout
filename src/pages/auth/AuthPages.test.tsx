@@ -36,6 +36,25 @@ describe('Invitation link acceptance', () => {
 });
 
 describe('Invitation-code registration', () => {
+  it('clears the setup fragment and keeps recovery codes visible after the new session loads', async () => {
+    const user = userEvent.setup();
+    const auth = fakeAuthApi({ session: { signedIn: false } });
+    const join = vi.fn(async () => {
+      auth.status = async () => makeSession();
+      return { session: makeSession(), recoveryCodes: ['one-11111'] };
+    });
+    auth.join = join;
+    renderApp({ ...connectedApi(), getConnection: async () => ({ status: 'signed_out' }), auth }, '/join#setup=ABCD-EFGH-JKMN-PQRS');
+
+    await waitFor(() => expect(location.current).toBe('/join'));
+    expect(screen.queryByLabelText('Invitation code')).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('Display name'), 'Dana');
+    await user.click(screen.getByRole('button', { name: 'Create account with a passkey' }));
+    expect(join).toHaveBeenCalledWith(expect.objectContaining({ code: 'ABCDEFGHJKMNPQRS', displayName: 'Dana' }));
+    expect(await screen.findByRole('region', { name: 'Your recovery codes' })).toHaveTextContent('one-11111');
+    expect(screen.queryByText(/already signed in/)).not.toBeInTheDocument();
+  });
+
   it('creates a passkey, shows recovery codes, then continues to welcome', async () => {
     class Credential {
       static parseCreationOptionsFromJSON() { return {}; }

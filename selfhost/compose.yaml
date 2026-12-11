@@ -27,6 +27,7 @@ services:
       - ${RUNOUT_INSTALL_DIR:?Set RUNOUT_INSTALL_DIR}/.env.settings
     environment:
       RUNOUT_LOCAL_HTTP: "true"
+      RUNOUT_SELF_HOSTED: "true"
       APP_ORIGIN: http://localhost:${RUNOUT_PORT:-3000}
       APP_ORIGINS: ${SPOTIFY_CLIENT_ID:+http://127.0.0.1:${RUNOUT_PORT:-3000}}
       SPOTIFY_REDIRECT_URI: http://127.0.0.1:${RUNOUT_PORT:-3000}/api/auth/spotify/callback

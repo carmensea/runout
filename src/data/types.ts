@@ -757,7 +757,7 @@ export interface LastfmSync {
 /** GET /api/listening-sources (docs/spotify-plan.md §7). Never contains credentials. */
 export interface ListeningSources {
   /** Last.fm: the historical archive. */
-  lastfm: { role: 'archive'; connected: boolean; username: string | null; pendingReview?: number; sync?: LastfmSync };
+  lastfm: { role: 'archive'; connected: boolean; username: string | null; connectEnabled?: boolean; pendingReview?: number; sync?: LastfmSync };
   spotify: SpotifySource;
   listenbrainz: ListenbrainzSource;
   /** Navidrome pushes plays to Runout (docs/navidrome-plan.md §1); absent from older servers. */

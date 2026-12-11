@@ -259,6 +259,7 @@ export function fakeSourcesApi(initial: ListeningSources = makeSources(), review
       calls.push('backfillListenbrainz');
       current = { ...current, listenbrainz: { ...current.listenbrainz, backfill: { state: 'running', fetched: 0, total: 12000, before: '2026-10-07T10:00:00Z', startedAt: '2026-11-06T12:00:00Z', finishedAt: null } } };
     },
+    connectLastfm: async () => { calls.push('connectLastfm'); },
     syncLastfm: async () => {
       calls.push('syncLastfm');
       const sync = current.lastfm.sync;

@@ -437,6 +437,23 @@ const RUN_STATES: Record<LastfmSyncRun['state'], string> = {
 };
 
 function LastfmPanel({ lastfm, onChanged }: { lastfm: ListeningSources['lastfm']; onChanged(): void }) {
+  const { api, operator } = useAppData();
+  const params = new URLSearchParams(useLocation().search);
+  const callbackError = params.get('lastfm_error');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function connect() {
+    setPending(true);
+    setError(false);
+    try {
+      await api.sources.connectLastfm();
+    } catch {
+      setError(true);
+      setPending(false);
+    }
+  }
+
   return (
     <section className={styles.panel} aria-labelledby="source-lastfm">
       <span id="source-lastfm" className={styles.panelTitle}>Last.fm</span>
@@ -447,10 +464,31 @@ function LastfmPanel({ lastfm, onChanged }: { lastfm: ListeningSources['lastfm']
         <dd>{lastfm.connected && lastfm.username ? lastfm.username : 'Not connected'}</dd>
       </dl>
       <span className={styles.note}>Plays imported from Last.fm stay as they are. Its import and sync are under Listening history.</span>
+      {lastfm.connectEnabled && !lastfm.connected && !operator && (
+        <div className={styles.actions}>
+          <button type="button" className={stateStyles.secondary} disabled={pending} onClick={() => void connect()}>
+            {pending ? 'Opening Last.fm' : 'Connect Last.fm'}
+          </button>
+        </div>
+      )}
+      {error && <p className={styles.error} role="alert">Last.fm couldn’t be opened. Try again in a moment.</p>}
+      {lastfm.connectEnabled && callbackError && <p className={styles.error} role="alert">
+        {LASTFM_CONNECT_ERRORS[callbackError] ?? 'Last.fm couldn’t be connected. Try again.'}
+      </p>}
+      {lastfm.connectEnabled && lastfm.connected && params.get('lastfm') === 'connected' && (
+        <p className={styles.note} role="status">Last.fm is connected. Start the full import in Listening history.</p>
+      )}
       {lastfm.sync && <LastfmSyncControls sync={lastfm.sync} onChanged={onChanged} />}
     </section>
   );
 }
+
+const LASTFM_CONNECT_ERRORS: Record<string, string> = {
+  state: 'This connection attempt expired. Start again from Settings.',
+  denied: 'Last.fm access wasn’t granted. Try connecting again.',
+  account_not_allowed: 'Use the Last.fm username configured for this install.',
+  account_taken: 'This Last.fm account is already linked to another Runout account.',
+};
 
 /** "Sync from Last.fm": only when the server switched it on for this account. One run at a time. */
 function LastfmSyncControls({ sync, onChanged }: { sync: LastfmSync; onChanged(): void }) {

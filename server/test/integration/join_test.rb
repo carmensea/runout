@@ -28,10 +28,58 @@ class JoinTest < ActionDispatch::IntegrationTest
 
   setup do
     @passkeys = Rails.configuration.x.passkeys_enabled
+    @self_hosted = Rails.configuration.x.self_hosted
     Rails.configuration.x.passkeys_enabled = "true"
   end
 
-  teardown { Rails.configuration.x.passkeys_enabled = @passkeys }
+  teardown do
+    Rails.configuration.x.passkeys_enabled = @passkeys
+    Rails.configuration.x.self_hosted = @self_hosted
+  end
+
+  test "a new setup link replaces a pending setup and registers one account with recovery codes" do
+    Rails.configuration.x.self_hosted = true
+    old_code = Invitations.issue_setup!
+    old_browser = open_session
+    old_credential = prepare_join(old_browser, old_code)
+    new_code = Invitations.issue_setup!
+    assert_nil Invitations.find_active(old_code)
+    complete_join(old_browser, old_credential)
+    assert_invalid_invite(old_browser)
+
+    credential = prepare_join(self, new_code)
+    complete_join(self, credential)
+    assert_response :created
+    assert_equal 10, response.parsed_body.fetch("recoveryCodes").size
+    assert_equal 1, User.sole.webauthn_credentials.count
+    assert_equal 10, User.sole.recovery_codes.unused.count
+    assert_nil Invitations.find_active(new_code)
+    assert_raises(Invitations::FirstAccountExists) { Invitations.issue_setup! }
+  end
+
+  test "a pending setup cannot be redeemed after another account is created" do
+    Rails.configuration.x.self_hosted = true
+    code = Invitations.issue_setup!
+    credential = prepare_join(self, code)
+    User.create!(display_name: "Existing account")
+
+    assert_no_difference "User.count" do
+      complete_join(self, credential)
+      assert_invalid_invite
+    end
+  end
+
+  test "the setup code is inactive with self-hosting off but ordinary invitations work" do
+    Rails.configuration.x.self_hosted = true
+    setup_code = Invitations.issue_setup!
+    credential = prepare_join(self, setup_code)
+    Rails.configuration.x.self_hosted = false
+    assert_nil Invitations.find_active(setup_code)
+    complete_join(self, credential)
+    assert_invalid_invite
+    complete_join(self, prepare_join(self, Invitations.issue!))
+    assert_response :created
+  end
 
   test "joins with a passkey and recovery codes, and another pending join cannot redeem the same code" do
     code = Invitations.issue!

@@ -4,6 +4,7 @@ Rails.application.routes.draw do
 
   scope :api, module: :api, defaults: { format: :json } do
     get "auth/lastfm", to: "lastfm_auth#start", as: :lastfm_sign_in
+    post "auth/lastfm/connect", to: "lastfm_auth#connect"
     get "auth/lastfm/callback", to: "lastfm_auth#callback", as: :lastfm_callback
     get "auth/spotify", to: "spotify_auth#start", as: :spotify_connect
     get "auth/spotify/begin", to: "spotify_auth#begin_flow", as: :spotify_begin

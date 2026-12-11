@@ -25,6 +25,8 @@ module Runout
 
   def self.hosted?(env = ENV) = mode(env) == "hosted"
 
+  def self.self_hosted? = Rails.configuration.x.self_hosted && !hosted?
+
   def self.validate_mode!(env = ENV)
     raise ArgumentError, "RUNOUT_MODE must be personal or hosted" unless %w[personal hosted].include?(mode(env))
     return unless hosted?(env)
@@ -105,6 +107,7 @@ module Runout
     config.x.app_origin = config.x.app_origins.first
     # The built frontend's shell (put there by the Dockerfile; absent in development).
     config.x.frontend_index = Rails.root.join("frontend/index.html")
+    config.x.self_hosted = ENV["RUNOUT_SELF_HOSTED"] == "true"
 
     # The Last.fm account allowed to sign in (single-account private deployment). See
     # Lastfm::AccountPolicy; without it, sign-in is refused.
