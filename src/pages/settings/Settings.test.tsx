@@ -674,7 +674,7 @@ describe('Settings: scrobbler tokens', () => {
     };
     const { unmount } = renderApp(withScrobbler(api), '/settings#sources');
     const panel = await screen.findByRole('region', { name: 'Scrobbler apps' });
-    expect(panel).toHaveTextContent('10 of 10 tokens in use');
+    await within(panel).findByText('10 of 10 tokens in use');
     expect(within(panel).getByRole('button', { name: 'Create' })).toBeDisabled();
     unmount();
     renderApp(withScrobbler({ ...api, list: async () => ({ tokens: [active], apiRoot: '/api/listenbrainz/1/' }) }, true, true), '/settings#sources');
