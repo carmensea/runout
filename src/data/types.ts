@@ -47,7 +47,7 @@ export interface ProviderAvailability {
 
 export interface Import {
   id: number;
-  provider: 'spotify_history';
+  provider: 'spotify_history' | 'listenbrainz';
   state: 'received' | 'parsing' | 'done' | 'failed';
   originalFilename: string;
   createdAt: string;

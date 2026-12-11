@@ -120,6 +120,7 @@ export interface ImportsApi {
   list(signal?: AbortSignal): Promise<Import[]>;
   get(id: number, signal?: AbortSignal): Promise<Import>;
   uploadSpotifyHistory(files: File[]): Promise<Import[]>;
+  uploadListenbrainz(file: File): Promise<Import[]>;
   remove(id: number): Promise<void>;
 }
 
@@ -231,19 +232,21 @@ export function createHttpApi(baseUrl: string): RunoutApi {
     return data as T;
   }
 
+  async function uploadImport(path: string, files: File[]): Promise<Import[]> {
+    const body = new FormData();
+    files.forEach((file) => body.append('files[]', file));
+    const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+    const res = await fetch(`${root}${path}`, { method: 'POST', credentials: 'include', headers, body });
+    const data = (await res.json().catch(() => null)) as { imports?: Import[]; error?: string } | null;
+    if (!res.ok) throw new ApiError(res.status, `Request to ${path} failed with HTTP ${res.status}.`, data?.error ?? null, data);
+    return data?.imports ?? [];
+  }
+
   const imports: ImportsApi = {
     list: async (signal) => (await get<{ imports: Import[] }>('/imports', {}, signal)).imports,
     get: (id, signal) => get<Import>(`/imports/${id}`, {}, signal),
-    uploadSpotifyHistory: async (files) => {
-      const body = new FormData();
-      files.forEach((file) => body.append('files[]', file));
-      const headers: Record<string, string> = { ...WRITE_HEADERS };
-      delete headers['Content-Type'];
-      const res = await fetch(`${root}/imports/spotify-history`, { method: 'POST', credentials: 'include', headers, body });
-      const data = (await res.json().catch(() => null)) as ({ imports?: Import[]; error?: string }) | null;
-      if (!res.ok) throw new ApiError(res.status, `Request to /imports/spotify-history failed with HTTP ${res.status}.`, data?.error ?? null, data);
-      return data?.imports ?? [];
-    },
+    uploadSpotifyHistory: (files) => uploadImport('/imports/spotify-history', files),
+    uploadListenbrainz: (file) => uploadImport('/imports/listenbrainz', [file]),
     remove: (id) => del(`/imports/${id}`),
   };
 
@@ -446,7 +449,7 @@ export const noHistoryApi: HistoryApi = {
 };
 
 export const noImportsApi: ImportsApi = {
-  list: notConnected, get: notConnected, uploadSpotifyHistory: notConnected, remove: notConnected,
+  list: notConnected, get: notConnected, uploadSpotifyHistory: notConnected, uploadListenbrainz: notConnected, remove: notConnected,
 };
 
 export const noScrobblerTokensApi: ScrobblerTokensApi = {

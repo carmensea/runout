@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import stateStyles from '../../components/states/States.module.css';
 import { useAppData } from '../../data/AppDataContext';
 import type { ListenbrainzSource } from '../../data/types';
@@ -48,7 +48,11 @@ export function OnboardingPage() {
   const hasPasskey = enrolled || (session?.signedIn === true && session.methods.passkeys > 0);
   const name = connection.status === 'success' && connection.data.status !== 'signed_out' ? connection.data.displayName : null;
   const step: Step = !hasPasskey ? 'passkey' : codes && !saved ? 'codes' : 'source';
-  const spotifyHosted = session?.signedIn === true && session.providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
+  const providers = session?.signedIn === true ? session.providers : undefined;
+  const spotifyHosted = providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
+  const importSources = [];
+  if (providers?.some((provider) => provider.id === 'listenbrainz_import' && provider.available)) importSources.push('ListenBrainz');
+  if (providers?.some((provider) => provider.id === 'spotify_history' && provider.available)) importSources.push('Spotify');
   const connectUrl = spotifyHosted ? null : api.sources.connectSpotifyUrl();
 
   async function addPasskey() {
@@ -137,6 +141,12 @@ export function OnboardingPage() {
               <ListenbrainzHelp />
             </>
           ) : null}
+          {importSources.length > 0 && (
+            <section className={styles.history} aria-labelledby="ob-history">
+              <span id="ob-history" className={settings.panelTitle}>Bring your plays</span>
+              <span>Import your {importSources.join(' or ')} listening history any time from <Link to={withPeriod('/settings#sources')}>Settings → Sources</Link>.</span>
+            </section>
+          )}
           <div className={settings.actions}>
             {connectUrl && <a className={stateStyles.primary} href={connectUrl}>Connect Spotify</a>}
             <button type="button" className={stateStyles.secondary} onClick={() => navigate(withPeriod('/overview'))}>

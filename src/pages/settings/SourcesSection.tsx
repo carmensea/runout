@@ -74,20 +74,20 @@ export function SourcesSection() {
     );
   }
   const spotify = sources.data.spotify;
-  const spotifyHosted = auth.status === 'success' && auth.data?.signedIn === true
-    && auth.data.providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
-  const historyAvailable = auth.status === 'success' && auth.data?.signedIn === true
-    && auth.data.providers?.some((provider) => provider.id === 'spotify_history' && provider.available);
-  const scrobblerAvailable = auth.status === 'success' && auth.data?.signedIn === true
-    && auth.data.providers?.some((provider) => provider.id === 'scrobbler' && provider.available);
+  const providers = auth.status === 'success' && auth.data?.signedIn === true ? auth.data.providers : undefined;
+  const available = (id: string) => providers?.some((provider) => provider.id === id && provider.available);
+  const spotifyHosted = providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
+  const importProviders: FileImport['provider'][] = [];
+  if (available('spotify_history')) importProviders.push('spotify_history');
+  if (available('listenbrainz_import')) importProviders.push('listenbrainz');
   return (
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
       {error && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
       <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
       {!spotifyHosted && <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />}
-      {historyAvailable && <SpotifyHistoryPanel />}
-      {scrobblerAvailable && <ScrobblerTokensPanel />}
+      {importProviders.length > 0 && <HistoryFilePanels providers={importProviders} />}
+      {available('scrobbler') && <ScrobblerTokensPanel />}
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
       {heldForReview(sources.data) > 0 && <ReviewPanel onChanged={sources.refresh} />}
     </>
@@ -250,11 +250,10 @@ function ScrobblerTokenRow({ token, confirming, disabled, formatDate, onConfirm,
 }
 
 const IMPORT_ERRORS: Record<string, string> = {
-  import_disabled: 'Spotify history imports are switched off on this server.',
   too_large: 'Those files are too large to upload.',
-  invalid_files: 'Choose 1–20 JSON files, or one zip file.',
   zip_invalid: 'That zip file could not be read.',
   not_streaming_history: 'Those files do not look like Spotify Extended streaming history.',
+  not_listenbrainz_export: 'That zip does not look like a ListenBrainz export. Download it from Export data in ListenBrainz Settings.',
   rate_limited: 'Too many uploads. Wait a while and try again.',
   internal: 'The upload could not be saved. Try again.',
   import_parsing: 'That import is being read and cannot be removed yet.',
@@ -264,34 +263,56 @@ const IMPORT_FAILURES: Record<string, string> = {
   invalid_files: 'The selected files were invalid.',
   zip_invalid: 'The zip file could not be read.',
   not_streaming_history: 'No Spotify streaming history was found.',
+  not_listenbrainz_export: 'No ListenBrainz export was found in that zip.',
   too_large: 'The upload was too large.',
+  storage_disabled: 'The import stopped because play storage was switched off.',
   internal: 'The import stopped because of an internal error.',
 };
 
-function SpotifyHistoryPanel() {
-  const { api, fmt, timeZone } = useAppData();
+function HistoryFilePanels({ providers }: { providers: FileImport['provider'][] }) {
+  const { api } = useAppData();
   const imports = usePolling(
     (signal) => api.imports.list(signal),
-    (data) => data?.some((item) => item.state === 'received' || item.state === 'parsing') ? IMPORT_INTERVAL : null,
+    (data) => data?.some((item) => providers.includes(item.provider) && (item.state === 'received' || item.state === 'parsing')) ? IMPORT_INTERVAL : null,
   );
+  return providers.map((provider) => <HistoryFilePanel key={provider} provider={provider} imports={imports} />);
+}
+
+function HistoryFilePanel({ provider, imports }: {
+  provider: FileImport['provider'];
+  imports: ReturnType<typeof usePolling<FileImport[]>>;
+}) {
+  const { api, fmt, timeZone } = useAppData();
   const [files, setFiles] = useState<File[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<number | null>(null);
+  const spotify = provider === 'spotify_history';
+  const source = spotify ? 'Spotify' : 'ListenBrainz';
+  const panelId = spotify ? 'spotify-history' : 'listenbrainz-history';
+  const invalidFiles = spotify ? 'Choose 1–20 JSON files, or one zip file.' : 'Choose one ListenBrainz export zip file.';
 
   async function upload() {
-    if (!files.length || pending) return;
+    const file = files[0];
+    if (!file || pending) return;
+    if (!spotify && (files.length !== 1 || !/\.zip$/i.test(file.name))) {
+      setError(invalidFiles);
+      return;
+    }
     setPending(true);
     setError(null);
     try {
-      await api.imports.uploadSpotifyHistory(files);
+      if (spotify) await api.imports.uploadSpotifyHistory(files);
+      else await api.imports.uploadListenbrainz(file);
       setFiles([]);
       if (fileInput.current) fileInput.current.value = '';
       imports.refresh();
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
-      setError((code && IMPORT_ERRORS[code]) ?? 'That upload did not work. Try again.');
+      if (code === 'invalid_files') setError(invalidFiles);
+      else if (code === 'import_disabled') setError(`${source} history imports are switched off on this server.`);
+      else setError((code && IMPORT_ERRORS[code]) ?? 'That upload did not work. Try again.');
     } finally {
       setPending(false);
     }
@@ -313,19 +334,23 @@ function SpotifyHistoryPanel() {
   }
 
   const items = imports.status === 'success'
-    ? [...imports.data].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id)
+    ? imports.data.filter((item) => item.provider === provider).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id)
     : [];
   return (
-    <section className={styles.panel} aria-labelledby="source-spotify-history" id="spotify-history">
-      <span id="source-spotify-history" className={styles.panelTitle}>Spotify listening history</span>
-      <span>
-        Request your “Extended streaming history” from Spotify’s privacy page; it arrives by email within about 30 days.
-        Upload the Streaming_History_Audio files, or the whole zip. Runout keeps the plays and drops your IP address, country,
-        device and private-session plays. Plays already in Runout from another source are matched, not duplicated.
-      </span>
+    <section className={styles.panel} aria-labelledby={`source-${panelId}`} id={panelId}>
+      <span id={`source-${panelId}`} className={styles.panelTitle}>{spotify ? 'Spotify listening history' : 'ListenBrainz history file'}</span>
+      {spotify ? (
+        <span>
+          Request your “Extended streaming history” from Spotify’s privacy page; it arrives by email within about 30 days.
+          Upload the Streaming_History_Audio files, or the whole zip. Runout keeps the plays and drops your IP address, country,
+          device and private-session plays. Plays already in Runout from another source are matched, not duplicated.
+        </span>
+      ) : (
+        <span>Download your export from listenbrainz.org under Settings → Export data and upload the zip. Runout won’t count plays it already has twice.</span>
+      )}
       <label className={styles.fieldLabel}>
-        Spotify history files
-        <input ref={fileInput} type="file" accept=".json,.zip" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
+        {spotify ? 'Spotify history files' : 'ListenBrainz export zip'}
+        <input ref={fileInput} type="file" accept={spotify ? '.json,.zip' : '.zip'} multiple={spotify} disabled={pending} onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
       </label>
       <div className={styles.actions}>
         <button type="button" className={stateStyles.primary} disabled={pending || files.length === 0} onClick={upload}>
@@ -375,7 +400,10 @@ function ImportSummary({ item }: { item: FileImport }) {
   return (
     <span>
       {count('recorded_created')} new plays, {count('recorded_linked')} matched to plays already here,{' '}
-      {count('pending_review') > 0 ? <Link to="/settings#review">{count('pending_review')} for review</Link> : '0 for review'}, {skipped} skipped (too short, podcasts, private sessions)
+      {count('pending_review') > 0 ? <Link to="/settings#review">{count('pending_review')} for review</Link> : '0 for review'},{' '}
+      {item.provider === 'spotify_history'
+        ? `${skipped} skipped (too short, podcasts, private sessions)`
+        : `${count('seen')} already imported, ${count('malformed')} skipped (unreadable plays)`}
     </span>
   );
 }

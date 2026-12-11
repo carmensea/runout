@@ -56,3 +56,9 @@
   background: var(--s2);
   border-color: var(--s2);
 }
+
+.history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

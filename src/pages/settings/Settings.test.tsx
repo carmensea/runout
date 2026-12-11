@@ -2,9 +2,9 @@ import { act, renderHook, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, NotAvailableError, ReviewChangedError, type ImportsApi, type RunoutApi, type ScrobblerTokensApi } from '../../data/api';
-import type { Import as FileImport, ImportStatus, ListeningSources, ReviewItem, ReviewQueue, ScrobblerToken } from '../../data/types';
+import type { Import as FileImport, ImportStatus, ListeningSources, ProviderAvailability, ReviewItem, ReviewQueue, ScrobblerToken } from '../../data/types';
 import { usePolling } from '../../hooks/usePolling';
-import { connectedApi, fakeAuthApi, fakeHistoryApi, fakeSourcesApi, makeImportStatus, makeSession, makeSources, makeSyncHealth } from '../../test/fixtures';
+import { connectedApi, fakeAuthApi, fakeHistoryApi, fakeImportsApi, fakeSourcesApi, makeImportStatus, makeSession, makeSources, makeSyncHealth } from '../../test/fixtures';
 import { location, renderApp } from '../../test/renderApp';
 
 beforeEach(() => localStorage.clear());
@@ -447,34 +447,43 @@ describe('Settings: ListenBrainz', () => {
   });
 });
 
-describe('Settings: Spotify history files', () => {
+describe('Settings: history files', () => {
   const doneImport: FileImport = {
     id: 1, provider: 'spotify_history', state: 'done', originalFilename: 'Streaming_History_Audio_2025.json',
     createdAt: '2026-12-09T12:00:00Z', finishedAt: '2026-12-09T12:01:00Z', errorCode: null,
     counts: { recorded_created: 12, recorded_linked: 3, pending_review: 2, too_short: 4, podcast: 1, private_session: 2 },
   };
+  const listenbrainzImport: FileImport = {
+    ...doneImport, id: 2, provider: 'listenbrainz', originalFilename: 'export.zip',
+    counts: { recorded_created: 8, recorded_linked: 2, pending_review: 1, seen: 4, malformed: 3 },
+  };
+  const spotify = { id: 'spotify_history', available: true, reason: null };
+  const listenbrainz = { id: 'listenbrainz_import', available: true, reason: null };
 
-  function withImports(imports: ImportsApi, available = true, operator = false): RunoutApi {
+  function withImports(imports: ImportsApi, providers: ProviderAvailability[] = [spotify], operator = false): RunoutApi {
     return {
       ...connectedApi(), imports,
-      auth: fakeAuthApi({ session: makeSession({ providers: [{ id: 'spotify_history', available, reason: available ? null : 'disabled' }] }) }),
+      auth: fakeAuthApi({ session: makeSession({ providers }) }),
       ...(operator ? { getConnection: async () => ({ status: 'synced' as const, displayName: 'Listener', username: 'listener', timezone: 'Europe/London', lastSyncedAt: '2026-12-09T12:00:00Z', features: [], operator: { expiresAt: '2026-12-09T13:00:00Z' } }) } : {}),
     };
   }
 
-  it('is hidden when unavailable', async () => {
-    const imports: ImportsApi = { list: async () => [], get: async () => doneImport, uploadSpotifyHistory: async () => [], remove: async () => {} };
-    renderApp(withImports(imports, false), '/settings#sources');
-    await screen.findByRole('region', { name: 'Listening sources' });
+  it('hides both panels when file imports are unavailable', async () => {
+    const list = vi.fn(async () => []);
+    const providers = [spotify, listenbrainz].map((provider) => ({ ...provider, available: false, reason: 'disabled' }));
+    renderApp(withImports(fakeImportsApi({ list }), providers), '/settings#sources');
+    await screen.findByRole('region', { name: 'ListenBrainz' });
     expect(screen.queryByRole('region', { name: 'Spotify listening history' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'ListenBrainz history file' })).not.toBeInTheDocument();
+    expect(list).not.toHaveBeenCalled();
   });
 
   it('shows the summary, confirms removal, and explains a parsing conflict', async () => {
     const user = userEvent.setup();
-    const imports: ImportsApi = {
-      list: async () => [doneImport], get: async () => doneImport, uploadSpotifyHistory: async () => [],
+    const imports = fakeImportsApi({
+      list: async () => [doneImport],
       remove: async () => { throw new ApiError(409, 'busy', 'import_parsing'); },
-    };
+    });
     renderApp(withImports(imports), '/settings#sources');
     const panel = await screen.findByRole('region', { name: 'Spotify listening history' });
     await waitFor(() => expect(panel).toHaveTextContent('12 new plays, 3 matched to plays already here, 2 for review, 7 skipped'));
@@ -487,10 +496,9 @@ describe('Settings: Spotify history files', () => {
 
   it('maps upload errors to plain guidance', async () => {
     const user = userEvent.setup();
-    const imports: ImportsApi = {
-      list: async () => [], get: async () => doneImport, remove: async () => {},
+    const imports = fakeImportsApi({
       uploadSpotifyHistory: async () => { throw new ApiError(422, 'invalid', 'invalid_files'); },
-    };
+    });
     renderApp(withImports(imports), '/settings#sources');
     const panel = await screen.findByRole('region', { name: 'Spotify listening history' });
     await user.upload(within(panel).getByLabelText('Spotify history files'), new File(['[]'], 'history.json', { type: 'application/json' }));
@@ -498,18 +506,82 @@ describe('Settings: Spotify history files', () => {
     expect(await within(panel).findByRole('alert')).toHaveTextContent('Choose 1–20 JSON files, or one zip file');
   });
 
-  it('stops polling when no import is running and disables controls for an operator', async () => {
+  it('uploads a single ListenBrainz zip, filters the lists, and removes only after confirmation', async () => {
+    const user = userEvent.setup();
+    const queued: FileImport = { ...listenbrainzImport, id: 3, state: 'received', originalFilename: 'new-export.ZIP', finishedAt: null, counts: {} };
+    let items = [doneImport, listenbrainzImport];
+    const uploadListenbrainz = vi.fn(async () => {
+      items = [...items, queued];
+      return [queued];
+    });
+    const remove = vi.fn(async (id: number) => {
+      items = items.filter((item) => item.id !== id);
+    });
+    renderApp(withImports(fakeImportsApi({ list: async () => items, uploadListenbrainz, remove }), [spotify, listenbrainz]), '/settings#sources');
+
+    const panel = await screen.findByRole('region', { name: 'ListenBrainz history file' });
+    const spotifyPanel = screen.getByRole('region', { name: 'Spotify listening history' });
+    expect(await within(panel).findByText('export.zip')).toBeInTheDocument();
+    expect(await within(spotifyPanel).findByText(doneImport.originalFilename)).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent(doneImport.originalFilename);
+    expect(spotifyPanel).not.toHaveTextContent('export.zip');
+    expect(panel).toHaveTextContent('8 new plays, 2 matched to plays already here, 1 for review, 4 already imported, 3 skipped');
+    expect(panel).toHaveTextContent('Settings → Export data');
+
+    const input = within(panel).getByLabelText('ListenBrainz export zip');
+    expect(input).toHaveAttribute('accept', '.zip');
+    expect(input).not.toHaveAttribute('multiple');
+    const zip = new File(['test archive'], queued.originalFilename, { type: 'application/zip' });
+    await user.upload(input, zip);
+    await user.click(within(panel).getByRole('button', { name: 'Upload' }));
+    expect(uploadListenbrainz).toHaveBeenCalledExactlyOnceWith(zip);
+    expect((await within(panel).findByText(queued.originalFilename)).closest('li')).toHaveTextContent('Queued');
+    expect(input).toHaveValue('');
+
+    const existing = within(panel).getByText(listenbrainzImport.originalFilename).closest('li')!;
+    await user.click(within(existing).getByRole('button', { name: 'Remove' }));
+    expect(remove).not.toHaveBeenCalled();
+    const confirm = within(panel).getByRole('group', { name: 'Remove export.zip' });
+    await user.click(within(confirm).getByRole('button', { name: 'Remove import' }));
+    expect(remove).toHaveBeenCalledExactlyOnceWith(listenbrainzImport.id);
+    await waitFor(() => expect(within(panel).queryByText('export.zip')).not.toBeInTheDocument());
+  });
+
+  it('rejects a non-zip selection and explains when a zip is not a ListenBrainz export', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const uploadListenbrainz = vi.fn(async () => { throw new ApiError(422, 'invalid', 'not_listenbrainz_export'); });
+    const failed: FileImport = { ...listenbrainzImport, state: 'failed', errorCode: 'zip_invalid', counts: {} };
+    const imports = fakeImportsApi({ list: async () => [failed], uploadListenbrainz });
+    renderApp(withImports(imports, [listenbrainz]), '/settings#sources');
+    const panel = await screen.findByRole('region', { name: 'ListenBrainz history file' });
+    expect(await within(panel).findByText('The zip file could not be read.')).toBeInTheDocument();
+    const input = within(panel).getByLabelText('ListenBrainz export zip');
+    const upload = within(panel).getByRole('button', { name: 'Upload' });
+    await user.upload(input, new File(['[]'], 'history.json'));
+    await user.click(upload);
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('Choose one ListenBrainz export zip file');
+    expect(uploadListenbrainz).not.toHaveBeenCalled();
+    await user.upload(input, new File(['test archive'], 'export.zip'));
+    await user.click(upload);
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('That zip does not look like a ListenBrainz export');
+  });
+
+  it('polls both panels together until the active import finishes and disables operator controls', async () => {
     vi.useFakeTimers();
-    const list = vi.fn(async () => [doneImport]);
-    const imports: ImportsApi = { list, get: async () => doneImport, uploadSpotifyHistory: async () => [], remove: async () => {} };
-    renderApp(withImports(imports, true, true), '/settings#sources');
+    const list = vi.fn(async () => [doneImport, listenbrainzImport])
+      .mockResolvedValueOnce([doneImport, { ...listenbrainzImport, state: 'parsing', finishedAt: null }]);
+    renderApp(withImports(fakeImportsApi({ list }), [spotify, listenbrainz], true), '/settings#sources');
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(screen.getByRole('region', { name: 'Spotify listening history' })).toBeInTheDocument();
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    const panel = screen.getByRole('region', { name: 'ListenBrainz history file' });
+    expect(panel).toHaveTextContent('Importing');
     expect(list).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(panel).toHaveTextContent('Done');
+    expect(list).toHaveBeenCalledTimes(2);
     expect(screen.getByLabelText('Spotify history files')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled();
-    vi.useRealTimers();
+    expect(within(panel).getByLabelText('ListenBrainz export zip')).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: 'Upload' })).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: 'Remove' })).toBeDisabled();
   });
 });
 

@@ -50,6 +50,7 @@ describe('Onboarding', () => {
 
     await user.click(screen.getByRole('button', { name: 'I saved them' }));
     expect(screen.getByRole('link', { name: 'Connect Spotify' })).toHaveAttribute('href', '/api/auth/spotify');
+    expect(screen.queryByRole('region', { name: 'Bring your plays' })).not.toBeInTheDocument();
     expect(await screen.findByLabelText('ListenBrainz user token')).toHaveAttribute('type', 'password');
     expect(screen.getByText(/Nothing here needs Last.fm or Spotify/)).toBeInTheDocument();
     const disclosure = screen.getByRole('list', { name: 'What to know in this beta' });
@@ -57,6 +58,28 @@ describe('Onboarding', () => {
     expect(disclosure).toHaveTextContent('can read the database');
     expect(disclosure).toHaveTextContent('daily ones are kept for 30 days, monthly ones for 12 months');
     expect(disclosure).toHaveTextContent('delete your account at any time in Settings');
+    await user.click(screen.getByRole('button', { name: 'Skip for now' }));
+    await waitFor(() => expect(location.current).toMatch(/^\/overview/));
+  });
+
+  it.each([
+    { listenbrainz: true, spotify: false, text: 'ListenBrainz' },
+    { listenbrainz: false, spotify: true, text: 'Spotify' },
+    { listenbrainz: true, spotify: true, text: 'ListenBrainz or Spotify' },
+  ])('offers an optional Settings link for $text history', async ({ listenbrainz, spotify, text }) => {
+    const user = userEvent.setup();
+    const api = invitedApi();
+    api.auth = fakeAuthApi({ session: makeSession({
+      methods: { passkeys: 1, recoveryCodes: 10, lastfm: false },
+      providers: [
+        { id: 'listenbrainz_import', available: listenbrainz, reason: listenbrainz ? null : 'disabled' },
+        { id: 'spotify_history', available: spotify, reason: spotify ? null : 'disabled' },
+      ],
+    }) });
+    renderApp(api, '/welcome');
+    const block = await screen.findByRole('region', { name: 'Bring your plays' });
+    expect(block).toHaveTextContent(`Import your ${text} listening history`);
+    expect(within(block).getByRole('link', { name: 'Settings → Sources' })).toHaveAttribute('href', '/settings?period=all#sources');
     await user.click(screen.getByRole('button', { name: 'Skip for now' }));
     await waitFor(() => expect(location.current).toMatch(/^\/overview/));
   });

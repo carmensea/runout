@@ -1,6 +1,6 @@
 /** Test-only data. Small, obviously synthetic values used to exercise rendering paths. */
 import type {
-  AuthApi, CatalogueApi, HistoryApi, RunoutApi, SourcesApi,
+  AuthApi, CatalogueApi, HistoryApi, ImportsApi, RunoutApi, SourcesApi,
 } from '../data/api';
 import {
   NotConnectedError, noAdminApi, noAuthApi, noHistoryApi, noImportsApi, noScrobblerTokensApi, noSourcesApi, type MemoriesApi,
@@ -11,6 +11,10 @@ import type {
 import { serializePeriod } from '../lib/period';
 
 const zeros = (n: number) => Array.from({ length: n }, () => 0);
+
+export function fakeImportsApi(overrides: Partial<ImportsApi> = {}): ImportsApi {
+  return { ...noImportsApi, list: async () => [], ...overrides };
+}
 
 const noKinds: Record<ArtistKindKey, number> = {
   female: 0, male: 0, nonbinary: 0, other_gender: 0, person_unlisted: 0, group: 0, orchestra_choir: 0, other_type: 0,
