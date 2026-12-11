@@ -33,11 +33,26 @@ publish() {
 }
 
 if [ ! -f .env.settings ]; then
+    port=${RUNOUT_PORT:-3000}
+    image=${RUNOUT_IMAGE:-}
+    case "$port" in
+        0*|*[!0123456789]*|??????*) printf '%s\n' 'Choose a port from 1 to 65535.' >&2; exit 1 ;;
+    esac
+    if [ "$port" -gt 65535 ]; then
+        printf '%s\n' 'Choose a port from 1 to 65535.' >&2
+        exit 1
+    fi
+    case "$image" in
+        *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/:@-]*)
+            printf '%s\n' 'Set RUNOUT_IMAGE to a Docker image reference.' >&2
+            exit 1
+            ;;
+    esac
     project_suffix=$(openssl rand -hex 16)
     cat > "$staging/.env.settings" <<EOF
 RUNOUT_PROJECT=runout-$project_suffix
-RUNOUT_PORT=3000
-RUNOUT_IMAGE=
+RUNOUT_PORT=$port
+RUNOUT_IMAGE=$image
 RUNOUT_MODE=personal
 RUNOUT_PASSKEYS_ENABLED=true
 

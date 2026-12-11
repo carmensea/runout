@@ -1,32 +1,61 @@
 # Self-host Runout
 
-Use Docker Desktop on macOS or Docker Engine 28 or later on Linux, with the Docker Compose plugin and `openssl`. Run these commands from the root of the checkout.
+Use Docker Desktop on macOS or Docker Engine 28 or later on Linux on amd64 or arm64. Have the Docker Compose plugin (v2 or v5), `openssl`, and `curl` on your PATH. Start Docker and make sure `docker info` works as your user.
+
+### Install from a checkout
+
+Run this from the root of the checkout.
 
 ```sh
-checkout=$(pwd -P)
-install="$HOME/runout"
-"$checkout/selfhost/configure.sh" "$install"
-
-compose() {
-    RUNOUT_INSTALL_DIR="$install" docker compose -f "$checkout/selfhost/compose.yaml" \
-        --env-file "$install/.env.settings" --env-file "$install/.env.secrets" "$@"
-}
-
-compose build app
-compose up -d --no-build --wait
+sh selfhost/install.sh
 ```
 
-Open `http://localhost:3000` on the machine running Docker. Set `RUNOUT_PORT` in `.env.settings` before starting to choose a different port. Each install needs its own published port. Use `localhost` in the browser for passkeys. If you have a published Runout image, set `RUNOUT_IMAGE` to its full image reference in `.env.settings` and run `compose pull app` in place of the build command.
+### Download, read, then run
+
+Download the installer and read it before running it. Use the same ref in the download URL and in `--ref`. Choose a branch, tag, or commit that includes the installer.
+
+```sh
+ref=main
+curl -fL -o install.sh "https://raw.githubusercontent.com/carmensea/runout/$ref/selfhost/install.sh"
+less install.sh
+sh install.sh --ref "$ref"
+```
+
+The standalone installer downloads a source archive from GitHub. Both methods save the source and Compose files under the install directory, so you can remove the original checkout. The installer runs without interactive prompts.
+
+### Install options
+
+| Option | Use |
+| --- | --- |
+| `--dir DIRECTORY` | Choose the install directory. The default is `$HOME/runout`. To reuse a directory from an earlier manual setup, pass its path here. |
+| `--port PORT` | Set the loopback port when creating settings. The default is 3000. Choose a free port for each install. |
+| `--ref REF` | Choose the GitHub source ref for a standalone install. The default is `main`. A checkout install uses the files in the checkout. |
+| `--no-start` | Prepare the files and settings. Run the installer again without this option when you're ready to build or pull images and start. |
+
+The installer builds the app image from source by default. To use a published image, set `RUNOUT_IMAGE` in the environment on the first run, or use `--no-start` and set it in `.env.settings` before starting. Use the full image reference.
+
+Run the installer again with the same directory to retry a failure. It keeps the saved settings, secrets, source and prepared images. The upcoming `runout upgrade` command will handle upgrades.
+
+Use the installed wrapper to run Compose commands. Set `runout` to the wrapper path for your chosen directory.
+
+```sh
+runout="$HOME/runout/runout"
+"$runout" ps
+```
+
+Use `localhost` in the browser for passkeys. To change the port after installation, set `RUNOUT_PORT` in `.env.settings` and apply the change with `"$runout" up -d --no-build --pull never --wait`.
 
 ### Create the first account
 
-Run the setup task and open the link it prints in a browser on the machine running Docker. Enter your display name and timezone, create a passkey, and save the recovery codes. You can add listening sources from Settings after signing in.
+Once Runout is healthy, the installer prints the address and a setup link if the first account is still unclaimed. Open the link in a browser on the machine running Docker. Enter your display name and timezone, create a passkey, and save the recovery codes. You can add listening sources from Settings after signing in.
+
+To replace an expired link before creating the first account, run the setup task again.
 
 ```sh
-compose exec app bin/rails selfhost:setup_link
+"$runout" exec -T app bin/rails selfhost:setup_link
 ```
 
-The link is private, expires after 15 minutes, and works once. Running the task again replaces the unused link. After the first account is created, use a saved recovery code or run `compose exec app bin/rails 'auth:recovery_link[user_id,display_name]'` to recover access.
+The link is private, expires after 15 minutes, and works once. Running the task again replaces the unused link. After the first account is created, use a saved recovery code or run `"$runout" exec app bin/rails 'auth:recovery_link[user_id,display_name]'` to recover access.
 
 ### Settings and data
 
@@ -34,11 +63,11 @@ The link is private, expires after 15 minutes, and works once. Running the task 
 
 Docker manages the named `postgres` and `imports` volumes. This gives PostgreSQL and the upload staging directory Linux filesystem permissions under both Docker Engine and Docker Desktop. PostgreSQL holds the archive and queue in the same volume. On a fresh start, the database container creates `runout` and the app entrypoint runs Rails' `db:prepare` to create `runout_queue` and set up both schemas.
 
-`compose down` stops the services and keeps the volumes. Keep copies of the volumes and both env files together when saving an install.
+`"$runout" down` stops the services and keeps the volumes. Keep copies of the volumes and both env files together when saving an install.
 
 ### Last.fm
 
-Set these three values in `.env.settings` and apply them with `compose up -d --no-build --wait`.
+Set these three values in `.env.settings` and apply them with `"$runout" up -d --no-build --pull never --wait`.
 
 | Variable | Value |
 | --- | --- |
@@ -53,23 +82,23 @@ Sign in to Runout with your passkey. In **Settings → Sources**, choose **Conne
 To start the import or check progress from the container, use these commands.
 
 ```sh
-compose exec app bin/rails import:start
-compose exec app bin/rails import:status
+"$runout" exec app bin/rails import:start
+"$runout" exec app bin/rails import:status
 ```
 
 Wait for the full import to complete. You can then use **Sync from Last.fm** in **Settings → Sources**. The background schedule also starts checking for new and backdated plays.
 
 ### Other sources
 
-Personal mode and passkeys are on by default. The Spotify and ListenBrainz file uploads are also on. They process exports you explicitly upload and need no connected account or API credentials. Live sources and metadata enrichment start off. Edit `.env.settings` and run `compose up -d --no-build --wait` after changing a setting.
+Personal mode and passkeys are on by default. The Spotify and ListenBrainz file uploads are also on. They process exports you explicitly upload and need no connected account or API credentials. Live sources and metadata enrichment start off. Edit `.env.settings` and run `"$runout" up -d --no-build --pull never --wait` after changing a setting.
 
 | Source | Settings and use |
 | --- | --- |
 | Spotify recent plays | Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` from your own app and set `SPOTIFY_INGESTION_ENABLED=true`. Register `http://127.0.0.1:3000/api/auth/spotify/callback` with your chosen port in the Spotify app, then connect in **Settings → Sources**. |
 | Spotify playlists | With the same Spotify credentials and callback, set `SPOTIFY_PLAYLIST_IMPORT_ENABLED=true` and grant the account the `spotify_playlists` feature with `bin/rails features:grant[user_id,display_name,spotify_playlists]` inside the app container. Reconnect Spotify if prompted for playlist permissions. |
 | ListenBrainz live | Set `LISTENBRAINZ_INGESTION_ENABLED=true` and connect your ListenBrainz account in **Settings → Sources**. |
-| Navidrome | Set `NAVIDROME_INGESTION_ENABLED=true`. Use `compose exec app bin/rails navidrome:token` to issue a token for the sole Runout account. For a Navidrome container on the install's `<RUNOUT_PROJECT>_web` network, use `http://app:3000/api/listenbrainz/1/` as the ListenBrainz base URL. |
+| Navidrome | Set `NAVIDROME_INGESTION_ENABLED=true`. Use `"$runout" exec app bin/rails navidrome:token` to issue a token for the sole Runout account. For a Navidrome container on the install's `<RUNOUT_PROJECT>_web` network, use `http://app:3000/api/listenbrainz/1/` as the ListenBrainz base URL. |
 | Scrobbler apps | Set `SCROBBLER_INGESTION_ENABLED=true`. Create a personal token in **Settings → Sources** and use the ListenBrainz-compatible endpoint `http://localhost:3000/api/listenbrainz/1/` with your chosen port from a client on the Docker host. |
 | File uploads | `SPOTIFY_HISTORY_IMPORT_ENABLED` and `LISTENBRAINZ_IMPORT_ENABLED` independently control the Spotify Extended Streaming History and ListenBrainz export uploads in **Settings → Sources**. Set either to `false` to hide its upload. |
 
-Keep the env files local. Use `compose config --quiet` to validate the Compose settings without displaying the resolved values.
+Keep the env files local. Use `"$runout" config --quiet` to validate the Compose settings without displaying the resolved values.
