@@ -38,6 +38,10 @@ reverted two Milestone 1 migrations and dropped real rows (a session and a Last.
 
 ## Data and licensing
 
+- **Self-hosted Last.fm is opt-in.** Users of the standalone self-hosted installer may enable Last.fm
+  sign-in, history storage and sync for their own username with their own Last.fm API key and shared
+  secret. This applies to self-hosted installs only. The repository's environments keep their
+  existing Last.fm settings and approvals.
 - **Production moved to Voyager (2026-12-06).** The owner moved production from Railway to
   Voyager, private through Tailscale (its address is `APP_ORIGIN` in Voyager's `runout.env`) (`docs/voyager-migration.md`).
   Railway is frozen as the fallback, with ingestion switches and backup cron off.

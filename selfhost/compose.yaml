@@ -1,0 +1,70 @@
+name: ${RUNOUT_PROJECT:?Run selfhost/configure.sh first}
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: runout
+      POSTGRES_DB: runout
+      POSTGRES_PASSWORD: ${RUNOUT_DB_PASSWORD:?Missing database password}
+    volumes:
+      - postgres:/var/lib/postgresql
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "runout", "-d", "runout"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  app:
+    image: ${RUNOUT_IMAGE:-${RUNOUT_PROJECT}-app:local}
+    build:
+      context: ..
+    restart: unless-stopped
+    stop_grace_period: 40s
+    env_file:
+      - ${RUNOUT_INSTALL_DIR:?Set RUNOUT_INSTALL_DIR}/.env.settings
+    environment:
+      RUNOUT_LOCAL_HTTP: "true"
+      APP_ORIGIN: http://localhost:${RUNOUT_PORT:-3000}
+      APP_ORIGINS: ${SPOTIFY_CLIENT_ID:+http://127.0.0.1:${RUNOUT_PORT:-3000}}
+      SPOTIFY_REDIRECT_URI: http://127.0.0.1:${RUNOUT_PORT:-3000}/api/auth/spotify/callback
+      SOLID_QUEUE_IN_PUMA: fork
+      FILE_IMPORTS_ROOT: /rails/storage/imports
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?Missing Rails secret}
+      ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY: ${ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY:?Missing encryption key}
+      ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY: ${ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY:?Missing encryption key}
+      ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT: ${ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT:?Missing encryption salt}
+      DATABASE_URL: postgres://runout:${RUNOUT_DB_PASSWORD:?Missing database password}@db:5432/runout
+      QUEUE_DATABASE_URL: postgres://runout:${RUNOUT_DB_PASSWORD:?Missing database password}@db:5432/runout_queue
+      LASTFM_API_KEY: ${LASTFM_API_KEY:-}
+      LASTFM_SHARED_SECRET: ${LASTFM_SHARED_SECRET:-}
+      LASTFM_ALLOWED_USERNAME: ${LASTFM_ALLOWED_USERNAME:-}
+      LASTFM_HISTORY_STORAGE_ENABLED: ${LASTFM_API_KEY:+${LASTFM_SHARED_SECRET:+${LASTFM_ALLOWED_USERNAME:+true}}}
+      LASTFM_SYNC_ENABLED: ${LASTFM_API_KEY:+${LASTFM_SHARED_SECRET:+${LASTFM_ALLOWED_USERNAME:+true}}}
+      LASTFM_SYNC_AUTOMATIC: ${LASTFM_API_KEY:+${LASTFM_SHARED_SECRET:+${LASTFM_ALLOWED_USERNAME:+true}}}
+      LASTFM_SYNC_ALLOWED_USERNAMES: ${LASTFM_API_KEY:+${LASTFM_SHARED_SECRET:+${LASTFM_ALLOWED_USERNAME}}}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${RUNOUT_PORT:-3000}:3000"
+    volumes:
+      - imports:/rails/storage/imports
+    networks: [database, web]
+    healthcheck:
+      test: ["CMD", "ruby", "-rnet/http", "-e", "exit Net::HTTP.get_response(URI('http://127.0.0.1:3000/up')).is_a?(Net::HTTPSuccess)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+networks:
+  database:
+    internal: true
+  web: {}
+
+volumes:
+  postgres: {}
+  imports: {}

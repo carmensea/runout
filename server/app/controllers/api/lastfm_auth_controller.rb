@@ -21,7 +21,7 @@ module Api
         value: { "nonce" => nonce, "tz" => params[:tz].to_s.first(64) },
         expires: STATE_TTL.from_now,
         httponly: true,
-        secure: Rails.env.production?,
+        secure: Rails.configuration.force_ssl,
         same_site: :lax,
         path: "/api/auth/lastfm"
       }

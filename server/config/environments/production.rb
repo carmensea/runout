@@ -24,6 +24,20 @@ Rails.application.configure do
   # Force all access to the app over SSL, use Strict-Transport-Security, and use secure cookies.
   config.force_ssl = true
 
+  if ENV["RUNOUT_LOCAL_HTTP"] == "true"
+    local_origins = config.x.app_origins
+    unless !Runout.hosted? && local_origins.first&.match?(%r{\Ahttp://localhost(?::\d+)?\z}) &&
+        local_origins.drop(1).all? { |origin| origin.match?(%r{\Ahttp://127\.0\.0\.1(?::\d+)?\z}) }
+      raise ArgumentError, "RUNOUT_LOCAL_HTTP requires personal mode and an HTTP localhost origin"
+    end
+
+    # Match the browser's Origin header when the published port is 80.
+    config.x.app_origins = local_origins.map { |origin| URI(origin).to_s }
+    config.x.app_origin = config.x.app_origins.first
+    config.assume_ssl = false
+    config.force_ssl = false
+  end
+
   # Skip http-to-https redirect for the default health check endpoint.
   # config.ssl_options = { redirect: { exclude: ->(request) { request.path == "/up" } } }
 

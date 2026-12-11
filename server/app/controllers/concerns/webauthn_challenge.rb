@@ -21,7 +21,7 @@ module WebauthnChallenge
 
   def store_challenge(purpose, challenge)
     cookies.encrypted[challenge_cookie(purpose)] = {
-      value: challenge, expires: TTL.from_now, httponly: true, secure: Rails.env.production?, same_site: :lax, path: "/api"
+      value: challenge, expires: TTL.from_now, httponly: true, secure: Rails.configuration.force_ssl, same_site: :lax, path: "/api"
     }
   end
 

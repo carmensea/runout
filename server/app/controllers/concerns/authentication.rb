@@ -3,7 +3,7 @@
 module Authentication
   extend ActiveSupport::Concern
 
-  COOKIE_NAME = Rails.env.production? ? "__Host-runout_session" : "runout_session"
+  COOKIE_NAME = Rails.configuration.force_ssl ? "__Host-runout_session" : "runout_session"
 
   # Routes an operator session may not reach at all, GET included: they open, change or hand over a
   # way into the account (Last.fm and Spotify OAuth, passkey and recovery sign-in, sign-in links).
@@ -72,7 +72,7 @@ module Authentication
       value: token,
       expires: expires_at,
       httponly: true,
-      secure: Rails.env.production?,
+      secure: Rails.configuration.force_ssl,
       same_site: :lax,
       path: "/"
     }
