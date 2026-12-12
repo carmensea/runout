@@ -101,7 +101,8 @@ chmod 700 "$scratch/bin/docker" "$scratch/bin/curl"
 checkout="$scratch/checkout"
 mkdir -p "$checkout/selfhost" "$checkout/src" "$checkout/public" "$checkout/server/app" \
     "$checkout/server/bin" "$checkout/server/config" "$checkout/server/db" "$checkout/server/lib" "$checkout/server/public"
-cp "$selfhost/install.sh" "$selfhost/configure.sh" "$selfhost/compose.yaml" "$checkout/selfhost"
+cp "$selfhost/install.sh" "$selfhost/configure.sh" "$selfhost/compose.yaml" \
+    "$selfhost/runout-helper.sh" "$checkout/selfhost"
 for file in .dockerignore Dockerfile package.json package-lock.json tsconfig.json tsconfig.app.json \
     tsconfig.node.json vite.config.ts index.html server/.ruby-version server/Gemfile server/Gemfile.lock \
     server/Rakefile server/config.ru; do

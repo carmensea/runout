@@ -119,7 +119,8 @@ install_runout() {
                 cp -RP server/.ruby-version server/Gemfile server/Gemfile.lock server/Rakefile \
                     server/config.ru server/app server/bin server/config server/db server/lib \
                     server/public "$lock/source/server" &&
-                cp -p selfhost/compose.yaml selfhost/configure.sh selfhost/install.sh "$lock/source/selfhost"
+                cp -p selfhost/compose.yaml selfhost/configure.sh selfhost/install.sh \
+                    selfhost/runout-helper.sh "$lock/source/selfhost"
             ) || fail 'Could not copy the checkout. Check the install directory and retry.'
         else
             curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -138,18 +139,66 @@ install_runout() {
         fail 'Could not configure Runout. Check the settings files, openssl and directory permissions, then retry.'
 
     wrapper="$install_dir/runout"
-    if [ ! -e "$wrapper" ] && [ ! -L "$wrapper" ]; then
-        cat > "$lock/runout" <<'WRAPPER'
-#!/bin/sh
+    write_wrapper() {
+        printf '%s\n' '#!/bin/sh'
+        if [ "$1" = v2 ]; then
+            printf '%s\n' '# runout-wrapper v2'
+        fi
+        cat <<'WRAPPER'
 set -eu
 RUNOUT_INSTALL_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd -P)
 export RUNOUT_INSTALL_DIR
+WRAPPER
+        if [ "$1" = v2 ]; then
+            cat <<'WRAPPER'
+case "${1:-}" in
+    upgrade|rollback|backup|status|uninstall)
+        exec sh "$RUNOUT_INSTALL_DIR/source/selfhost/runout-helper.sh" "$@"
+        ;;
+esac
+WRAPPER
+        fi
+        cat <<'WRAPPER'
 # Use the project, port and image saved for this installation.
 unset COMPOSE_PROJECT_NAME RUNOUT_PROJECT RUNOUT_PORT RUNOUT_IMAGE
 cd "$RUNOUT_INSTALL_DIR"
 exec docker compose -f "$RUNOUT_INSTALL_DIR/source/selfhost/compose.yaml" \
     --env-file "$RUNOUT_INSTALL_DIR/.env.settings" --env-file "$RUNOUT_INSTALL_DIR/.env.secrets" "$@"
 WRAPPER
+    }
+
+    write_wrapper v1 > "$lock/runout-v1"
+    write_wrapper v2 > "$lock/runout"
+    replace_wrapper=false
+    if [ ! -e "$wrapper" ] && [ ! -L "$wrapper" ]; then
+        replace_wrapper=true
+    elif [ ! -L "$wrapper" ] && [ -f "$wrapper" ]; then
+        if cmp -s "$lock/runout-v1" "$wrapper"; then
+            replace_wrapper=true
+        elif ! cmp -s "$lock/runout" "$wrapper"; then
+            printf '%s\n' 'To get the new wrapper, move your edited runout wrapper aside and rerun the installer.'
+        fi
+    fi
+    if [ "$replace_wrapper" = true ] && [ ! -f "$source/selfhost/runout-helper.sh" ]; then
+        if [ -n "$checkout" ]; then
+            cp -p "$checkout/selfhost/runout-helper.sh" "$lock/runout-helper.sh"
+        else
+            # Older installs already have source. Retrieve only the helper from the selected ref.
+            mkdir -p "$lock/helper"
+            if [ ! -f "$lock/source.tar.gz" ]; then
+                curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                    --output "$lock/source.tar.gz" "https://codeload.github.com/carmensea/runout/tar.gz/$ref" ||
+                    fail 'Could not download the Runout helper. Check the ref and your connection, then retry.'
+            fi
+            tar -xzf "$lock/source.tar.gz" --strip-components 1 -C "$lock/helper" ||
+                fail 'Could not unpack the Runout helper.'
+            [ -f "$lock/helper/selfhost/runout-helper.sh" ] ||
+                fail 'Choose a source ref that includes selfhost/runout-helper.sh.'
+            mv "$lock/helper/selfhost/runout-helper.sh" "$lock/runout-helper.sh"
+        fi
+        mv "$lock/runout-helper.sh" "$source/selfhost/runout-helper.sh"
+    fi
+    if [ "$replace_wrapper" = true ]; then
         chmod 700 "$lock/runout"
         mv "$lock/runout" "$wrapper"
     fi
@@ -169,7 +218,7 @@ WRAPPER
 
     printf 'Runout files are in %s\n' "$install_dir"
     if [ -f "$install_dir/.images-prepared" ]; then
-        printf '%s\n' 'This install keeps its existing images. The upcoming runout upgrade command will handle upgrades.'
+        printf '%s\n' 'This install keeps its existing images. Use runout upgrade to update them.'
     fi
     if [ "$start" = false ]; then
         printf '%s\n' 'Run the installer again without --no-start to start Runout.'
@@ -198,7 +247,7 @@ WRAPPER
             fi
             "$wrapper" pull db || fail 'Could not pull the database image. Check Docker registry access and retry.'
         else
-            printf '%s\n' 'This install keeps its existing images. The upcoming runout upgrade command will handle upgrades.'
+            printf '%s\n' 'This install keeps its existing images. Use runout upgrade to update them.'
         fi
         : > "$install_dir/.images-prepared"
     fi

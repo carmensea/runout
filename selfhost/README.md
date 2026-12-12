@@ -34,7 +34,7 @@ The standalone installer downloads a source archive from GitHub. Both methods sa
 
 The installer builds the app image from source by default. To use a published image, set `RUNOUT_IMAGE` in the environment on the first run, or use `--no-start` and set it in `.env.settings` before starting. Use the full image reference.
 
-Run the installer again with the same directory to retry a failure. It keeps the saved settings, secrets, source and prepared images. The upcoming `runout upgrade` command will handle upgrades.
+Run the installer again with the same directory to retry a failure. It keeps the saved settings, secrets, source and prepared images. Use `runout upgrade` to update.
 
 Use the installed wrapper to run Compose commands. Set `runout` to the wrapper path for your chosen directory.
 
@@ -44,6 +44,16 @@ runout="$HOME/runout/runout"
 ```
 
 Use `localhost` in the browser for passkeys. To change the port after installation, set `RUNOUT_PORT` in `.env.settings` and apply the change with `"$runout" up -d --no-build --pull never --wait`.
+
+### Everyday commands
+
+- `"$runout" backup [--keep N]` saves the archive and settings and keeps the newest 10 backups by default.
+- `"$runout" status` shows the service health, localhost URL, newest backup, and rollback availability.
+- `"$runout" upgrade [--ref REF] [--image IMAGE] [--yes]` backs up and updates Runout. Use `--ref` for source installs or `--image` for image installs.
+- `"$runout" rollback` restores the previous app and pre-upgrade backup, discarding database changes made since that backup.
+- `"$runout" uninstall [--yes]` removes the containers and networks and keeps the volumes and install files.
+
+Backups contain your encryption keys. Keep them private.
 
 ### Create the first account
 

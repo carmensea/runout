@@ -70,3 +70,7 @@ sh "$configure" "$scratch/interrupted"
 [ -s "$scratch/interrupted/.env.secrets" ] || fail "failed run could not be retried"
 
 printf '%s\n' "configure checks passed"
+
+selfhost=$(dirname "$configure")
+sh "$selfhost/test-install.sh"
+sh "$selfhost/test-helpers.sh"
