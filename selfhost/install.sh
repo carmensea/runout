@@ -12,11 +12,12 @@ install_runout() {
     }
 
     usage() {
-        printf '%s\n' 'Usage: sh install.sh [--dir DIRECTORY] [--port PORT] [--ref REF] [--no-start]' \
+        printf '%s\n' 'Usage: sh install.sh [--dir DIRECTORY] [--port PORT] [--ref REF] [--no-start] [--install-docker]' \
             '  --dir DIRECTORY  Install directory (default: $HOME/runout)' \
             '  --port PORT      Set the port when creating settings (default: 3000)' \
             '  --ref REF        GitHub source ref for a standalone install (default: main)' \
-            '  --no-start       Prepare the files and settings for a later start'
+            '  --no-start       Prepare the files and settings for a later start' \
+            '  --install-docker Install Docker if it is missing, without asking for confirmation'
     }
 
     valid_port() {
@@ -26,10 +27,109 @@ install_runout() {
         [ "$1" -le 65535 ]
     }
 
+    confirm_docker_install() {
+        printf '%s\n' "Docker isn't installed. Install it now? [y/N]" >&2
+        IFS= read -r answer || return 1
+        case "$answer" in
+            [yY]|[yY][eE][sS]) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+
+    ask_to_install_docker() {
+        # Tests can supply an answer file or simulate the absence of a terminal.
+        case "${RUNOUT_ASSUME_TTY:-}" in
+            1) confirm_docker_install < "${RUNOUT_DOCKER_ANSWER_FILE:-/dev/null}" ;;
+            0) return 1 ;;
+            *)
+                ( : </dev/tty ) 2>/dev/null || return 1
+                confirm_docker_install </dev/tty
+                ;;
+        esac
+    }
+
+    retry_after_docker_setup() {
+        printf '%s\n' "$@" >&2
+        exit 3
+    }
+
+    install_docker_desktop() {
+        command -v brew >/dev/null 2>&1 ||
+            retry_after_docker_setup 'Download Docker Desktop from https://www.docker.com/products/docker-desktop/ and run the installer again once Docker is running.'
+        printf '%s\n' 'Installing Docker Desktop with Homebrew.'
+        brew install --cask docker || fail 'Could not install Docker Desktop with Homebrew. Check the output above and retry.'
+        open -a Docker >/dev/null 2>&1 || :
+        retry_after_docker_setup 'Open Docker from Applications, accept its terms, wait until it says it is running, then run the installer again.'
+    }
+
+    install_docker_engine() {
+        docker_uid=$(id -u) || fail 'Could not determine the current user ID.'
+        if [ "$docker_uid" != 0 ]; then
+            command -v sudo >/dev/null 2>&1 ||
+                fail 'Installing Docker Engine requires root or sudo. Install Docker Engine with the docker-compose-plugin package as an administrator, then retry.'
+            docker_user=${USER:-$(id -un)}
+        fi
+
+        docker_installer="$lock/install-docker.sh"
+        curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --output "$docker_installer" 'https://get.docker.com' ||
+            fail 'Could not download the Docker installer from get.docker.com. Check your connection and retry.'
+        printf '%s\n' "Running Docker's official installer (get.docker.com). It will ask for your password."
+        if [ "$docker_uid" = 0 ]; then
+            sh "$docker_installer" || fail 'Could not install Docker Engine. Check the output above and retry.'
+        else
+            sudo sh "$docker_installer" || fail 'Could not install Docker Engine. Check the output above and retry.'
+            printf 'Adding %s to the docker group.\n' "$docker_user"
+            sudo usermod -aG docker "$docker_user" || fail 'Could not add your user to the docker group. Check the output above and retry.'
+            if command -v systemctl >/dev/null 2>&1 && ! sudo systemctl enable --now docker; then
+                printf '%s\n' 'Could not enable and start Docker with systemctl. Start the Docker service if needed.' >&2
+            fi
+        fi
+        docker info >/dev/null 2>&1 || retry_after_docker_setup \
+            'Docker is installed. Log out and back in (or run: newgrp docker), then run the installer again.' \
+            'Exit status 3 is expected until Docker is ready.'
+    }
+
+    check_docker_compose() {
+        compose_package_hint=
+        if [ "$os" = Linux ]; then
+            compose_package_hint=' On Linux, install or update the docker-compose-plugin package.'
+        fi
+        compose_version=$(docker compose version --short 2>/dev/null) || compose_version=
+        case "$compose_version" in
+            2.*|v2.*|5.*|v5.*) ;;
+            *) fail "Install or enable the Docker Compose plugin (v2 or v5), then retry.$compose_package_hint" ;;
+        esac
+        compose_help=$(docker compose up --help 2>/dev/null) || compose_help=
+        case "$compose_help" in
+            *--wait-timeout*) ;;
+            *) fail "Update Docker Compose to a version that supports up --wait-timeout.$compose_package_hint" ;;
+        esac
+    }
+
+    check_docker_daemon() {
+        docker info >/dev/null 2>&1 && return 0
+        daemon_error='Start Docker and check that your user can run docker info, then retry.'
+        if [ "$os" = Linux ]; then
+            fail "$daemon_error (on Linux: sudo systemctl start docker)"
+        fi
+
+        open -a Docker >/dev/null 2>&1 || :
+        # Tests can skip the sleep between probes.
+        docker_wait=90
+        while [ "$docker_wait" -gt 0 ]; do
+            if [ "${RUNOUT_DOCKER_WAIT:-}" != 0 ]; then sleep 3; fi
+            docker info >/dev/null 2>&1 && return 0
+            docker_wait=$((docker_wait - 3))
+        done
+        fail "$daemon_error"
+    }
+
     install_dir=
     requested_port=
     ref=main
     start=true
+    install_docker=false
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --dir|--install-dir|--port|--ref)
@@ -42,6 +142,7 @@ install_runout() {
                 shift 2
                 ;;
             --no-start) start=false; shift ;;
+            --install-docker) install_docker=true; shift ;;
             --help|-h) usage; exit 0 ;;
             *) usage >&2; fail "Unknown option: $1" ;;
         esac
@@ -55,22 +156,23 @@ install_runout() {
             ;;
     esac
 
+    os=$(uname -s) || fail 'Could not determine the operating system.'
+    case "$os" in
+        Linux|Darwin) ;;
+        *) fail 'Only Linux and macOS are supported. On Windows, use WSL 2 with Ubuntu.' ;;
+    esac
     command -v openssl >/dev/null 2>&1 || fail 'Install openssl and make it available on PATH.'
     command -v curl >/dev/null 2>&1 || fail 'Install curl and make it available on PATH.'
-    command -v docker >/dev/null 2>&1 ||
-        fail 'Install Docker Desktop on macOS or Docker Engine with the Compose v2 plugin on Linux.'
-    compose_version=$(docker compose version --short 2>/dev/null) || compose_version=
-    case "$compose_version" in
-        2.*|v2.*|5.*|v5.*) ;;
-        *) fail 'Install or enable the Docker Compose plugin (v2 or v5), then retry.' ;;
-    esac
-    compose_help=$(docker compose up --help 2>/dev/null) || compose_help=
-    case "$compose_help" in
-        *--wait-timeout*) ;;
-        *) fail 'Update Docker Compose to a version that supports up --wait-timeout.' ;;
-    esac
-    docker info >/dev/null 2>&1 ||
-        fail 'Start Docker and check that your user can run docker info, then retry.'
+    docker_missing=false
+    if command -v docker >/dev/null 2>&1; then
+        check_docker_compose
+        check_docker_daemon
+    else
+        [ "$install_docker" = true ] || ask_to_install_docker ||
+            fail 'Install Docker Desktop on macOS or Docker Engine with the Compose v2 plugin on Linux.'
+        if [ "$os" = Darwin ]; then install_docker_desktop; fi
+        docker_missing=true
+    fi
 
     checkout=
     case "$0" in
@@ -103,6 +205,11 @@ install_runout() {
         fail "Another install may be running. If it has stopped, remove $lock and retry."
     trap 'rm -rf "$lock"' 0
     trap 'exit 1' HUP INT TERM
+
+    if [ "$docker_missing" = true ]; then
+        install_docker_engine
+        check_docker_compose
+    fi
 
     source="$install_dir/source"
     if [ -L "$source" ] || { [ -e "$source" ] && [ ! -d "$source" ]; }; then

@@ -21,6 +21,12 @@ export PATH="$scratch/bin:$PATH"
 export DOCKER_LOG="$scratch/docker.log" CURL_LOG="$scratch/curl.log" PREFLIGHT_LOG="$scratch/preflight.log"
 export SOURCE_ARCHIVE="$scratch/source.tar.gz"
 unset RUNOUT_PORT RUNOUT_IMAGE RUNOUT_PROJECT COMPOSE_PROJECT_NAME
+unset RUNOUT_ASSUME_TTY RUNOUT_DOCKER_ANSWER_FILE RUNOUT_DOCKER_WAIT
+cat > "$scratch/bin/uname" <<'UNAME'
+#!/bin/sh
+[ "$*" = -s ] || exit 1
+printf '%s\n' "${TEST_OS:-Linux}"
+UNAME
 cat > "$scratch/bin/docker" <<'DOCKER'
 #!/bin/sh
 set -eu
@@ -31,7 +37,13 @@ case "$*" in
         exit
         ;;
     'compose up --help') printf '%s\n' "${COMPOSE_HELP:---wait-timeout}"; exit ;;
-    info) exit "${DAEMON_STATUS:-0}" ;;
+    info)
+        if [ -n "${BOOTSTRAP_LOG:-}" ]; then
+            printf '%s\n' 'docker info' >> "$BOOTSTRAP_LOG"
+            if [ "${DAEMON_AFTER_OPEN:-0}" = 1 ] && grep -Fqx 'open -a Docker' "$BOOTSTRAP_LOG"; then exit 0; fi
+        fi
+        exit "${DAEMON_STATUS:-0}"
+        ;;
 esac
 [ "$#" -ge 7 ] && [ "$1" = compose ] && [ "$2" = -f ] &&
     [ "$3" = "$RUNOUT_INSTALL_DIR/source/selfhost/compose.yaml" ] && [ -f "$3" ] &&
@@ -77,6 +89,21 @@ cat > "$scratch/bin/curl" <<'CURL'
 #!/bin/sh
 set -eu
 [ "$1" = --disable ] || exit 94
+case "$*" in
+    *' https://get.docker.com')
+        case "$*" in
+            "--disable --fail --silent --show-error --location --proto =https --proto-redir =https --output $RUNOUT_BOOTSTRAP_DIR/.install-lock/install-docker.sh https://get.docker.com") ;;
+            *) exit 96 ;;
+        esac
+        printf '%s\n' 'https://get.docker.com' >> "$CURL_LOG"
+        cat > "${11}" <<'DOCKER_INSTALLER'
+set -eu
+printf '%s\n' 'ran Docker installer' >> "$BOOTSTRAP_LOG"
+cp "$DOCKER_FIXTURE" "$BOOTSTRAP_BIN/docker"
+DOCKER_INSTALLER
+        exit
+        ;;
+esac
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --output) destination=$2; shift ;;
@@ -95,7 +122,7 @@ while [ "$#" -gt 0 ]; do
 done
 exit 95
 CURL
-chmod 700 "$scratch/bin/docker" "$scratch/bin/curl"
+chmod 700 "$scratch/bin/uname" "$scratch/bin/docker" "$scratch/bin/curl"
 
 # Exercise the checkout path without copying unrelated workspace files.
 checkout="$scratch/checkout"
@@ -217,5 +244,155 @@ for partial in "$scratch/incomplete-call.sh" "$scratch/truncated.sh"; do
     [ ! -e "$scratch/partial" ] && [ ! -s "$DOCKER_LOG" ] && [ ! -s "$CURL_LOG" ] && [ ! -s "$PREFLIGHT_LOG" ] ||
         fail 'a partial download executed installer commands'
 done
+
+# Exercise Docker setup with an isolated PATH so absent commands stay absent.
+(
+    export BOOTSTRAP_BIN="$scratch/bootstrap-bin" BOOTSTRAP_LOG="$scratch/bootstrap.log"
+    export DOCKER_FIXTURE="$scratch/bin/docker" RUNOUT_BOOTSTRAP_DIR="$scratch/docker bootstrap"
+    export RUNOUT_DOCKER_WAIT=0
+    mkdir "$BOOTSTRAP_BIN"
+    test_shell=$(command -v "$test_shell")
+    for command in cat chmod cmp cp curl dirname grep gzip ln mkdir mktemp mv openssl rm rmdir sed sh tar uname; do
+        ln -s "$(command -v "$command")" "$BOOTSTRAP_BIN/$command"
+    done
+
+    cat > "$BOOTSTRAP_BIN/id" <<'ID'
+#!/bin/sh
+[ "$*" = -u ] || exit 1
+printf '%s\n' "${TEST_UID:-1000}"
+ID
+    cat > "$BOOTSTRAP_BIN/sudo" <<'SUDO'
+#!/bin/sh
+printf 'sudo %s\n' "$*" >> "$BOOTSTRAP_LOG"
+case "$*" in
+    "sh $RUNOUT_BOOTSTRAP_DIR/.install-lock/install-docker.sh") exec "$@" ;;
+    'usermod -aG docker listener') exit 0 ;;
+    'systemctl enable --now docker') exit "${SYSTEMCTL_STATUS:-0}" ;;
+    *) exit 1 ;;
+esac
+SUDO
+    cat > "$BOOTSTRAP_BIN/systemctl" <<'SYSTEMCTL'
+#!/bin/sh
+printf 'systemctl %s\n' "$*" >> "$BOOTSTRAP_LOG"
+exit 1
+SYSTEMCTL
+    cat > "$BOOTSTRAP_BIN/brew" <<'BREW'
+#!/bin/sh
+printf 'brew %s\n' "$*" >> "$BOOTSTRAP_LOG"
+[ "$*" = 'install --cask docker' ]
+BREW
+    cat > "$BOOTSTRAP_BIN/open" <<'OPEN'
+#!/bin/sh
+printf 'open %s\n' "$*" >> "$BOOTSTRAP_LOG"
+[ "$*" = '-a Docker' ] || exit 1
+exit "${OPEN_STATUS:-0}"
+OPEN
+    chmod 700 "$BOOTSTRAP_BIN/id" "$BOOTSTRAP_BIN/sudo" \
+        "$BOOTSTRAP_BIN/systemctl" "$BOOTSTRAP_BIN/brew" "$BOOTSTRAP_BIN/open"
+    export PATH="$BOOTSTRAP_BIN" USER=listener
+
+    bootstrap_run() {
+        wanted_status=$1
+        wanted_message=$2
+        shift 2
+        : > "$BOOTSTRAP_LOG"
+        actual_status=0
+        run --dir "$RUNOUT_BOOTSTRAP_DIR" --no-start "$@" || actual_status=$?
+        [ "$actual_status" -eq "$wanted_status" ] || fail "expected status $wanted_status, got $actual_status"
+        grep -Fq -- "$wanted_message" "$scratch/output" || fail "missing message: $wanted_message"
+        [ ! -e "$RUNOUT_BOOTSTRAP_DIR/.install-lock" ] || fail 'Docker setup left the install locked'
+    }
+
+    expect_no_bootstrap() {
+        [ ! -s "$CURL_LOG" ] && [ ! -s "$BOOTSTRAP_LOG" ] || fail 'unexpected Docker setup commands'
+    }
+
+    # Use the real terminal check whenever the test process has no controlling terminal.
+    if ( : </dev/tty ) 2>/dev/null; then export RUNOUT_ASSUME_TTY=0; fi
+    bootstrap_run 1 'Install Docker Desktop on macOS or Docker Engine'
+    expect_no_bootstrap
+    if grep -Fq 'Install it now?' "$scratch/output"; then fail 'prompted without a terminal'; fi
+    unset RUNOUT_ASSUME_TTY
+
+    printf '%s\n' n > "$scratch/answer"
+    RUNOUT_ASSUME_TTY=1 RUNOUT_DOCKER_ANSWER_FILE="$scratch/answer" \
+        bootstrap_run 1 'Install Docker Desktop on macOS or Docker Engine'
+    grep -Fxq "Docker isn't installed. Install it now? [y/N]" "$scratch/output" || fail 'missing Docker prompt'
+    expect_no_bootstrap
+
+    TEST_OS=MINGW64_NT bootstrap_run 1 'Only Linux and macOS are supported. On Windows, use WSL 2 with Ubuntu.' --install-docker
+    expect_no_bootstrap
+    [ ! -e "$RUNOUT_BOOTSTRAP_DIR" ] || fail 'declined or unsupported setup created an install directory'
+    run --help || fail 'installer help'
+    grep -Fq -- '--install-docker' "$scratch/output" || fail 'help omits --install-docker'
+
+    DAEMON_STATUS=1 SYSTEMCTL_STATUS=1 bootstrap_run 3 \
+        'Docker is installed. Log out and back in (or run: newgrp docker), then run the installer again.' --install-docker
+    grep -Fxq 'https://get.docker.com' "$CURL_LOG" || fail 'did not download the Docker installer'
+    grep -Fxq "Running Docker's official installer (get.docker.com). It will ask for your password." "$scratch/output" ||
+        fail 'missing Docker installer notice'
+    grep -Fxq 'Adding listener to the docker group.' "$scratch/output" || fail 'missing docker group notice'
+    grep -Fq 'Could not enable and start Docker with systemctl.' "$scratch/output" || fail 'missing systemctl hint'
+    grep -Fq 'Exit status 3 is expected' "$scratch/output" || fail 'missing exit status explanation'
+    cat > "$scratch/expected-bootstrap" <<EOF
+sudo sh $RUNOUT_BOOTSTRAP_DIR/.install-lock/install-docker.sh
+ran Docker installer
+sudo usermod -aG docker listener
+sudo systemctl enable --now docker
+docker info
+EOF
+    cmp -s "$scratch/expected-bootstrap" "$BOOTSTRAP_LOG" || fail 'unexpected Linux Docker installation commands'
+    [ ! -e "$RUNOUT_BOOTSTRAP_DIR/source" ] || fail 'prepared Runout before Docker was ready'
+    rm "$BOOTSTRAP_BIN/docker"
+
+    mv "$BOOTSTRAP_BIN/sudo" "$scratch/sudo"
+    bootstrap_run 1 'Installing Docker Engine requires root or sudo.' --install-docker
+    expect_no_bootstrap
+    mv "$scratch/sudo" "$BOOTSTRAP_BIN/sudo"
+
+    TEST_OS=Darwin OPEN_STATUS=1 bootstrap_run 3 \
+        'Open Docker from Applications, accept its terms, wait until it says it is running, then run the installer again.' --install-docker
+    printf '%s\n' 'brew install --cask docker' 'open -a Docker' > "$scratch/expected-bootstrap"
+    cmp -s "$scratch/expected-bootstrap" "$BOOTSTRAP_LOG" || fail 'unexpected Docker Desktop installation commands'
+    [ ! -s "$CURL_LOG" ] || fail 'Homebrew setup unexpectedly used curl'
+
+    mv "$BOOTSTRAP_BIN/brew" "$scratch/brew"
+    TEST_OS=Darwin bootstrap_run 3 'https://www.docker.com/products/docker-desktop/' --install-docker
+    expect_no_bootstrap
+
+    TEST_UID=0 bootstrap_run 0 'Runout files are in' --install-docker
+    grep -Fxq 'https://get.docker.com' "$CURL_LOG" || fail 'root did not download the Docker installer'
+    printf '%s\n' 'ran Docker installer' 'docker info' > "$scratch/expected-bootstrap"
+    cmp -s "$scratch/expected-bootstrap" "$BOOTSTRAP_LOG" || fail 'unexpected Docker install commands as root'
+    [ -x "$RUNOUT_BOOTSTRAP_DIR/runout" ] || fail 'Docker setup did not resume Runout installation'
+
+    rm "$BOOTSTRAP_BIN/docker" "$BOOTSTRAP_BIN/systemctl"
+    printf '%s\n' y > "$scratch/answer"
+    RUNOUT_ASSUME_TTY=1 RUNOUT_DOCKER_ANSWER_FILE="$scratch/answer" bootstrap_run 0 'Runout files are in'
+    cat > "$scratch/expected-bootstrap" <<EOF
+sudo sh $RUNOUT_BOOTSTRAP_DIR/.install-lock/install-docker.sh
+ran Docker installer
+sudo usermod -aG docker listener
+docker info
+EOF
+    cmp -s "$scratch/expected-bootstrap" "$BOOTSTRAP_LOG" || fail 'unexpected Docker install commands without systemctl'
+
+    DAEMON_STATUS=1 bootstrap_run 1 '(on Linux: sudo systemctl start docker)' --install-docker
+    [ "$(cat "$BOOTSTRAP_LOG")" = 'docker info' ] || fail 'Linux tried to start an existing Docker installation'
+    [ ! -s "$CURL_LOG" ] || fail 'existing Docker was downloaded again'
+
+    COMPOSE_VERSION=1.29.2 bootstrap_run 1 'docker-compose-plugin package' --install-docker
+    expect_no_bootstrap
+    COMPOSE_HELP=old bootstrap_run 1 'docker-compose-plugin package'
+    expect_no_bootstrap
+
+    TEST_OS=Darwin DAEMON_STATUS=1 DAEMON_AFTER_OPEN=1 bootstrap_run 0 'Runout files are in'
+    printf '%s\n' 'docker info' 'open -a Docker' 'docker info' > "$scratch/expected-bootstrap"
+    cmp -s "$scratch/expected-bootstrap" "$BOOTSTRAP_LOG" || fail 'did not retry Docker after opening it'
+
+    TEST_OS=Darwin DAEMON_STATUS=1 bootstrap_run 1 'Start Docker and check that your user can run docker info, then retry.'
+    [ "$(grep -Fxc 'open -a Docker' "$BOOTSTRAP_LOG")" = 1 ] || fail 'did not open Docker exactly once'
+    [ "$(grep -Fxc 'docker info' "$BOOTSTRAP_LOG")" = 31 ] || fail 'incorrect number of Docker probes'
+)
 
 printf '%s\n' 'installer checks passed'

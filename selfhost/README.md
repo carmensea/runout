@@ -21,7 +21,11 @@ less install.sh
 sh install.sh --ref "$ref"
 ```
 
-The standalone installer downloads a source archive from GitHub. Both methods save the source and Compose files under the install directory, so you can remove the original checkout. The installer runs without interactive prompts.
+The standalone installer downloads a source archive from GitHub. Both methods save the source and Compose files under the install directory, so you can remove the original checkout.
+
+### If you don't have Docker
+
+The installer offers to install Docker when it is missing. The default answer is No. Use `--install-docker` to accept in advance, including when running without a terminal. On Linux, it runs Docker's official installer and may ask you to log out and back in so your Docker group membership takes effect. On macOS, it uses Homebrew if available or directs you to the Docker Desktop download. Open Docker Desktop, accept its terms, and wait for it to start. Exit status 3 means you should finish the Docker setup and then rerun the Runout installer.
 
 ### Install options
 
@@ -31,6 +35,9 @@ The standalone installer downloads a source archive from GitHub. Both methods sa
 | `--port PORT` | Set the loopback port when creating settings. The default is 3000. Choose a free port for each install. |
 | `--ref REF` | Choose the GitHub source ref for a standalone install. The default is `main`. A checkout install uses the files in the checkout. |
 | `--no-start` | Prepare the files and settings. Run the installer again without this option when you're ready to build or pull images and start. |
+| `--install-docker` | Accept the offer to install Docker when it is missing. |
+
+Installer test hooks are for tests only. `RUNOUT_ASSUME_TTY=1` reads the Docker prompt answer from `RUNOUT_DOCKER_ANSWER_FILE`, and `RUNOUT_ASSUME_TTY=0` simulates a missing terminal. `RUNOUT_DOCKER_WAIT=0` skips the sleep between Docker Desktop probes.
 
 The installer builds the app image from source by default. To use a published image, set `RUNOUT_IMAGE` in the environment on the first run, or use `--no-start` and set it in `.env.settings` before starting. Use the full image reference.
 
