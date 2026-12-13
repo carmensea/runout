@@ -2,6 +2,33 @@
 
 Use Docker Desktop on macOS or Docker Engine 28 or later on Linux on amd64 or arm64. Have the Docker Compose plugin (v2 or v5), `openssl`, and `curl` on your PATH. Start Docker and make sure `docker info` works as your user.
 
+### Windows
+
+Use Windows 10 22H2 or later, or Windows 11, with Docker Desktop in Linux container mode. Docker Desktop can use its WSL 2 backend without a separate Linux distribution. If Docker is missing, the installer offers to install Docker Desktop with winget. Open Docker Desktop, accept its terms, and wait for the engine to start before rerunning the installer.
+
+Run this in Windows PowerShell 5.1 or PowerShell 7.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/carmensea/runout/main/selfhost/install.ps1))) -Ref main
+```
+
+To read the installer before running it, download it and open it in Notepad.
+
+```powershell
+Invoke-WebRequest -UseBasicParsing -Uri https://raw.githubusercontent.com/carmensea/runout/main/selfhost/install.ps1 -OutFile install.ps1
+notepad .\install.ps1
+```
+
+After reading it, run the downloaded file.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Ref main
+```
+
+The installer defaults to `$env:USERPROFILE\runout`. Use `-Dir PATH` to choose a different folder, `-Port 3000` to set the port for a new install, or `-NoStart` to prepare the files before building or starting services. When Runout is ready, open the printed localhost setup link to create the first account.
+
+Run `& "$env:USERPROFILE\runout\runout.cmd" status` to check the installation, or use the wrapper path printed by the installer. The wrapper also accepts Docker Compose commands. Backup, upgrade, rollback, and uninstall are coming to Windows.
+
 ### Install from a checkout
 
 Run this from the root of the checkout.

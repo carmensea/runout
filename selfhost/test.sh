@@ -74,3 +74,4 @@ printf '%s\n' "configure checks passed"
 selfhost=$(dirname "$configure")
 sh "$selfhost/test-install.sh"
 sh "$selfhost/test-helpers.sh"
+sh "$selfhost/test-windows-static.sh"

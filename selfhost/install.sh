@@ -159,7 +159,7 @@ install_runout() {
     os=$(uname -s) || fail 'Could not determine the operating system.'
     case "$os" in
         Linux|Darwin) ;;
-        *) fail 'Only Linux and macOS are supported. On Windows, use WSL 2 with Ubuntu.' ;;
+        *) fail 'This shell installer supports Linux and macOS. On Windows, use selfhost/install.ps1.' ;;
     esac
     command -v openssl >/dev/null 2>&1 || fail 'Install openssl and make it available on PATH.'
     command -v curl >/dev/null 2>&1 || fail 'Install curl and make it available on PATH.'
@@ -227,7 +227,12 @@ install_runout() {
                     server/config.ru server/app server/bin server/config server/db server/lib \
                     server/public "$lock/source/server" &&
                 cp -p selfhost/compose.yaml selfhost/configure.sh selfhost/install.sh \
-                    selfhost/runout-helper.sh "$lock/source/selfhost"
+                    selfhost/runout-helper.sh "$lock/source/selfhost" &&
+                for companion in install.ps1 runout-helper.ps1; do
+                    if [ -f "selfhost/$companion" ]; then
+                        cp -p "selfhost/$companion" "$lock/source/selfhost" || exit 1
+                    fi
+                done
             ) || fail 'Could not copy the checkout. Check the install directory and retry.'
         else
             curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \

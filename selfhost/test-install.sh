@@ -129,7 +129,7 @@ checkout="$scratch/checkout"
 mkdir -p "$checkout/selfhost" "$checkout/src" "$checkout/public" "$checkout/server/app" \
     "$checkout/server/bin" "$checkout/server/config" "$checkout/server/db" "$checkout/server/lib" "$checkout/server/public"
 cp "$selfhost/install.sh" "$selfhost/configure.sh" "$selfhost/compose.yaml" \
-    "$selfhost/runout-helper.sh" "$checkout/selfhost"
+    "$selfhost/runout-helper.sh" "$selfhost/install.ps1" "$selfhost/runout-helper.ps1" "$checkout/selfhost"
 for file in .dockerignore Dockerfile package.json package-lock.json tsconfig.json tsconfig.app.json \
     tsconfig.node.json vite.config.ts index.html server/.ruby-version server/Gemfile server/Gemfile.lock \
     server/Rakefile server/config.ru; do
@@ -172,6 +172,7 @@ cp "$install/.env.secrets" "$scratch/secrets"
 mv "$checkout" "$scratch/old-checkout"
 installer="$install/source/selfhost/install.sh"
 cmp -s "$scratch/old-checkout/src/fixture" "$install/source/src/fixture" || fail 'source was not copied'
+cmp -s "$selfhost/runout-helper.ps1" "$install/source/selfhost/runout-helper.ps1" || fail 'Windows helper was not copied'
 
 PROBE_STATUS=28 expect_failure 'Port 4123 is in use or unavailable' --dir "$install"
 expect_no_start
@@ -320,7 +321,7 @@ OPEN
     grep -Fxq "Docker isn't installed. Install it now? [y/N]" "$scratch/output" || fail 'missing Docker prompt'
     expect_no_bootstrap
 
-    TEST_OS=MINGW64_NT bootstrap_run 1 'Only Linux and macOS are supported. On Windows, use WSL 2 with Ubuntu.' --install-docker
+    TEST_OS=MINGW64_NT bootstrap_run 1 'This shell installer supports Linux and macOS. On Windows, use selfhost/install.ps1.' --install-docker
     expect_no_bootstrap
     [ ! -e "$RUNOUT_BOOTSTRAP_DIR" ] || fail 'declined or unsupported setup created an install directory'
     run --help || fail 'installer help'
