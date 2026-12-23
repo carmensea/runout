@@ -78,7 +78,8 @@ project=$(sed -n 's/^RUNOUT_PROJECT=//p' "$install/.env.settings")
 image="${project}-app:local"
 
 curl --fail --silent --show-error --noproxy '*' "http://127.0.0.1:$port/up" >/dev/null
-curl --fail --silent --show-error --noproxy '*' "http://127.0.0.1:$port/" >/dev/null
+# The app answers only on its own origin, which is localhost.
+curl --fail --silent --show-error --noproxy '*' "http://localhost:$port/" >/dev/null
 "$install/runout" exec -T app sh -c '
     test "$(id -un)" = rails &&
     test -z "$(find /rails \( ! -readable -o \( -type d ! -executable \) \) -print -quit)" &&
