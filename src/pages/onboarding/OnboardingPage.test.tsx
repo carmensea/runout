@@ -1,8 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunoutApi } from '../../data/api';
-import { connectedApi, fakeAuthApi, fakeSourcesApi, makeSession } from '../../test/fixtures';
+import { connectedApi, fakeAuthApi, fakeSourcesApi, makeSession, makeSources } from '../../test/fixtures';
 import { location, renderApp } from '../../test/renderApp';
 
 function supportPasskeys() {
@@ -14,7 +14,7 @@ function supportPasskeys() {
 
 /** An invited account: signed in, no passkey, no codes, no Last.fm, nothing stored. */
 function invitedApi(): RunoutApi & { auth: ReturnType<typeof fakeAuthApi> } {
-  const auth = fakeAuthApi({ session: makeSession({ user: { displayName: 'Dana', timezone: 'America/Los_Angeles' }, methods: { passkeys: 0, recoveryCodes: 0, lastfm: false } }), passkeys: [] });
+  const auth = fakeAuthApi({ session: makeSession({ user: { displayName: 'Dana', timezone: 'America/Los_Angeles' }, methods: { passkeys: 0, recoveryCodes: 0, lastfm: false }, providers: [{ id: 'spotify', available: true, reason: null }] }), passkeys: [] });
   return { ...connectedApi(), getConnection: async () => ({ status: 'none', displayName: 'Dana', timezone: 'America/Los_Angeles', features: [] }), auth };
 }
 
@@ -39,25 +39,24 @@ describe('Onboarding', () => {
     renderApp(api, '/welcome');
     await screen.findByRole('heading', { name: 'Welcome to Runout, Dana.' });
     const steps = screen.getByRole('list', { name: 'Steps' });
-    expect(within(steps).getByText('Add a passkey').closest('li')).toHaveAttribute('aria-current', 'step');
+    expect(within(steps).getByText('Passkey').closest('li')).toHaveAttribute('aria-current', 'step');
 
-    await user.type(screen.getByRole('textbox', { name: /A name for this passkey/ }), 'Phone');
+    await user.type(screen.getByRole('textbox', { name: 'Passkey name' }), 'Phone');
     await user.click(screen.getByRole('button', { name: 'Add a passkey' }));
     expect(api.auth.calls).toContain('addPasskey:Phone');
     const codes = await screen.findByRole('list', { name: 'Your recovery codes' });
     expect(within(codes).getAllByRole('listitem')).toHaveLength(10);
-    expect(within(steps).getByText('Save your recovery codes').closest('li')).toHaveAttribute('aria-current', 'step');
+    expect(within(steps).getByText('Recovery codes').closest('li')).toHaveAttribute('aria-current', 'step');
 
     await user.click(screen.getByRole('button', { name: 'I saved them' }));
     expect(screen.getByRole('link', { name: 'Connect Spotify' })).toHaveAttribute('href', '/api/auth/spotify');
-    expect(screen.queryByRole('region', { name: 'Bring your plays' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'History' })).not.toBeInTheDocument();
     expect(await screen.findByLabelText('ListenBrainz user token')).toHaveAttribute('type', 'password');
-    expect(screen.getByText(/Nothing here needs Last.fm or Spotify/)).toBeInTheDocument();
     const disclosure = screen.getByRole('list', { name: 'What to know in this beta' });
-    expect(disclosure).toHaveTextContent('sometimes misses one');
-    expect(disclosure).toHaveTextContent('can read the database');
-    expect(disclosure).toHaveTextContent('daily ones are kept for 30 days, monthly ones for 12 months');
-    expect(disclosure).toHaveTextContent('delete your account at any time in Settings');
+    expect(disclosure).toHaveTextContent('Spotify may miss plays');
+    expect(disclosure).toHaveTextContent('server operator can read your listening history');
+    expect(disclosure).toHaveTextContent('Deleting your account removes all its data');
+    expect(disclosure).toHaveTextContent('Backups, if the server operator keeps any');
     await user.click(screen.getByRole('button', { name: 'Skip for now' }));
     await waitFor(() => expect(location.current).toMatch(/^\/overview/));
   });
@@ -66,7 +65,7 @@ describe('Onboarding', () => {
     { listenbrainz: true, spotify: false, text: 'ListenBrainz' },
     { listenbrainz: false, spotify: true, text: 'Spotify' },
     { listenbrainz: true, spotify: true, text: 'ListenBrainz or Spotify' },
-  ])('offers an optional Settings link for $text history', async ({ listenbrainz, spotify, text }) => {
+  ])('offers an optional Settings link for $text history', async ({ listenbrainz, spotify }) => {
     const user = userEvent.setup();
     const api = invitedApi();
     api.auth = fakeAuthApi({ session: makeSession({
@@ -77,9 +76,8 @@ describe('Onboarding', () => {
       ],
     }) });
     renderApp(api, '/welcome');
-    const block = await screen.findByRole('region', { name: 'Bring your plays' });
-    expect(block).toHaveTextContent(`Import your ${text} listening history`);
-    expect(within(block).getByRole('link', { name: 'Settings → Sources' })).toHaveAttribute('href', '/settings?period=all#sources');
+    const block = await screen.findByRole('region', { name: 'History' });
+    expect(within(block).getByRole('link', { name: 'Import history' })).toHaveAttribute('href', '/settings?period=all#sources');
     await user.click(screen.getByRole('button', { name: 'Skip for now' }));
     await waitFor(() => expect(location.current).toMatch(/^\/overview/));
   });
@@ -120,5 +118,43 @@ describe('Onboarding', () => {
     renderApp(api, '/welcome');
     await screen.findByRole('heading', { name: 'Welcome to Runout, Dana.' });
     expect(screen.queryByRole('link', { name: 'Connect Spotify' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { available: true, reason: null, connect: true },
+    { available: false, reason: 'disabled', connect: false },
+  ])('offers Spotify only when available: $reason', async ({ available, reason, connect }) => {
+    const api = invitedApi();
+    api.auth = fakeAuthApi({ session: makeSession({
+      methods: { passkeys: 1, recoveryCodes: 10, lastfm: false },
+      providers: [{ id: 'spotify', available, reason }],
+    }) });
+    renderApp(api, '/welcome');
+    await screen.findByRole('heading', { name: /Welcome to Runout/ });
+    expect(screen.queryByRole('link', { name: 'Connect Spotify' }) !== null).toBe(connect);
+  });
+
+  it('shows setup help in order and copies only the server redirect URI', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+    const api = invitedApi();
+    api.auth = fakeAuthApi({ session: makeSession({
+      methods: { passkeys: 1, recoveryCodes: 10, lastfm: false },
+      providers: [{ id: 'spotify', available: false, reason: 'not_configured' }],
+    }) });
+    api.sources = fakeSourcesApi(makeSources({ configured: false, redirectUri: 'https://example.test/api/auth/spotify/callback' }));
+    renderApp(api, '/welcome');
+    expect(await screen.findByText('Not set up')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Set up' }));
+    const help = screen.getByRole('dialog', { name: 'Set up Spotify' });
+    expect(within(help).getByRole('heading', { name: 'Set up Spotify' })).toHaveFocus();
+    const steps = within(help).getAllByRole('listitem').map((step) => step.textContent);
+    expect(steps[0]).toMatch(/^Sign up as a Spotify developer/);
+    expect(steps[1]).toMatch(/^Create an app/);
+    expect(steps[2]).toContain('https://example.test/api/auth/spotify/callback');
+    expect(steps[3]).toContain('SPOTIFY_CLIENT_SECRET');
+    expect(steps[4]).toContain('Restart Runout');
+    await user.click(within(help).getByRole('button', { name: 'Copy Spotify redirect URI' }));
+    expect(writeText).toHaveBeenCalledWith('https://example.test/api/auth/spotify/callback');
   });
 });

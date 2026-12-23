@@ -5,7 +5,7 @@ const ERRORS: Record<string, string> = {
   passkey_rejected: 'The browser’s passkey wasn’t accepted. Try again.',
   challenge_expired: 'That took too long. Try again.',
   last_passkey: 'This is your only passkey and you have no recovery codes, so it has to stay. Generate recovery codes first.',
-  rate_limited: 'Too many attempts. Wait a while and try again.',
+  rate_limited: 'Rate limited. Try later.',
 };
 
 /** Plain words for a passkey or recovery-code failure in Settings and onboarding. */

@@ -791,6 +791,8 @@ export interface ListenbrainzSource {
 export interface SpotifySource {
   /** The server has a Spotify app configured. */
   configured: boolean;
+  /** Exact callback to register with Spotify; absent on older servers. */
+  redirectUri?: string;
   /** Storing plays from Spotify is switched on on this server. */
   ingestionEnabled: boolean;
   state: 'not_connected' | 'connected' | 'needs_reauth' | 'disconnected';

@@ -7,6 +7,7 @@ import type { Import as FileImport, LastfmSync, LastfmSyncRun, ListenbrainzSourc
 import { usePolling } from '../../hooks/usePolling';
 import { describeListenbrainzError } from '../../lib/listenbrainzErrors';
 import { ListenbrainzConnectForm, ListenbrainzHelp } from './ListenbrainzConnect';
+import { SpotifySetupHelp } from './SpotifySetupHelp';
 import styles from './Settings.module.css';
 
 /** Every 30 s while a poll is running or due soon, otherwise every minute. */
@@ -25,7 +26,7 @@ const CONNECT_ERRORS: Record<string, string> = {
   spotify_unavailable: 'Spotify couldn’t be reached. Try again in a few minutes.',
   unavailable: 'Spotify isn’t set up on this server yet.',
   signed_out: 'Sign in first, then connect Spotify.',
-  rate_limited: 'Too many attempts. Wait a minute and try again.',
+  rate_limited: 'Rate limited. Try later.',
 };
 
 const ACTION_ERRORS: Record<string, string> = {
@@ -77,15 +78,16 @@ export function SourcesSection() {
   const providers = auth.status === 'success' && auth.data?.signedIn === true ? auth.data.providers : undefined;
   const available = (id: string) => providers?.some((provider) => provider.id === id && provider.available);
   const spotifyHosted = providers?.some((provider) => provider.id === 'spotify' && provider.reason === 'hosted_mode');
+  const spotifyReason = providers?.find((provider) => provider.id === 'spotify')?.reason;
   const importProviders: FileImport['provider'][] = [];
   if (available('spotify_history')) importProviders.push('spotify_history');
   if (available('listenbrainz_import')) importProviders.push('listenbrainz');
   return (
     <>
       {connected && spotify.state === 'connected' && <p className={styles.note} role="status">Spotify is connected.</p>}
-      {error && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
+      {error && !(error === 'unavailable' && spotifyReason === 'not_configured') && <p className={styles.error} role="alert">{CONNECT_ERRORS[error] ?? 'Spotify couldn’t be connected. Try again.'}</p>}
       <LastfmPanel lastfm={sources.data.lastfm} onChanged={sources.refresh} />
-      {!spotifyHosted && <SpotifyPanel spotify={spotify} onChanged={sources.refresh} />}
+      {!spotifyHosted && <SpotifyPanel spotify={spotify} connectAvailable={available('spotify')} reason={spotifyReason} onChanged={sources.refresh} />}
       {importProviders.length > 0 && <HistoryFilePanels providers={importProviders} />}
       {available('scrobbler') && <ScrobblerTokensPanel />}
       {sources.data.listenbrainz.enabled && <ListenbrainzPanel listenbrainz={sources.data.listenbrainz} onChanged={sources.refresh} />}
@@ -98,7 +100,7 @@ const SCROBBLER_ERRORS: Record<string, string> = {
   invalid_name: 'Enter a name between 1 and 60 characters.',
   too_many_tokens: 'All 10 token slots are in use. Revoke one before creating another.',
   ingestion_disabled: 'Scrobbler apps are switched off on this server.',
-  rate_limited: 'Too many tokens were created recently. Wait a while and try again.',
+  rate_limited: 'Rate limited. Try later.',
   not_found: 'That token could not be found. Reload the page and try again.',
 };
 
@@ -153,10 +155,8 @@ function ScrobblerTokensPanel() {
   return (
     <section className={styles.panel} aria-labelledby="source-scrobbler-apps">
       <span id="source-scrobbler-apps" className={styles.panelTitle}>Scrobbler apps</span>
-      <span>
-        Send plays to Runout directly from apps that support ListenBrainz, such as Pano Scrobbler (Android), Web Scrobbler
-        (browser) or multi-scrobbler. Plays go only to Runout, privately. Create one token per app.
-      </span>
+      <span>Send plays privately to Runout. Create one token per app.</span>
+      <span className={styles.note}>New tokens are shown once.</span>
       <label className={styles.fieldLabel}>
         App name
         <input
@@ -254,7 +254,7 @@ const IMPORT_ERRORS: Record<string, string> = {
   zip_invalid: 'That zip file could not be read.',
   not_streaming_history: 'Those files do not look like Spotify Extended streaming history.',
   not_listenbrainz_export: 'That zip does not look like a ListenBrainz export. Download it from Export data in ListenBrainz Settings.',
-  rate_limited: 'Too many uploads. Wait a while and try again.',
+  rate_limited: 'Rate limited. Try later.',
   internal: 'The upload could not be saved. Try again.',
   import_parsing: 'That import is being read and cannot be removed yet.',
 };
@@ -338,18 +338,31 @@ function HistoryFilePanel({ provider, imports }: {
     : [];
   return (
     <section className={styles.panel} aria-labelledby={`source-${panelId}`} id={panelId}>
-      <span id={`source-${panelId}`} className={styles.panelTitle}>{spotify ? 'Spotify listening history' : 'ListenBrainz history file'}</span>
+      <span id={`source-${panelId}`} className={styles.panelTitle}>{spotify ? 'Spotify history' : 'ListenBrainz history'}</span>
       {spotify ? (
-        <span>
-          Request your “Extended streaming history” from Spotify’s privacy page; it arrives by email within about 30 days.
-          Upload the Streaming_History_Audio files, or the whole zip. Runout keeps the plays and drops your IP address, country,
-          device and private-session plays. Plays already in Runout from another source are matched, not duplicated.
-        </span>
+        <>
+          <div className={styles.actions}>
+            <a href="https://www.spotify.com/account/privacy/" target="_blank" rel="noreferrer">Request export</a>
+            <details className={styles.technical}>
+              <summary>Help</summary>
+              <span>Request “Extended streaming history,” then upload the Streaming_History_Audio files or the whole ZIP.</span>
+            </details>
+          </div>
+          <span className={styles.note}>Drops IP address, country, device and private-session plays. Existing plays are matched.</span>
+        </>
       ) : (
-        <span>Download your export from listenbrainz.org under Settings → Export data and upload the zip. Runout won’t count plays it already has twice.</span>
+        <>
+          <div className={styles.actions}>
+            <a href="https://listenbrainz.org/settings/export/" target="_blank" rel="noreferrer">Get export</a>
+            <details className={styles.technical}>
+              <summary>Help</summary>
+              <span>Download the ListenBrainz export and upload its ZIP. Existing plays are matched.</span>
+            </details>
+          </div>
+        </>
       )}
       <label className={styles.fieldLabel}>
-        {spotify ? 'Spotify history files' : 'ListenBrainz export zip'}
+        {spotify ? 'JSON or ZIP' : 'ZIP'}
         <input ref={fileInput} type="file" accept={spotify ? '.json,.zip' : '.zip'} multiple={spotify} disabled={pending} onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
       </label>
       <div className={styles.actions}>
@@ -457,13 +470,8 @@ function LastfmPanel({ lastfm, onChanged }: { lastfm: ListeningSources['lastfm']
   return (
     <section className={styles.panel} aria-labelledby="source-lastfm">
       <span id="source-lastfm" className={styles.panelTitle}>Last.fm</span>
-      <dl className={styles.facts}>
-        <dt>Role</dt>
-        <dd>Historical archive</dd>
-        <dt>Account</dt>
-        <dd>{lastfm.connected && lastfm.username ? lastfm.username : 'Not connected'}</dd>
-      </dl>
-      <span className={styles.note}>Plays imported from Last.fm stay as they are. Its import and sync are under Listening history.</span>
+      <span>{lastfm.connected && lastfm.username ? lastfm.username : 'Not connected'}</span>
+      <Link to="/settings#history">History</Link>
       {lastfm.connectEnabled && !lastfm.connected && !operator && (
         <div className={styles.actions}>
           <button type="button" className={stateStyles.secondary} disabled={pending} onClick={() => void connect()}>
@@ -558,7 +566,7 @@ function lastfmRunText(run: LastfmSyncRun, at: (iso: string | null) => string, c
   return parts.join(', ') + (run.error ? `. ${run.error}` : '');
 }
 
-function SpotifyPanel({ spotify, onChanged }: { spotify: SpotifySource; onChanged(): void }) {
+function SpotifyPanel({ spotify, connectAvailable, reason, onChanged }: { spotify: SpotifySource; connectAvailable: boolean | undefined; reason?: string | null; onChanged(): void }) {
   const { api, fmt, timeZone } = useAppData();
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -589,7 +597,12 @@ function SpotifyPanel({ spotify, onChanged }: { spotify: SpotifySource; onChange
     <section className={styles.panel} aria-labelledby="source-spotify" id="spotify">
       <span id="source-spotify" className={styles.panelTitle}>Spotify</span>
       {!spotify.configured && !linked ? (
-        <span>Spotify isn’t set up on this server yet. It needs a Spotify app’s client ID and secret.</span>
+        reason === 'not_configured' ? (
+          <div className={styles.actions}>
+            <span className={styles.note}>Not set up</span>
+            <SpotifySetupHelp redirectUri={spotify.redirectUri} />
+          </div>
+        ) : <span>Not connected</span>
       ) : (
         <dl className={styles.facts}>
           <dt>Status</dt>
@@ -647,7 +660,7 @@ function SpotifyPanel({ spotify, onChanged }: { spotify: SpotifySource; onChange
       )}
 
       <div className={styles.actions}>
-        {spotify.configured && connectUrl && !active && (
+        {spotify.configured && connectAvailable && connectUrl && !active && (
           <a className={stateStyles.primary} href={connectUrl}>{spotify.state === 'not_connected' ? 'Connect Spotify' : 'Connect Spotify again'}</a>
         )}
         {active && spotify.ingestionEnabled && !spotify.paused && (

@@ -36,14 +36,12 @@ export function ListenbrainzConnectForm({ state, onConnected }: { state: Listenb
   return (
     <>
       <span className={styles.note}>
-        ListenBrainz listens are public. Anyone can see your listening history on listenbrainz.org, and MetaBrainz publishes it as open data.
-        Runout only reads from your ListenBrainz account; connecting doesn’t publish anything new. If you want your future plays to stay
-        private, send them to Runout directly instead; they are then not sent to ListenBrainz.
+        ListenBrainz history is public. Anyone can read it, and MetaBrainz publishes it as open data.
       </span>
-      <span className={styles.note}>
-        To find the token: sign in at listenbrainz.org, open Settings from your username at the top right, and copy the
-        <strong> User token</strong>. It’s a long code; paste the whole thing.
-      </span>
+      <details className={styles.technical}>
+        <summary>Token help</summary>
+        <span>Sign in at listenbrainz.org, open Settings, and copy the whole user token. Runout checks it once and never stores it.</span>
+      </details>
       <label className={styles.fieldLabel} htmlFor={inputId}>
         ListenBrainz user token
         <input id={inputId} className={styles.select} type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />

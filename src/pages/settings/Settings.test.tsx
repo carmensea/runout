@@ -180,7 +180,7 @@ describe('Settings: deletion notice', () => {
     expect(await screen.findByText('Your Runout account and its data were deleted.')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Manage apps' })).toHaveAttribute('href', 'https://www.spotify.com/account/apps/');
     expect(screen.queryByRole('link', { name: 'Last.fm application settings' })).not.toBeInTheDocument();
-    expect(screen.getByText(/daily ones for 30 days, monthly ones for 12 months/)).toBeInTheDocument();
+    expect(screen.getByText(/Backups, if the server operator keeps any, may still hold the plays/)).toBeInTheDocument();
   });
 });
 
@@ -348,7 +348,7 @@ describe('Settings: ListenBrainz', () => {
     const sources = fakeSourcesApi();
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
     const panel = await screen.findByRole('region', { name: 'ListenBrainz' });
-    expect(panel).toHaveTextContent('ListenBrainz listens are public');
+    expect(panel).toHaveTextContent('ListenBrainz history is public');
     const input = within(panel).getByLabelText('ListenBrainz user token');
     expect(input).toHaveAttribute('type', 'password');
     expect(within(panel).getByRole('button', { name: 'Connect ListenBrainz' })).toBeDisabled();
@@ -442,7 +442,7 @@ describe('Settings: ListenBrainz', () => {
   it('is absent while the server has ListenBrainz switched off', async () => {
     const sources = fakeSourcesApi({ ...makeSources(), listenbrainz: { enabled: false, state: 'not_connected', account: null } });
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
-    await screen.findByRole('region', { name: 'Listening sources' });
+    await screen.findByRole('region', { name: 'Sources' });
     expect(screen.queryByRole('region', { name: 'ListenBrainz' })).not.toBeInTheDocument();
   });
 });
@@ -473,8 +473,8 @@ describe('Settings: history files', () => {
     const providers = [spotify, listenbrainz].map((provider) => ({ ...provider, available: false, reason: 'disabled' }));
     renderApp(withImports(fakeImportsApi({ list }), providers), '/settings#sources');
     await screen.findByRole('region', { name: 'ListenBrainz' });
-    expect(screen.queryByRole('region', { name: 'Spotify listening history' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'ListenBrainz history file' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Spotify history' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'ListenBrainz history' })).not.toBeInTheDocument();
     expect(list).not.toHaveBeenCalled();
   });
 
@@ -485,7 +485,7 @@ describe('Settings: history files', () => {
       remove: async () => { throw new ApiError(409, 'busy', 'import_parsing'); },
     });
     renderApp(withImports(imports), '/settings#sources');
-    const panel = await screen.findByRole('region', { name: 'Spotify listening history' });
+    const panel = await screen.findByRole('region', { name: 'Spotify history' });
     await waitFor(() => expect(panel).toHaveTextContent('12 new plays, 3 matched to plays already here, 2 for review, 7 skipped'));
     expect(within(panel).getByRole('link', { name: '2 for review' })).toHaveAttribute('href', '/settings#review');
     await user.click(within(panel).getByRole('button', { name: 'Remove' }));
@@ -500,8 +500,8 @@ describe('Settings: history files', () => {
       uploadSpotifyHistory: async () => { throw new ApiError(422, 'invalid', 'invalid_files'); },
     });
     renderApp(withImports(imports), '/settings#sources');
-    const panel = await screen.findByRole('region', { name: 'Spotify listening history' });
-    await user.upload(within(panel).getByLabelText('Spotify history files'), new File(['[]'], 'history.json', { type: 'application/json' }));
+    const panel = await screen.findByRole('region', { name: 'Spotify history' });
+    await user.upload(within(panel).getByLabelText('JSON or ZIP'), new File(['[]'], 'history.json', { type: 'application/json' }));
     await user.click(within(panel).getByRole('button', { name: 'Upload' }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent('Choose 1–20 JSON files, or one zip file');
   });
@@ -519,16 +519,16 @@ describe('Settings: history files', () => {
     });
     renderApp(withImports(fakeImportsApi({ list: async () => items, uploadListenbrainz, remove }), [spotify, listenbrainz]), '/settings#sources');
 
-    const panel = await screen.findByRole('region', { name: 'ListenBrainz history file' });
-    const spotifyPanel = screen.getByRole('region', { name: 'Spotify listening history' });
+    const panel = await screen.findByRole('region', { name: 'ListenBrainz history' });
+    const spotifyPanel = screen.getByRole('region', { name: 'Spotify history' });
     expect(await within(panel).findByText('export.zip')).toBeInTheDocument();
     expect(await within(spotifyPanel).findByText(doneImport.originalFilename)).toBeInTheDocument();
     expect(panel).not.toHaveTextContent(doneImport.originalFilename);
     expect(spotifyPanel).not.toHaveTextContent('export.zip');
     expect(panel).toHaveTextContent('8 new plays, 2 matched to plays already here, 1 for review, 4 already imported, 3 skipped');
-    expect(panel).toHaveTextContent('Settings → Export data');
+    expect(within(panel).getByRole('link', { name: 'Get export' })).toHaveAttribute('href', 'https://listenbrainz.org/settings/export/');
 
-    const input = within(panel).getByLabelText('ListenBrainz export zip');
+    const input = within(panel).getByLabelText('ZIP');
     expect(input).toHaveAttribute('accept', '.zip');
     expect(input).not.toHaveAttribute('multiple');
     const zip = new File(['test archive'], queued.originalFilename, { type: 'application/zip' });
@@ -553,9 +553,9 @@ describe('Settings: history files', () => {
     const failed: FileImport = { ...listenbrainzImport, state: 'failed', errorCode: 'zip_invalid', counts: {} };
     const imports = fakeImportsApi({ list: async () => [failed], uploadListenbrainz });
     renderApp(withImports(imports, [listenbrainz]), '/settings#sources');
-    const panel = await screen.findByRole('region', { name: 'ListenBrainz history file' });
+    const panel = await screen.findByRole('region', { name: 'ListenBrainz history' });
     expect(await within(panel).findByText('The zip file could not be read.')).toBeInTheDocument();
-    const input = within(panel).getByLabelText('ListenBrainz export zip');
+    const input = within(panel).getByLabelText('ZIP');
     const upload = within(panel).getByRole('button', { name: 'Upload' });
     await user.upload(input, new File(['[]'], 'history.json'));
     await user.click(upload);
@@ -572,14 +572,14 @@ describe('Settings: history files', () => {
       .mockResolvedValueOnce([doneImport, { ...listenbrainzImport, state: 'parsing', finishedAt: null }]);
     renderApp(withImports(fakeImportsApi({ list }), [spotify, listenbrainz], true), '/settings#sources');
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    const panel = screen.getByRole('region', { name: 'ListenBrainz history file' });
+    const panel = screen.getByRole('region', { name: 'ListenBrainz history' });
     expect(panel).toHaveTextContent('Importing');
     expect(list).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(panel).toHaveTextContent('Done');
     expect(list).toHaveBeenCalledTimes(2);
-    expect(screen.getByLabelText('Spotify history files')).toBeDisabled();
-    expect(within(panel).getByLabelText('ListenBrainz export zip')).toBeDisabled();
+    expect(screen.getByLabelText('JSON or ZIP')).toBeDisabled();
+    expect(within(panel).getByLabelText('ZIP')).toBeDisabled();
     expect(within(panel).getByRole('button', { name: 'Upload' })).toBeDisabled();
     expect(within(panel).getByRole('button', { name: 'Remove' })).toBeDisabled();
   });
@@ -605,7 +605,7 @@ describe('Settings: scrobbler tokens', () => {
   it('is hidden when the provider is unavailable', async () => {
     const api: ScrobblerTokensApi = { list: async () => ({ tokens: [], apiRoot: '/api/listenbrainz/1/' }), create: async () => ({ token: 'rst_secret', item: active }), revoke: async () => {} };
     renderApp(withScrobbler(api, false), '/settings#sources');
-    await screen.findByRole('region', { name: 'Listening sources' });
+    await screen.findByRole('region', { name: 'Sources' });
     expect(screen.queryByRole('region', { name: 'Scrobbler apps' })).not.toBeInTheDocument();
   });
 
@@ -693,7 +693,7 @@ describe('Settings: tabs', () => {
     renderApp(api(fakeHistoryApi(), { ...base, attention: 3 }), '/settings#lastfm');
     expect(await screen.findByRole('tab', { name: 'Account', selected: true })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Account' })).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'Listening sources' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Sources' })).not.toBeInTheDocument();
     await waitFor(() => expect(location.current).toBe('/settings?period=all#lastfm'));
     await user.click(screen.getByRole('tab', { name: 'History' }));
     expect(await screen.findByRole('region', { name: 'To review' })).toBeInTheDocument();
@@ -753,10 +753,14 @@ describe('usePolling', () => {
 });
 
 describe('Settings: listening sources', () => {
+  function withSpotifyProvider(api: RunoutApi, available = true, reason: string | null = null): RunoutApi {
+    return { ...api, auth: fakeAuthApi({ session: makeSession({ providers: [{ id: 'spotify', available, reason }] }) }) };
+  }
+
   it('shows Last.fm as the archive and offers to connect Spotify', async () => {
-    renderApp(connectedApi(), '/settings');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
-    expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
+    renderApp(withSpotifyProvider(connectedApi()), '/settings');
+    const section = await screen.findByRole('region', { name: 'Sources' });
+    expect(await within(section).findByText('test-user')).toBeInTheDocument();
     expect(within(section).getByText('test-user')).toBeInTheDocument();
     expect(within(section).getByRole('link', { name: 'Connect Spotify' })).toHaveAttribute('href', '/api/auth/spotify');
   });
@@ -765,8 +769,8 @@ describe('Settings: listening sources', () => {
     const hosted = connectedApi();
     hosted.auth = fakeAuthApi({ session: makeSession({ providers: [{ id: 'spotify', available: false, reason: 'hosted_mode' }] }) });
     renderApp(hosted, '/settings');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
-    expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
+    const section = await screen.findByRole('region', { name: 'Sources' });
+    expect(await within(section).findByText('test-user')).toBeInTheDocument();
     expect(within(section).queryByRole('region', { name: 'Spotify' })).not.toBeInTheDocument();
     expect(within(section).queryByRole('link', { name: /Connect Spotify/ })).not.toBeInTheDocument();
   });
@@ -774,8 +778,8 @@ describe('Settings: listening sources', () => {
   it('shows the connected account, says scrobbling is off, and disconnects only after confirming', async () => {
     const user = userEvent.setup();
     const sources = fakeSourcesApi(makeSources({ state: 'connected', account: { id: 'spotify-user', displayName: 'Listener' }, connectedAt: '2026-10-31T12:00:00Z' }));
-    renderApp({ ...connectedApi(), sources }, '/settings?spotify=connected#sources');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    renderApp(withSpotifyProvider({ ...connectedApi(), sources }), '/settings?spotify=connected#sources');
+    const section = await screen.findByRole('region', { name: 'Sources' });
     expect(await within(section).findByText('Listener (spotify-user)')).toBeInTheDocument();
     expect(within(section).getByText('Spotify is connected.')).toBeInTheDocument();
     expect(within(section).getByText('Off: Runout isn’t storing plays from Spotify yet')).toBeInTheDocument();
@@ -790,8 +794,8 @@ describe('Settings: listening sources', () => {
 
   it('explains a failed connection and an account that must be connected again', async () => {
     const sources = fakeSourcesApi(makeSources({ state: 'needs_reauth', account: { id: 'x', displayName: 'x' }, lastError: 'Spotify refused the authorisation (invalid_grant)' }));
-    renderApp({ ...connectedApi(), sources }, '/settings?spotify_error=denied#sources');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    renderApp(withSpotifyProvider({ ...connectedApi(), sources }), '/settings?spotify_error=denied#sources');
+    const section = await screen.findByRole('region', { name: 'Sources' });
     expect(await within(section).findByRole('alert')).toHaveTextContent('Spotify access wasn’t granted, so nothing was connected.');
     expect(within(section).getByText(/Spotify stopped accepting Runout’s access \(Spotify refused the authorisation \(invalid_grant\)\)/)).toBeInTheDocument();
     expect(within(section).getByRole('link', { name: 'Connect Spotify again' })).toBeInTheDocument();
@@ -807,8 +811,8 @@ describe('Settings: listening sources', () => {
       gaps: [{ from: '2026-11-01T20:00:00Z', to: '2026-11-02T09:00:00Z', detectedAt: '2026-11-02T09:05:00Z' }],
       recentPolls: [{ startedAt: '2026-11-02T12:00:00Z', trigger: 'schedule', outcome: 'ok', items: 50, added: 3, linked: 1, held: 0, error: null }],
     }));
-    renderApp({ ...connectedApi(), sources }, '/settings');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    renderApp(withSpotifyProvider({ ...connectedApi(), sources }), '/settings');
+    const section = await screen.findByRole('region', { name: 'Sources' });
     expect(await within(section).findByText('On, every 5 minutes')).toBeInTheDocument();
     expect(within(section).getByText(/42 added in all/)).toBeInTheDocument();
     expect(within(section).getByText('Plays may be missing')).toBeInTheDocument();
@@ -833,7 +837,7 @@ describe('Settings: listening sources', () => {
       ],
     };
     const sources = fakeSourcesApi(makeSources({ state: 'connected', ingestionEnabled: true, account: { id: 'x', displayName: 'x' }, pendingReview: 1 }), [item]);
-    renderApp({ ...connectedApi(), sources }, '/settings');
+    renderApp(withSpotifyProvider({ ...connectedApi(), sources }), '/settings');
     const panel = await screen.findByRole('region', { name: 'Plays to check' });
     expect(await within(panel).findByText('Test Band – Test Song')).toBeInTheDocument();
     expect(within(panel).getAllByRole('button', { name: 'Same play' })).toHaveLength(2);
@@ -852,7 +856,7 @@ describe('Settings: listening sources', () => {
       ],
     };
     const sources = fakeSourcesApi({ ...makeSources(), navidrome: { enabled: true, state: 'connected', pendingReview: 1 } }, [item]);
-    renderApp({ ...connectedApi(), sources }, '/settings');
+    renderApp(withSpotifyProvider({ ...connectedApi(), sources }), '/settings');
     const panel = await screen.findByRole('region', { name: 'Plays to check' });
     expect(await within(panel).findByText('Test Band – Second Song')).toBeInTheDocument();
     expect(within(panel).getByText(/either that play sent again after the file was retagged, or a different recording/)).toBeInTheDocument();
@@ -860,6 +864,28 @@ describe('Settings: listening sources', () => {
     await user.click(within(panel).getByRole('button', { name: 'A separate play' }));
     await waitFor(() => expect(sources.calls).toEqual(['decide:7:separate']));
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Plays to check' })).not.toBeInTheDocument());
+  });
+
+  it('shows not-configured setup once after an unavailable return and uses the README fallback', async () => {
+    const user = userEvent.setup();
+    const sources = fakeSourcesApi(makeSources({ configured: false }));
+    renderApp(withSpotifyProvider({ ...connectedApi(), sources }, false, 'not_configured'), '/settings?spotify_error=unavailable#sources');
+    const section = await screen.findByRole('region', { name: 'Sources' });
+    expect(await within(section).findAllByText('Not set up')).toHaveLength(1);
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(section).queryByRole('link', { name: /Connect Spotify/ })).not.toBeInTheDocument();
+    await user.click(within(section).getByRole('button', { name: 'Set up' }));
+    const help = within(section).getByRole('dialog', { name: 'Set up Spotify' });
+    expect(help).toHaveTextContent('your own free developer account and app');
+    expect(help).toHaveTextContent('Find the exact value in selfhost/README.md');
+    expect(within(help).queryByRole('button', { name: 'Copy Spotify redirect URI' })).not.toBeInTheDocument();
+  });
+
+  it('does not offer Spotify when the provider is disabled', async () => {
+    renderApp(withSpotifyProvider(connectedApi(), false, 'disabled'), '/settings#sources');
+    const section = await screen.findByRole('region', { name: 'Sources' });
+    expect(within(section).queryByRole('link', { name: /Connect Spotify/ })).not.toBeInTheDocument();
+    expect(within(section).queryByRole('button', { name: 'Set up' })).not.toBeInTheDocument();
   });
 });
 
@@ -894,8 +920,8 @@ describe('Settings: Sync from Last.fm', () => {
 
   it('is absent unless the server offers it for this account', async () => {
     renderApp(connectedApi(), '/settings#sources');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
-    expect(await within(section).findByText('Historical archive')).toBeInTheDocument();
+    const section = await screen.findByRole('region', { name: 'Sources' });
+    expect(await within(section).findByText('test-user')).toBeInTheDocument();
     expect(within(section).queryByRole('button', { name: /Sync from Last.fm/ })).not.toBeInTheDocument();
   });
 
@@ -906,7 +932,7 @@ describe('Settings: Sync from Last.fm', () => {
       lastRun: { id: 3, kind: 'sync', state: 'completed', startedAt: '2026-11-04T11:00:00Z', finishedAt: '2026-11-04T11:05:00Z', from: null, to: null, added: 12, linked: { spotify: 30, held: 1 }, error: null },
     }));
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    const section = await screen.findByRole('region', { name: 'Sources' });
     expect(await within(section).findByText(/12 new, 30 already recorded by another source, 1 held for review/)).toBeInTheDocument();
     await user.dblClick(within(section).getByRole('button', { name: 'Sync from Last.fm' }));
     await waitFor(() => expect(sources.calls).toEqual(['syncLastfm']));
@@ -918,7 +944,7 @@ describe('Settings: Sync from Last.fm', () => {
     const initial = withSync({ canStart: true, reason: null, syncedThrough: null, activeRun: null, lastRun: null });
     const sources = { ...fakeSourcesApi(initial), syncLastfm: async () => initial }; // the status hasn't caught up yet
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    const section = await screen.findByRole('region', { name: 'Sources' });
     await user.click(await within(section).findByRole('button', { name: 'Sync from Last.fm' }));
     expect(await within(section).findByRole('button', { name: 'Syncing from Last.fm' })).toBeDisabled();
   });
@@ -930,7 +956,7 @@ describe('Settings: Sync from Last.fm', () => {
       const initial = withSync({ canStart: true, reason: null, syncedThrough: null, activeRun: null, lastRun: null });
       const sources = { ...fakeSourcesApi(initial), syncLastfm: async () => initial };
       renderApp({ ...connectedApi(), sources }, '/settings#sources');
-      const section = await screen.findByRole('region', { name: 'Listening sources' });
+      const section = await screen.findByRole('region', { name: 'Sources' });
       await user.click(await within(section).findByRole('button', { name: 'Sync from Last.fm' }));
       expect(await within(section).findByRole('button', { name: 'Syncing from Last.fm' })).toBeDisabled();
       act(() => { vi.advanceTimersByTime(60_000); });
@@ -943,7 +969,7 @@ describe('Settings: Sync from Last.fm', () => {
   it('says why it can’t start yet', async () => {
     const sources = fakeSourcesApi(withSync({ canStart: false, reason: 'not_imported', syncedThrough: null, activeRun: null, lastRun: null }));
     renderApp({ ...connectedApi(), sources }, '/settings#sources');
-    const section = await screen.findByRole('region', { name: 'Listening sources' });
+    const section = await screen.findByRole('region', { name: 'Sources' });
     expect(await within(section).findByText(/hasn’t been fully imported yet/)).toBeInTheDocument();
     expect(within(section).getByRole('button', { name: 'Sync from Last.fm' })).toBeDisabled();
   });

@@ -38,6 +38,11 @@
   gap: 16px;
 }
 
+.form > button[type='submit'],
+.card > button {
+  justify-content: center;
+}
+
 .field {
   color: var(--fg2);
   font-size: 13px;

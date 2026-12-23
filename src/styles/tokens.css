@@ -56,7 +56,7 @@
      dense content. Original and Moss paint the page colour and no panel. */
   --shell: var(--bg);
   --panel: transparent;
-  --panel-pad: 0;
+  --panel-pad: 0px;
 
   /* Layout */
   --sidebar-w: 232px;
@@ -102,7 +102,7 @@
   --c6: #a3ad63;
   --c7: #8c918f;
   --panel: transparent;
-  --panel-pad: 0;
+  --panel-pad: 0px;
 }
 
 /* Moss: a dark botanical reading room. Page ground a step deeper than sidebar and bars; a richer
@@ -128,7 +128,7 @@
   --c6: #b7b56a;
   --c7: #8f9c88;
   --panel: transparent;
-  --panel-pad: 0;
+  --panel-pad: 0px;
 }
 
 /* Cotton Candy: the Idle Winny sky (idlewinny.com, components/rotating-background.tsx), drawn by

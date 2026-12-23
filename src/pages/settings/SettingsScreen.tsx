@@ -104,7 +104,7 @@ export function SettingsScreen() {
       <fieldset disabled={readOnly} className={settings.plainGroup}>
       {signedIn && tab === 'sources' && (
         <section className={settings.section} id="sources" aria-labelledby="sources-title">
-          <h2 id="sources-title" className={settings.h2}>Listening sources</h2>
+          <h2 id="sources-title" className={settings.h2}>Sources</h2>
           <SourcesSection />
         </section>
       )}
@@ -160,7 +160,7 @@ export function SettingsScreen() {
             </span>
           )}
           {!deleted.revokeAccessUrl && !deleted.spotifyAppsUrl && <span>Nothing else is left to do.</span>}
-          <span className={settings.note}>Backups made before today keep a copy until they age out: daily ones for 30 days, monthly ones for 12 months.</span>
+          <span className={settings.note}>Backups, if the server operator keeps any, may still hold the plays.</span>
         </div>
       )}
       {signedIn && !readOnly && (
@@ -200,7 +200,6 @@ export function SettingsScreen() {
       )}
       </fieldset>
       </div>
-      <p className={settings.note} style={{ marginTop: 32 }}>Preferences, metadata coverage and data export arrive in later versions.</p>
       <Link to={withPeriod('/overview')} className={styles.back}>Back to Overview</Link>
     </main>
   );
