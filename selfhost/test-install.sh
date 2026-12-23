@@ -34,9 +34,15 @@ case "$*" in
     'compose config --help') printf '%s\n' "${COMPOSE_CONFIG_HELP:---environment}"; exit ;;
     info) exit "${DAEMON_STATUS:-0}" ;;
     version*) printf '%s|%s|%s\n' "${ENGINE_VERSION:-28.3.3}" "${ENGINE_OS:-linux}" "${ENGINE_PLATFORM:-Docker Engine}"; exit ;;
-    inspect*)
-        [ -n "${APP_STATE:-}" ] || exit 1
-        printf '%s\n' "$APP_STATE"
+    inspect*'.State.Status'*)
+        [ "${APP_INSPECT_STATUS:-0}" = 0 ] || exit "$APP_INSPECT_STATUS"
+        [ -n "${APP_STATUS:-}" ] || exit 1
+        printf '%s\n' "$APP_STATUS"
+        exit
+        ;;
+    inspect*'.State.Health'*)
+        [ "${APP_INSPECT_STATUS:-0}" = 0 ] || exit "$APP_INSPECT_STATUS"
+        printf '%s\n' "${APP_HEALTH:-}"
         exit
         ;;
 esac
@@ -156,11 +162,14 @@ cp "$install/.env.secrets" "$scratch/secrets"
 mv "$checkout" "$scratch/old-checkout"
 installer="$install/source/selfhost/install.sh"
 cmp -s "$scratch/old-checkout/src/fixture" "$install/source/src/fixture" || fail 'source was not copied'
+printf 'prepared source edit\n' > "$install/source/src/fixture"
 
 PROBE_STATUS=28 expect_failure 'Port 4123 is in use or unavailable' --dir "$install"
 expect_no_start
+grep -qx 'prepared source edit' "$install/source/src/fixture" || fail '--no-start source was refreshed before starting'
 BUILD_STATUS=1 expect_failure 'Could not build the Runout image' --dir "$install"
 expect_docker 'build app'
+grep -qx 'prepared source edit' "$install/source/src/fixture" || fail '--no-start source edit was not used for the first build'
 [ ! -e "$install/.images-prepared" ] || fail 'failed build recorded success'
 UP_STATUS=1 expect_failure 'Check the service status and logs' --dir "$install"
 expect_docker 'build app'
@@ -174,23 +183,69 @@ grep -qx 'Runout is available at http://localhost:4123' "$scratch/output" || fai
 grep -q 'join#setup=' "$scratch/output" || fail 'missing setup link'
 expect_docker 'build app'
 
-# Current-installer installs have no healthy marker. Preserve one with a healthy container, but
-# recover one whose app container is positively unhealthy.
-rm "$install/.install-healthy"
-APP_CONTAINER=legacy-app APP_STATE=healthy run --dir "$install" || fail 'healthy legacy install was not preserved'
-if grep -Eq '^(build|pull) ' "$DOCKER_LOG"; then fail 'healthy legacy install fetched images'; fi
+# A healthy marker always preserves the install, regardless of the container state.
+APP_CONTAINER=app APP_STATUS=running APP_HEALTH=unhealthy run --dir "$install" || fail 'healthy marker was not honored'
+if grep -Eq '^(build|pull) ' "$DOCKER_LOG"; then fail 'healthy marker fetched images'; fi
 expect_docker 'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240'
 
-legacy_failed="$scratch/legacy-failed"
-cp -R "$install" "$legacy_failed"
-rm "$legacy_failed/.install-healthy"
-cp "$legacy_failed/.env.settings" "$scratch/legacy-settings"
-cp "$legacy_failed/.env.secrets" "$scratch/legacy-secrets"
-APP_CONTAINER=legacy-app APP_STATE=unhealthy run --dir "$legacy_failed" || fail 'unhealthy legacy install did not recover'
-expect_docker 'build app'
-expect_docker 'up -d --no-build --pull never --force-recreate --wait --wait-timeout 240'
-cmp -s "$scratch/legacy-settings" "$legacy_failed/.env.settings" || fail 'recovery changed settings'
-cmp -s "$scratch/legacy-secrets" "$legacy_failed/.env.secrets" || fail 'recovery changed secrets'
+# Current-installer installs have prepared images but no healthy marker. Preserve stopped,
+# removed, healthy and unreadable containers; recover only restarting or running-unhealthy ones.
+for scenario in stopped removed healthy unreadable; do
+    legacy="$scratch/legacy-$scenario"
+    cp -R "$install" "$legacy"
+    rm "$legacy/.install-healthy"
+    case "$scenario" in
+        stopped) APP_CONTAINER=app APP_STATUS=exited APP_HEALTH=unhealthy run --dir "$legacy" ;;
+        removed) APP_CONTAINER= run --dir "$legacy" ;;
+        healthy) APP_CONTAINER=app APP_STATUS=running APP_HEALTH=healthy run --dir "$legacy" ;;
+        unreadable) APP_CONTAINER=app APP_INSPECT_STATUS=1 run --dir "$legacy" ;;
+    esac || fail "$scenario current-installer install was not preserved"
+    if grep -Eq '^(build|pull) ' "$DOCKER_LOG"; then fail "$scenario current-installer install fetched images"; fi
+    expect_docker 'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240'
+done
+
+for scenario in restarting unhealthy; do
+    legacy_failed="$scratch/legacy-$scenario"
+    cp -R "$install" "$legacy_failed"
+    rm "$legacy_failed/.install-healthy"
+    cp "$legacy_failed/.env.settings" "$scratch/legacy-settings"
+    cp "$legacy_failed/.env.secrets" "$scratch/legacy-secrets"
+    case "$scenario" in
+        restarting) APP_CONTAINER=app APP_STATUS=restarting APP_HEALTH=starting run --dir "$legacy_failed" ;;
+        unhealthy) APP_CONTAINER=app APP_STATUS=running APP_HEALTH=unhealthy run --dir "$legacy_failed" ;;
+    esac || fail "$scenario current-installer install did not recover"
+    expect_docker 'build app'
+    expect_docker 'up -d --no-build --pull never --force-recreate --wait --wait-timeout 240'
+    cmp -s "$scratch/legacy-settings" "$legacy_failed/.env.settings" || fail 'recovery changed settings'
+    cmp -s "$scratch/legacy-secrets" "$legacy_failed/.env.secrets" || fail 'recovery changed secrets'
+done
+
+preserved_failure="$scratch/legacy-preserved-failure"
+cp -R "$install" "$preserved_failure"
+rm "$preserved_failure/.install-healthy"
+APP_CONTAINER=app APP_STATUS=exited APP_HEALTH=unhealthy UP_STATUS=1 \
+    expect_failure 'Rebuild and recreate only the app from the installed source with:' --dir "$preserved_failure"
+grep -Fq 'build app' "$scratch/output" || fail 'preserved failure omitted the app build command'
+grep -Fq 'up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 240 app' "$scratch/output" ||
+    fail 'preserved failure omitted the app recreate command'
+
+# Without either marker, only a running healthy app is preserved. A starting app is refreshed.
+for scenario in healthy starting; do
+    unmarked="$scratch/unmarked-$scenario"
+    cp -R "$install" "$unmarked"
+    rm "$unmarked/.install-healthy" "$unmarked/.images-prepared"
+    case "$scenario" in
+        healthy) APP_CONTAINER=app APP_STATUS=running APP_HEALTH=healthy run --dir "$unmarked" ;;
+        starting) APP_CONTAINER=app APP_STATUS=running APP_HEALTH=starting run --dir "$unmarked" ;;
+    esac || fail "$scenario unmarked install failed"
+    if [ "$scenario" = healthy ]; then
+        if grep -Eq '^(build|pull) ' "$DOCKER_LOG"; then fail 'running healthy unmarked install fetched images'; fi
+        expect_docker 'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240'
+    else
+        expect_docker 'build app'
+        expect_docker 'up -d --no-build --pull never --force-recreate --wait --wait-timeout 240'
+    fi
+done
 
 COMPOSE_VERSION=v5.6.0 BOUND_PORT=4123 PROBE_STATUS=28 SETUP_RESULT=existing \
     RUNOUT_PORT=4000 RUNOUT_IMAGE=ignored RUNOUT_PROJECT=ignored COMPOSE_PROJECT_NAME=ignored \
@@ -212,6 +267,17 @@ standalone="$scratch/standalone.sh"
 cp "$selfhost/install.sh" "$standalone"
 installer=$standalone
 downloaded="$scratch/downloaded"
+
+prepared_ref="$scratch/prepared-ref"
+run --dir "$prepared_ref" --ref release/original --port 4126 --no-start || fail 'standalone preparation'
+grep -Fqx 'https://codeload.github.com/carmensea/runout/tar.gz/release/original' "$CURL_LOG" ||
+    fail '--no-start did not use the requested ref'
+printf 'prepared standalone edit\n' > "$prepared_ref/source/src/fixture"
+run --dir "$prepared_ref" --ref release/different || fail 'standalone prepared start'
+if grep -q '^https://codeload.github.com/' "$CURL_LOG"; then fail 'starting a prepared install downloaded source again'; fi
+grep -qx 'prepared standalone edit' "$prepared_ref/source/src/fixture" || fail 'starting lost the prepared source'
+expect_docker 'build app'
+expect_docker 'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240'
 
 never_healthy="$scratch/never-healthy"
 APP_CONTAINER= UP_STATUS=1 expect_failure 'Check the service status and logs' --dir "$never_healthy" --port 4125

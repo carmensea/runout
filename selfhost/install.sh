@@ -135,19 +135,37 @@ install_runout() {
     fi
     wrapper="$install_dir/runout"
     refresh_source=false
-    if [ -d "$source" ] && [ ! -f "$install_dir/.install-healthy" ] &&
-        [ ! -L "$wrapper" ] && [ -f "$wrapper" ] && [ -x "$wrapper" ]; then
-        app_container=$("$wrapper" ps --all --quiet app) ||
-            fail 'Could not check for an existing Runout container.'
-        if [ -z "$app_container" ]; then
-            refresh_source=true
-        else
-            container_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
-                "$app_container" 2>/dev/null) || container_state=
-            case "$container_state" in
-                created|restarting|removing|exited|dead|unhealthy) refresh_source=true ;;
-            esac
+    preserved_prepared_install=false
+    observed_healthy=false
+    if [ -d "$source" ] && [ ! -f "$install_dir/.install-healthy" ]; then
+        app_status=
+        app_health=
+        if [ ! -L "$wrapper" ] && [ -f "$wrapper" ] && [ -x "$wrapper" ]; then
+            app_container=$("$wrapper" ps --all --quiet app 2>/dev/null) || app_container=
+            if [ -n "$app_container" ]; then
+                app_status=$(docker inspect --format '{{.State.Status}}' "$app_container" 2>/dev/null) || app_status=
+                app_health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' \
+                    "$app_container" 2>/dev/null) || app_health=
+            fi
         fi
+        if [ -f "$install_dir/.images-prepared" ]; then
+            case "$app_status:$app_health" in
+                restarting:*|running:unhealthy) refresh_source=true ;;
+                *) preserved_prepared_install=true ;;
+            esac
+        elif [ -f "$install_dir/.source-prepared" ]; then
+            : # --no-start prepared this source for the first start.
+        else
+            refresh_source=true
+            if [ "$app_status:$app_health" = running:healthy ]; then
+                refresh_source=false
+                observed_healthy=true
+            fi
+        fi
+    fi
+    if [ "$observed_healthy" = true ]; then
+        : > "$install_dir/.images-prepared"
+        : > "$install_dir/.install-healthy"
     fi
     if [ ! -d "$source" ] || [ "$refresh_source" = true ]; then
         mkdir "$lock/source"
@@ -215,6 +233,9 @@ WRAPPER
         printf '%s\n' 'This install keeps its existing images. The upcoming runout upgrade command will handle upgrades.'
     fi
     if [ "$start" = false ]; then
+        if [ ! -f "$install_dir/.images-prepared" ] && [ ! -f "$install_dir/.install-healthy" ]; then
+            : > "$install_dir/.source-prepared"
+        fi
         printf '%s\n' 'Run the installer again without --no-start to start Runout.'
         exit 0
     fi
@@ -232,6 +253,7 @@ WRAPPER
     fi
 
     if [ ! -f "$install_dir/.images-prepared" ] || [ "$refresh_source" = true ]; then
+        rm -f "$install_dir/.source-prepared"
         if [ -n "$image" ]; then
             "$wrapper" pull app || fail 'Could not pull the Runout image. Check RUNOUT_IMAGE and retry.'
         else
@@ -248,8 +270,13 @@ WRAPPER
         up_options='--no-recreate'
     fi
     if ! "$wrapper" up -d --no-build --pull never "$up_options" --wait --wait-timeout 240; then
-        printf 'Check the service status and logs with "%s" ps and "%s" logs. Then retry the install.\n' \
-            "$wrapper" "$wrapper" >&2
+        if [ "$preserved_prepared_install" = true ]; then
+            printf 'Rebuild and recreate only the app from the installed source with:\n  "%s" build app\n  "%s" up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 240 app\n' \
+                "$wrapper" "$wrapper" >&2
+        else
+            printf 'Check the service status and logs with "%s" ps and "%s" logs. Then retry the install.\n' \
+                "$wrapper" "$wrapper" >&2
+        fi
         exit 1
     fi
     endpoint=$("$wrapper" port app 3000) || fail 'Could not read the published Runout port. Check the service status.'

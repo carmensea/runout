@@ -31,11 +31,26 @@ if [ -e "$install" ] || [ -L "$install" ]; then
     exit 1
 fi
 if [ -z "$port" ]; then
-    port=$(ruby -rsocket -e 'socket = TCPServer.new("127.0.0.1", 0); print socket.addr[1]; socket.close')
+    port=$((49152 + ($$ % 16000)))
+    attempts=0
+    while curl --silent --output /dev/null --noproxy '*' --connect-timeout 1 --max-time 1 \
+        "http://127.0.0.1:$port/"; do
+        port=$((port + 1))
+        [ "$port" -le 65535 ] || port=49152
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 100 ] || { printf '%s\n' 'Could not choose a free loopback port.' >&2; exit 1; }
+    done
 fi
 
 image=
 cleanup() {
+    status=$?
+    trap - EXIT
+    if [ "$status" -ne 0 ] && [ -x "$install/runout" ]; then
+        printf '%s\n' 'Self-host image check failed; service status and recent app logs:' >&2
+        "$install/runout" ps >&2 || true
+        "$install/runout" logs --tail 50 app >&2 || true
+    fi
     if [ -x "$install/runout" ]; then
         "$install/runout" down --volumes --remove-orphans >/dev/null 2>&1 || true
     fi
@@ -52,6 +67,7 @@ cleanup() {
     if [ -n "$scratch" ]; then
         rmdir "$scratch" 2>/dev/null || true
     fi
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -65,10 +81,8 @@ curl --fail --silent --show-error --noproxy '*' "http://127.0.0.1:$port/up" >/de
 curl --fail --silent --show-error --noproxy '*' "http://127.0.0.1:$port/" >/dev/null
 "$install/runout" exec -T app sh -c '
     test "$(id -un)" = rails &&
-    test -r /rails/config/application.rb &&
-    test -r /rails/public && test -x /rails/public &&
-    test -r /rails/frontend/index.html &&
-    ! ( : > /rails/.runout-write-test ) 2>/dev/null &&
+    test -z "$(find /rails \( ! -readable -o \( -type d ! -executable \) \) -print -quit)" &&
+    test -z "$(find /rails \( -path /rails/tmp -o -path /rails/log -o -path /rails/storage \) -prune -o -writable -print -quit)" &&
     test -w /rails/tmp && test -w /rails/log && test -w /rails/storage
 '
 [ -n "$(find "$install/.env.settings" -type f -perm 0600)" ] || { printf '%s\n' '.env.settings mode is not 0600.' >&2; exit 1; }

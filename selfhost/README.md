@@ -34,7 +34,7 @@ The standalone installer downloads a source archive from GitHub. Both methods sa
 
 The installer builds the app image from source by default. To use a published image, set `RUNOUT_IMAGE` in the environment on the first run, or use `--no-start` and set it in `.env.settings` before starting. Use the full image reference.
 
-Run the installer again with the same directory to retry a failure. Until Runout has been healthy, a retry refreshes the source, prepares the app image again and recreates the app container. It always keeps the saved settings, secrets and volumes. After the first healthy start, rerunning keeps the source, prepared images and containers. The upcoming `runout upgrade` command will handle upgrades.
+Run the installer again with the same directory to retry a failure. Source prepared with `--no-start` is kept for the first start, including local edits and the chosen ref. A failed build, pull or first start makes the next retry refresh the source, prepare the app image again and recreate the app container. An older prepared install is kept when it is stopped or removed; it is refreshed only when its app is restarting or is running and unhealthy. The installer always keeps saved settings, secrets and volumes, and after a healthy start it also keeps the source, images and containers. The upcoming `runout upgrade` command will handle upgrades.
 
 Use the installed wrapper to run Compose commands. Set `runout` to the wrapper path for your chosen directory.
 
