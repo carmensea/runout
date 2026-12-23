@@ -453,6 +453,31 @@ button:disabled {
   color: var(--fg);
 }
 
+.redirectValue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.redirectValue code {
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.redirectValue button {
+  flex: 0 0 auto;
+}
+
+.setupSteps {
+  margin: 0;
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .tokenList {
   min-width: 0;
 }
@@ -536,6 +561,17 @@ button:disabled {
 
   .tokenValue > span {
     grid-column: 1 / -1;
+  }
+
+  .redirectValue {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .redirectValue code {
+    flex: 1 1 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .tokenRow {

@@ -24,11 +24,11 @@ export function ReviewSection({ onChanged }: { onChanged(): void }) {
     onChanged();
   };
 
-  if (queue.status === 'loading') return <p className={stateStyles.statusText} role="status">Loading items to review</p>;
+  if (queue.status === 'loading') return <p className={stateStyles.statusText} role="status">Loading review queue</p>;
   if (queue.status === 'error') {
     return (
       <div className={styles.panel} role="alert">
-        <span>Items to review couldn’t be loaded.</span>
+        <span>Review queue couldn’t be loaded.</span>
         <div className={styles.actions}>
           <button type="button" className={stateStyles.secondary} onClick={queue.refresh}>Try again</button>
         </div>
@@ -39,13 +39,12 @@ export function ReviewSection({ onChanged }: { onChanged(): void }) {
   return (
     <>
       <p className={styles.lede}>
-        {total === 0 ? 'Nothing to review.' : `${total} ${total === 1 ? 'difference needs' : 'differences need'} your decision.`}{' '}
-        Nothing is removed or changed until you decide. Removed scrobbles are hidden, not deleted, and can be restored.
+        {total === 0 ? 'Nothing to review.' : `${total} ${total === 1 ? 'difference' : 'differences'} to review.`}{' '}
+        Removed scrobbles are hidden, not deleted, and can be restored.
       </p>
       {waiting > 0 && (
         <p className={styles.note}>
-          {waiting} {waiting === 1 ? 'scrobble was' : 'scrobbles were'} missing from Last.fm once. A second, separate check must confirm
-          that before you’re asked about {waiting === 1 ? 'it' : 'them'}.
+          {waiting} waiting for a second Last.fm check.
         </p>
       )}
       {notice && <p className={styles.note} role="status">{notice}</p>}
@@ -83,13 +82,13 @@ function ReviewItemView({ item, onDecided }: { item: ReviewItem; onDecided(messa
       onDecided(result === 'already' ? 'That decision had already been made.' : null);
     } catch (e) {
       if (e instanceof ReviewChangedError) {
-        onDecided('This item changed while it was open, so nothing was decided. It is shown below as it is now.');
+        onDecided('This item changed. Review it again.');
       } else if (e instanceof ApiError && e.code === 'invalid') {
         setError((e.body as { message?: string } | null)?.message ?? 'That decision isn’t possible for this item.');
       } else if (e instanceof ApiError && e.code === 'storage_disabled') {
-        setError('History storage is switched off on this server, so nothing can be changed.');
+        setError('History storage is off.');
       } else {
-        setError('The decision wasn’t saved. Check your connection and try again.');
+        setError('Couldn’t save. Check your connection and try again.');
       }
     } finally {
       inFlight.current = false;
@@ -165,7 +164,7 @@ function ReviewItemView({ item, onDecided }: { item: ReviewItem; onDecided(messa
       {confirming && (
         <div className={`${styles.confirm} ${confirming === 'resolve' ? styles.confirmChange : ''}`} role="group" aria-label="Confirm decision">
           <span>
-            {confirming === 'approve' && 'Remove this scrobble from your history? It is hidden, not deleted, and can be restored later.'}
+            {confirming === 'approve' && 'Remove this scrobble? It is hidden, not deleted, and can be restored.'}
             {confirming === 'keep' && 'Keep this scrobble removed, even though Last.fm has it again?'}
             {confirming === 'resolve' && 'Apply these changes to this second of your history? Original names are kept in the history of each change.'}
           </span>

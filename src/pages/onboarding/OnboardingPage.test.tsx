@@ -89,9 +89,9 @@ describe('Onboarding', () => {
     const sources = fakeSourcesApi();
     renderApp({ ...api, sources }, '/welcome');
     await screen.findByRole('heading', { name: 'Welcome to Runout, Dana.' });
-    const disclosure = await screen.findByRole('list', { name: 'What to know in this beta' });
-    expect(disclosure).toHaveTextContent('ListenBrainz listening history is public');
+    await screen.findByRole('list', { name: 'What to know in this beta' });
     await user.type(await screen.findByLabelText('ListenBrainz user token'), 'lb-token');
+    expect(screen.getByText(/ListenBrainz history is public/)).toBeInTheDocument();
     await user.click(screen.getByLabelText('I understand'));
     await user.click(screen.getByRole('button', { name: 'Connect ListenBrainz' }));
     expect(sources.calls).toContain('connectListenbrainz:lb-token');
@@ -145,10 +145,12 @@ describe('Onboarding', () => {
     api.sources = fakeSourcesApi(makeSources({ configured: false, redirectUri: 'https://example.test/api/auth/spotify/callback' }));
     renderApp(api, '/welcome');
     expect(await screen.findByText('Not set up')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Spotify' })).toHaveTextContent('Not set up');
     await user.click(screen.getByRole('button', { name: 'Set up' }));
     const help = screen.getByRole('dialog', { name: 'Set up Spotify' });
     expect(within(help).getByRole('heading', { name: 'Set up Spotify' })).toHaveFocus();
     const steps = within(help).getAllByRole('listitem').map((step) => step.textContent);
+    expect(within(help).getByRole('list').tagName).toBe('OL');
     expect(steps[0]).toMatch(/^Sign up as a Spotify developer/);
     expect(steps[1]).toMatch(/^Create an app/);
     expect(steps[2]).toContain('https://example.test/api/auth/spotify/callback');
@@ -156,5 +158,33 @@ describe('Onboarding', () => {
     expect(steps[4]).toContain('Restart Runout');
     await user.click(within(help).getByRole('button', { name: 'Copy Spotify redirect URI' }));
     expect(writeText).toHaveBeenCalledWith('https://example.test/api/auth/spotify/callback');
+    expect(await within(help).findByRole('button', { name: 'Copy Spotify redirect URI' })).toHaveTextContent('Copied');
+  });
+
+  it.each([
+    { clipboard: 'fails' },
+    { clipboard: 'missing' },
+  ])('leaves the redirect selectable when clipboard $clipboard', async ({ clipboard }) => {
+    const user = userEvent.setup();
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    if (clipboard === 'fails') {
+      vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'));
+    } else {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    }
+    const api = invitedApi();
+    api.auth = fakeAuthApi({ session: makeSession({
+      methods: { passkeys: 1, recoveryCodes: 10, lastfm: false },
+      providers: [{ id: 'spotify', available: false, reason: 'not_configured' }],
+    }) });
+    api.sources = fakeSourcesApi(makeSources({ configured: false, redirectUri: 'https://example.test/callback' }));
+    renderApp(api, '/welcome');
+    await user.click(await screen.findByRole('button', { name: 'Set up' }));
+    const help = screen.getByRole('dialog', { name: 'Set up Spotify' });
+    await user.click(within(help).getByRole('button', { name: 'Copy Spotify redirect URI' }));
+    expect(await within(help).findByRole('status')).toHaveTextContent('Select and copy');
+    expect(within(help).getByText('https://example.test/callback')).toBeInTheDocument();
+    expect(within(help).getByRole('button', { name: 'Copy Spotify redirect URI' })).toHaveTextContent('Copy');
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
   });
 });

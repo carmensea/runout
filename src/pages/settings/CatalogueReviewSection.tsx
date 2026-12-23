@@ -28,12 +28,11 @@ export function CatalogueReviewSection() {
     <section aria-labelledby="catalogue-review-title">
       <h3 id="catalogue-review-title" className={styles.panelTitle}>Catalogue matches</h3>
       <p className={styles.lede}>
-        {total} {total === 1 ? 'question about which artist, album or recording plays belong to' : 'questions about which artist, album or recording plays belong to'}.
-        Deciding moves only these links; no play is added, removed or changed.
+        {total} catalogue {total === 1 ? 'match' : 'matches'} to review. Plays do not change.
       </p>
       {!enabled && (
         <p className={styles.note} role="status">
-          Catalogue decisions are switched off on this server (CATALOGUE_DECISIONS_ENABLED), so these can be read but not decided.
+          Catalogue decisions are switched off. Matches are read-only.
         </p>
       )}
       {notice && <p className={styles.note} role="status">{notice}</p>}
@@ -66,7 +65,7 @@ function CatalogueItem({ item, enabled, onDecided }: { item: CatalogueReviewItem
       await api.catalogue.decide(item, decision, { candidateId: candidate?.id, confirm });
       onDecided(null);
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'changed') onDecided('That question changed while it was open. Here it is as it is now.');
+      if (e instanceof ApiError && e.code === 'changed') onDecided('This match changed. Review it again.');
       else setFailed(true);
     } finally {
       setPending(null);
@@ -111,8 +110,7 @@ function CatalogueItem({ item, enabled, onDecided }: { item: CatalogueReviewItem
       {confirming && item.current && (
         <div className={styles.confirm} role="group" aria-label="Confirm decision">
           <span>
-            Join {entityText(item.current)} ({item.current.plays} {item.current.plays === 1 ? 'play' : 'plays'}, every name linked to it) with{' '}
-            {entityText(confirming)}? Plays stay as they are; only what they are counted under changes.
+            Join {entityText(item.current)} with {entityText(confirming)}? Plays stay as they are.
           </span>
           <div className={styles.actions}>
             <button type="button" className={stateStyles.primary} disabled={pending !== null} onClick={() => decide('approve', confirming, true)}>
@@ -122,7 +120,7 @@ function CatalogueItem({ item, enabled, onDecided }: { item: CatalogueReviewItem
           </div>
         </div>
       )}
-      {failed && <p className={styles.error} role="alert">That decision didn’t save. Try again.</p>}
+      {failed && <p className={styles.error} role="alert">Couldn’t save. Try again.</p>}
     </article>
   );
 }

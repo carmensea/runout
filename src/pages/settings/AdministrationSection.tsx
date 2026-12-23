@@ -46,7 +46,7 @@ function AccountsPanel({ state, onChanged }: { state: ReturnType<typeof useAsync
     } catch (caught) {
       setError(caught instanceof ApiError && caught.code === 'last_admin'
         ? 'Grant admin to another account first.'
-        : 'That role was not changed. Try again.');
+        : 'Couldn’t change role. Try again.');
     } finally {
       setBusy(null);
     }
@@ -61,7 +61,7 @@ function AccountsPanel({ state, onChanged }: { state: ReturnType<typeof useAsync
       await api.admin.setFeature(account.id, feature, enabled);
       onChanged();
     } catch {
-      setError('That feature was not changed. Try again.');
+      setError('Couldn’t change feature. Try again.');
       setFeatureOverrides((current) => {
         const next = { ...current };
         delete next[key];
@@ -139,7 +139,7 @@ function InvitationsPanel({ state, onChanged }: { state: ReturnType<typeof useAs
       setNote('');
       onChanged();
     } catch {
-      setError('The invitation was not created. Check the note and validity, then try again.');
+      setError('Couldn’t create invitation. Check the fields and try again.');
     } finally {
       setBusy(false);
     }
@@ -155,7 +155,7 @@ function InvitationsPanel({ state, onChanged }: { state: ReturnType<typeof useAs
       onChanged();
     } catch (caught) {
       if (caught instanceof ApiError && caught.code === 'invite_inactive') onChanged();
-      else setError('The invitation was not revoked. Try again.');
+      else setError('Couldn’t revoke invitation. Try again.');
       setConfirming(null);
     } finally {
       setBusy(false);
@@ -179,7 +179,7 @@ function InvitationsPanel({ state, onChanged }: { state: ReturnType<typeof useAs
       {code && (
         <div className={styles.invitationCode} role="status">
           <strong className="mono">{code}</strong>
-          <span>This code is shown only now. Share it privately.</span>
+          <span>Shown once. Share privately.</span>
           <div className={styles.actions}>
             <button type="button" className={stateStyles.secondary} onClick={() => void navigator.clipboard.writeText(code)}>Copy</button>
             <button type="button" className={stateStyles.secondary} onClick={() => setCode(null)}>Dismiss</button>
@@ -204,7 +204,7 @@ function InvitationsPanel({ state, onChanged }: { state: ReturnType<typeof useAs
       )}
       {confirming && (
         <div className={styles.confirm} role="group" aria-label="Confirm invitation revoke">
-          <span>Revoke this invitation? Its code will stop working.</span>
+          <span>Revoke this invitation? Its code stops working.</span>
           <div className={styles.actions}>
             <button type="button" className={styles.danger} disabled={busy} onClick={() => void revoke()}>Revoke</button>
             <button type="button" className={stateStyles.secondary} disabled={busy} onClick={() => setConfirming(null)}>Cancel</button>

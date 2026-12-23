@@ -32,7 +32,7 @@ export function AcceptInvitationPage() {
     } catch (caught) {
       const code = caught instanceof ApiError ? caught.code : null;
       if (code === 'already_signed_in') setAlreadySignedIn(true);
-      else setError((code && ERRORS[code]) ?? 'The invitation could not be accepted. Check your connection and try again.');
+      else setError((code && ERRORS[code]) ?? 'Couldn’t accept invitation. Check your connection and try again.');
     } finally {
       setBusy(false);
     }
@@ -43,7 +43,7 @@ export function AcceptInvitationPage() {
       <section className={styles.card}>
         <div className="eyebrow">Invitation</div>
         <h1>You’ve been invited to Runout</h1>
-        <p>Accept this private invitation to finish setting up your account.</p>
+        <p>Accept to finish setup.</p>
         {alreadySignedIn ? (
           <p role="alert">You’re already signed in. <Link to="/overview">Go to your Overview</Link>.</p>
         ) : (

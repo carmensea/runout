@@ -92,7 +92,7 @@ export function OnboardingPage() {
       {step === 'passkey' && (
         <section className={settings.panel} aria-labelledby="ob-passkey">
           <span id="ob-passkey" className={settings.panelTitle}>Add a passkey</span>
-          <span>A passkey signs you in with this device’s own unlock, with no password. It works only on this address, {window.location.host}.</span>
+          <span>A passkey works only on this address, {window.location.host}.</span>
           {supported ? (
             <>
               <label className={pending.field} htmlFor={inputId}>
@@ -115,7 +115,7 @@ export function OnboardingPage() {
       {step === 'codes' && codes && (
         <section className={settings.panel} aria-labelledby="ob-codes">
           <span id="ob-codes" className={settings.panelTitle}>Save your recovery codes</span>
-          <span>Each code signs you in once if your passkey is ever out of reach. They are shown once: put them in your password manager now.</span>
+          <span>Each code works once and is shown once. Save them now.</span>
           <RecoveryCodes codes={codes} onSaved={() => setSaved(true)} />
         </section>
       )}
@@ -125,7 +125,6 @@ export function OnboardingPage() {
           <span id="ob-source" className={settings.panelTitle}>Source</span>
           <ul className={styles.disclosure} aria-label="What to know in this beta">
             <li>Spotify may miss plays. Runout never invents them.</li>
-            {listenbrainz?.enabled && <li>ListenBrainz listening history is public.</li>}
             <li>The server operator can read your listening history.</li>
             <li>Deleting your account removes all its data. Backups, if the server operator keeps any, may still hold the plays.</li>
           </ul>
@@ -144,14 +143,21 @@ export function OnboardingPage() {
               <Link to={withPeriod('/settings#sources')}>Import history</Link>
             </section>
           )}
+          {(connectUrl || spotifyNotConfigured) && (
+            <section className={styles.sourceSetup} aria-labelledby="ob-spotify">
+              <span id="ob-spotify" className={settings.panelTitle}>Spotify</span>
+              <div className={settings.actions}>
+                {connectUrl && <a className={stateStyles.primary} href={connectUrl}>Connect Spotify</a>}
+                {spotifyNotConfigured && (
+                  <>
+                    <span className={settings.note}>Not set up</span>
+                    <SpotifySetupHelp redirectUri={sources?.spotify.redirectUri} />
+                  </>
+                )}
+              </div>
+            </section>
+          )}
           <div className={settings.actions}>
-            {connectUrl && <a className={stateStyles.primary} href={connectUrl}>Connect Spotify</a>}
-            {spotifyNotConfigured && (
-              <>
-                <span className={settings.note}>Not set up</span>
-                <SpotifySetupHelp redirectUri={sources?.spotify.redirectUri} />
-              </>
-            )}
             <button type="button" className={stateStyles.secondary} onClick={() => navigate(withPeriod('/overview'))}>
               {connectUrl || listenbrainz?.enabled ? (listenbrainz?.state === 'connected' ? 'Open your Overview' : 'Skip for now') : 'Open your Overview'}
             </button>

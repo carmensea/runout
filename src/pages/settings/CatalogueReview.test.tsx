@@ -63,7 +63,7 @@ describe('Catalogue matches in the Review tab', () => {
 
   it('can be read but not decided while the server has catalogue decisions off', async () => {
     const article = await open(fakeCatalogueApi([item()], false));
-    expect(screen.getByText(/Catalogue decisions are switched off on this server/)).toBeInTheDocument();
+    expect(screen.getByText(/Catalogue decisions are switched off/)).toBeInTheDocument();
     for (const button of within(article).getAllByRole('button')) expect(button).toBeDisabled();
   });
 

@@ -155,8 +155,12 @@ function ScrobblerTokensPanel() {
   return (
     <section className={styles.panel} aria-labelledby="source-scrobbler-apps">
       <span id="source-scrobbler-apps" className={styles.panelTitle}>Scrobbler apps</span>
-      <span>Send plays privately to Runout. Create one token per app.</span>
+      <span>Plays sent directly to Runout stay private. Create one token per app.</span>
       <span className={styles.note}>New tokens are shown once.</span>
+      <details className={styles.technical}>
+        <summary>Help</summary>
+        <span>Supported apps: Pano Scrobbler and Web Scrobbler. Use their custom ListenBrainz server option.</span>
+      </details>
       <label className={styles.fieldLabel}>
         App name
         <input
@@ -180,7 +184,7 @@ function ScrobblerTokensPanel() {
           <strong>Copy these details now</strong>
           <TokenValue label="Token" value={created.token} />
           <TokenValue label="API URL" value={created.apiRoot} />
-          <span>In the app&apos;s ListenBrainz settings, set the API URL to the address above and paste this token. The token is shown only now.</span>
+          <span>Set this API URL and token in the app. The token is shown only now.</span>
           <div className={styles.actions}>
             <button type="button" className={stateStyles.secondary} onClick={() => setCreated(null)}>Dismiss</button>
           </div>
@@ -238,7 +242,7 @@ function ScrobblerTokenRow({ token, confirming, disabled, formatDate, onConfirm,
       {!token.revokedAt && !confirming && <button type="button" className={stateStyles.secondary} disabled={disabled} onClick={onConfirm}>Revoke</button>}
       {confirming && (
         <div className={`${styles.confirm} ${styles.tokenConfirm}`} role="group" aria-label={`Revoke ${token.name}`}>
-          <span>Revoke this token? The app stops sending plays; plays already received stay.</span>
+          <span>Revoke this token? Plays already received stay.</span>
           <div className={styles.actions}>
             <button type="button" className={styles.danger} disabled={disabled} onClick={onRevoke}>Revoke token</button>
             <button type="button" className={stateStyles.secondary} disabled={disabled} onClick={onCancel}>Keep token</button>
@@ -388,7 +392,7 @@ function HistoryFilePanel({ provider, imports }: {
               )}
               {confirming === item.id && (
                 <div className={`${styles.confirm} ${styles.importConfirm}`} role="group" aria-label={`Remove ${item.originalFilename}`}>
-                  <span>Remove this import? Plays that only this file added are removed; plays other sources also recorded stay.</span>
+                  <span>Remove this import? Plays only this file added are removed; matched plays stay.</span>
                   <div className={styles.actions}>
                     <button type="button" className={styles.danger} disabled={pending} onClick={() => remove(item.id)}>Remove import</button>
                     <button type="button" className={stateStyles.secondary} disabled={pending} onClick={() => setConfirming(null)}>Keep import</button>
@@ -644,10 +648,7 @@ function SpotifyPanel({ spotify, connectAvailable, reason, onChanged }: { spotif
       {linked && (spotify.gaps?.length ?? 0) > 0 && (
         <div className={styles.confirm} role="status">
           <strong style={{ color: 'var(--fg)', fontWeight: 600 }}>Plays may be missing</strong>
-          <span>
-            Spotify only returns your most recent plays. Runout couldn’t reach back to the plays it already had, so anything played in
-            these intervals may not be recorded. Runout hasn’t filled them in.
-          </span>
+          <span>Plays in these reported gaps may be missing. Runout did not fill them in.</span>
           <ul className={styles.list}>
             {spotify.gaps!.map((g) => (
               <li key={g.from} className={styles.row}>
@@ -682,7 +683,7 @@ function SpotifyPanel({ spotify, connectAvailable, reason, onChanged }: { spotif
 
       {confirming && (
         <div className={styles.confirm} role="group" aria-label="Disconnect Spotify">
-          <span>Runout forgets its Spotify access and stops scrobbling. Plays already stored stay. To remove Runout on Spotify’s side too, use your Spotify account’s Manage apps page.</span>
+          <span>Disconnecting stops Spotify access. Stored plays stay; remove Runout separately from Spotify’s Manage apps.</span>
           <div className={styles.actions}>
             <button type="button" className={styles.danger} disabled={!!pending} onClick={() => run('disconnect', api.sources.disconnectSpotify)}>
               {pending === 'disconnect' ? 'Disconnecting' : 'Disconnect'}
@@ -752,10 +753,7 @@ function ReviewPanel({ onChanged }: { onChanged(): void }) {
   return (
     <section className={styles.panel} aria-labelledby="source-review">
       <span id="source-review" className={styles.panelTitle}>Plays to check</span>
-      <span>
-        These plays might already be in your archive. They aren’t counted until you decide. Spotify’s time is believed to be when the
-        track ended; Last.fm’s is when it started.
-      </span>
+      <span>These may duplicate stored plays and are not counted until you decide.</span>
       {reviews.status === 'loading' && <p className={stateStyles.statusText} role="status">Loading</p>}
       {reviews.status === 'error' && <p className={styles.error} role="alert">These plays couldn’t be loaded.</p>}
       {reviews.status === 'success' && (
@@ -834,10 +832,7 @@ function ListenbrainzPanel({ listenbrainz, onChanged }: { listenbrainz: Listenbr
   return (
     <section className={styles.panel} aria-labelledby="source-listenbrainz" id="listenbrainz">
       <span id="source-listenbrainz" className={styles.panelTitle}>ListenBrainz</span>
-      <span>
-        ListenBrainz keeps a listening history gathered from the services and scrobblers you connect to it, such as its own Spotify
-        connection or a YouTube Music scrobbler. Runout imports that history into your own archive.
-      </span>
+      <span>Import the public history collected by your ListenBrainz account.</span>
       <dl className={styles.facts}>
         <dt>Status</dt>
         <dd>{STATE_TEXT[listenbrainz.state]}</dd>
@@ -899,7 +894,7 @@ function ListenbrainzPanel({ listenbrainz, onChanged }: { listenbrainz: Listenbr
       {queued && !error && <p className={styles.note} role="status">Reading ListenBrainz now. The full import carries on in the background; this page keeps up.</p>}
       {confirming && (
         <div className={styles.confirm} role="group" aria-label="Disconnect ListenBrainz">
-          <span>Runout stops importing from ListenBrainz. Plays already stored stay, and connecting again continues where it left off.</span>
+          <span>Disconnecting stops imports. Plays already stored stay.</span>
           <div className={styles.actions}>
             <button type="button" className={styles.danger} disabled={!!pending} onClick={() => run('disconnect', api.sources.disconnectListenbrainz)}>
               {pending === 'disconnect' ? 'Disconnecting' : 'Disconnect'}

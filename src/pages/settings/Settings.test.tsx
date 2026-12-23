@@ -51,7 +51,7 @@ describe('Settings: import', () => {
     renderApp(api(history), '/settings#history');
     const start = await screen.findByRole('button', { name: 'Start import' });
     await user.dblClick(start);
-    expect(await screen.findByText('Importing your history')).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('Importing');
     expect(history.calls.filter((c) => c === 'startImport')).toHaveLength(1);
     expect(screen.getByRole('progressbar', { name: 'Import progress' })).toHaveAttribute('aria-valuenow', '42');
     expect(screen.getByText(/1,234 scrobbles of about 3,000 on Last.fm/)).toBeInTheDocument();
@@ -65,7 +65,7 @@ describe('Settings: import', () => {
       syncHealth: async () => makeSyncHealth({ enabled: false, importComplete: false, connectionState: 'not_started' }),
     });
     renderApp(api(history), '/settings#history');
-    expect(await screen.findByText(/History storage is switched off on this server, so nothing can be imported yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/History storage is off. Nothing was fetched or stored/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Start import' })).not.toBeInTheDocument();
   });
 
@@ -81,7 +81,7 @@ describe('Settings: import', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel import' }));
     const confirm = screen.getByRole('group', { name: 'Confirm cancelling the import' });
-    expect(confirm).toHaveTextContent('Scrobbles imported so far are kept');
+    expect(confirm).toHaveTextContent('Stored scrobbles stay');
     await user.click(within(confirm).getByRole('button', { name: 'Keep importing' }));
     expect(history.calls).not.toContain('cancelImport');
 
@@ -105,7 +105,7 @@ describe('Settings: history without Last.fm', () => {
   it('says so when nothing is stored yet', async () => {
     const history = fakeHistoryApi({ importStatus: async () => makeImportStatus({ stored: { plays: 0, firstPlayedAt: null, lastPlayedAt: null, sources: {} } }) });
     renderApp(api(history, { status: 'none' as const, displayName: 'bob', timezone: 'Europe/London', features: [] }), '/settings#history');
-    expect(await screen.findByText(/Nothing is stored yet/)).toBeInTheDocument();
+    expect(await screen.findByText('No stored plays.')).toBeInTheDocument();
   });
 });
 
@@ -205,7 +205,7 @@ describe('Settings: sync', () => {
 
     await user.click(screen.getByRole('button', { name: 'Pause automatic sync' }));
     expect(await screen.findByRole('button', { name: 'Resume automatic sync' })).toBeInTheDocument();
-    expect(screen.getByText(/nothing was cancelled or deleted/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing was cancelled or deleted/)).toBeInTheDocument();
   });
 
   it('offers a manual check without a schedule or pause when automatic checking is off', async () => {
@@ -233,7 +233,7 @@ describe('Settings: sync', () => {
         }),
       });
       renderApp(api(history), '/settings#history');
-      const panel = within(await screen.findByRole('region', { name: 'Keeping up to date' }));
+      const panel = within(await screen.findByRole('region', { name: 'Sync' }));
       expect(panel.getByText(/every 30 minutes/)).toBeInTheDocument();
       expect(panel.getByText('Next check').nextElementSibling).toHaveTextContent(expected);
     } finally {
@@ -263,8 +263,8 @@ describe('Settings: sync', () => {
       }),
     });
     renderApp(api(history), '/settings#history');
-    expect(await screen.findByText(/One period has no imported scrobbles. Charts treat it as incomplete/)).toBeInTheDocument();
-    expect(screen.getByText('Last.fm returned plays without a date, so this period was not saved.')).toBeInTheDocument();
+    expect(await screen.findByText('Plays in this gap may be missing.')).toBeInTheDocument();
+    expect(screen.getByText('Missing dates. This period was not saved.')).toBeInTheDocument();
     expect(screen.getByText('Will try again automatically')).toBeInTheDocument();
     // The UTC month in London time: from 01:00 BST on 1 October to midnight GMT, after the clocks go back.
     expect(screen.getByText('2026-10-01 01:00 to 2026-10-31')).toBeInTheDocument();
@@ -292,7 +292,7 @@ describe('Settings: review', () => {
     const card = await screen.findByRole('article', { name: /Missing from Last.fm/ });
     expect(within(card).getByText('Gone Track')).toBeInTheDocument();
     expect(within(card).getByText('Not found in two separate checks')).toBeInTheDocument();
-    expect(screen.getByText(/2 scrobbles were missing from Last.fm once/)).toBeInTheDocument();
+    expect(screen.getByText('2 waiting for a second Last.fm check.')).toBeInTheDocument();
 
     await user.click(within(card).getByRole('button', { name: 'Remove from history' }));
     expect(history.calls).toHaveLength(0);
@@ -322,7 +322,7 @@ describe('Settings: review', () => {
     });
     renderApp(api(history), '/settings#review');
     await user.click(await screen.findByRole('button', { name: 'Keep it' }));
-    expect(await screen.findByText(/This item changed while it was open, so nothing was decided/)).toBeInTheDocument();
+    expect(await screen.findByText('This item changed. Review it again.')).toBeInTheDocument();
     expect(screen.getByRole('article', { name: /Missing from Last.fm/ })).toBeInTheDocument();
   });
 
@@ -408,8 +408,8 @@ describe('Settings: ListenBrainz', () => {
     expect(within(help).getAllByRole('definition')).toHaveLength(3);
     expect(panel).toHaveTextContent('Pano Scrobbler');
     expect(panel).toHaveTextContent('Web Scrobbler');
-    expect(panel).toHaveTextContent('Not yet checked');
-    expect(panel).toHaveTextContent('a route Runout has checked');
+    expect(panel).toHaveTextContent('not yet checked');
+    expect(panel).toHaveTextContent('This route is checked');
     await user.click(within(panel).getByRole('button', { name: 'Import your full history' }));
     expect(sources.calls).toContain('backfillListenbrainz');
     await waitFor(() => expect(panel).toHaveTextContent('Importing: 0 plays read of about 12,000'));
@@ -489,7 +489,7 @@ describe('Settings: history files', () => {
     await waitFor(() => expect(panel).toHaveTextContent('12 new plays, 3 matched to plays already here, 2 for review, 7 skipped'));
     expect(within(panel).getByRole('link', { name: '2 for review' })).toHaveAttribute('href', '/settings#review');
     await user.click(within(panel).getByRole('button', { name: 'Remove' }));
-    expect(within(panel).getByRole('group', { name: /Remove Streaming_History/ })).toHaveTextContent('Plays that only this file added are removed');
+    expect(within(panel).getByRole('group', { name: /Remove Streaming_History/ })).toHaveTextContent('Plays only this file added are removed');
     await user.click(within(panel).getByRole('button', { name: 'Remove import' }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent('being read and cannot be removed yet');
   });
@@ -662,7 +662,7 @@ describe('Settings: scrobbler tokens', () => {
     expect(revokedRow).toHaveTextContent('Revoked 2026-12-09 12:00');
     expect(within(revokedRow).queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
     await user.click(within(activeRow).getByRole('button', { name: 'Revoke' }));
-    expect(within(activeRow).getByRole('group', { name: 'Revoke Pano phone' })).toHaveTextContent('plays already received stay');
+    expect(within(activeRow).getByRole('group', { name: 'Revoke Pano phone' })).toHaveTextContent('Plays already received stay');
     await user.click(within(activeRow).getByRole('button', { name: 'Revoke token' }));
     expect(revoke).toHaveBeenCalledWith(1);
   });
@@ -876,7 +876,7 @@ describe('Settings: listening sources', () => {
     expect(within(section).queryByRole('link', { name: /Connect Spotify/ })).not.toBeInTheDocument();
     await user.click(within(section).getByRole('button', { name: 'Set up' }));
     const help = within(section).getByRole('dialog', { name: 'Set up Spotify' });
-    expect(help).toHaveTextContent('your own free developer account and app');
+    expect(help).toHaveTextContent('your own Spotify developer account and app');
     expect(help).toHaveTextContent('Find the exact value in selfhost/README.md');
     expect(within(help).queryByRole('button', { name: 'Copy Spotify redirect URI' })).not.toBeInTheDocument();
   });

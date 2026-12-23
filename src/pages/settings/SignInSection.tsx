@@ -32,7 +32,7 @@ export function SignInSection() {
   return (
     <>
       {recovered && (
-        <p className={styles.error} role="alert">You signed in with a recovery code, which is now used up. Add a passkey for this device now.</p>
+        <p className={styles.error} role="alert">That recovery code is used up. Add a passkey now.</p>
       )}
       <PasskeysPanel
         passkeys={passkeys}
@@ -90,7 +90,7 @@ function PasskeysPanel({ passkeys, onAdded, onChanged }: {
   return (
     <section className={styles.panel} aria-labelledby="passkeys-title" id="passkeys">
       <span id="passkeys-title" className={styles.panelTitle}>Passkeys</span>
-      <span>A passkey signs you in with this device’s own unlock. It works only on this address, {window.location.host}.</span>
+      <span>A passkey works only on this address, {window.location.host}.</span>
       {passkeys.status === 'loading' && <p className={stateStyles.statusText} role="status">Loading your passkeys</p>}
       {passkeys.status === 'error' && <p className={styles.error} role="alert">Your passkeys couldn’t be loaded.</p>}
       {passkeys.status === 'success' && passkeys.data.length === 0 && <span className={styles.note}>No passkey yet.</span>}
@@ -114,7 +114,7 @@ function PasskeysPanel({ passkeys, onAdded, onChanged }: {
       {supported ? (
         <>
           <label className={pending.field} htmlFor={inputId}>
-            A name for this passkey, such as the device it lives on
+            Passkey name
             <input id={inputId} className={pending.input} value={nickname} maxLength={60} autoComplete="off" onChange={(e) => setNickname(e.target.value)} />
           </label>
           <div className={styles.actions}>
@@ -158,7 +158,7 @@ function RecoveryCodesPanel({ remaining, codes, onCodes, onDismiss }: {
   return (
     <section className={styles.panel} aria-labelledby="recovery-title" id="recovery-codes">
       <span id="recovery-title" className={styles.panelTitle}>Recovery codes</span>
-      <span>Each code signs you in once if no passkey is at hand. Keep them in your password manager.</span>
+      <span>Each code works once. New codes are shown once.</span>
       {codes ? (
         <div className={`${styles.confirm} ${styles.confirmChange}`} role="region" aria-label="Your new recovery codes">
           <RecoveryCodes codes={codes} onSaved={onDismiss} />
@@ -176,7 +176,7 @@ function RecoveryCodesPanel({ remaining, codes, onCodes, onDismiss }: {
       )}
       {confirming && (
         <div className={styles.confirm} role="group" aria-label="Confirm new recovery codes">
-          <span>Your current codes stop working the moment new ones are made.</span>
+          <span>New codes immediately replace the current codes.</span>
           <div className={styles.actions}>
             <button type="button" className={pending.danger} disabled={busy} onClick={regenerate}>{busy ? 'Generating' : 'Replace my codes'}</button>
             <button type="button" className={stateStyles.secondary} disabled={busy} onClick={() => setConfirming(false)}>Keep them</button>
@@ -226,7 +226,7 @@ function SessionsPanel({ sessions, onChanged }: { sessions: ReturnType<typeof us
   return (
     <section className={styles.panel} aria-labelledby="sessions-title" id="sessions">
       <span id="sessions-title" className={styles.panelTitle}>Signed-in browsers</span>
-      <span>Sign out here, or sign another browser out. Your Last.fm and Spotify connections stay as they are.</span>
+      <span>Sign out browsers. Source connections stay.</span>
       {sessions.status === 'loading' && <p className={stateStyles.statusText} role="status">Loading your sessions</p>}
       {sessions.status === 'error' && <p className={styles.error} role="alert">Your sessions couldn’t be loaded.</p>}
       {sessions.status === 'success' && (
@@ -235,7 +235,7 @@ function SessionsPanel({ sessions, onChanged }: { sessions: ReturnType<typeof us
             <li key={s.id} className={styles.row} style={{ gridTemplateColumns: '1fr auto' }}>
               <div className={styles.rowBody} style={{ gridColumn: 1 }}>
                 <span className={styles.rowTitle}>{s.current ? 'This browser' : describeAgent(s.userAgent)}{s.operator ? ' · Operator sign-in' : ''}</span>
-                {s.operator && <span className={styles.note}>Runout’s operator, signed in to see what you see. It reads your memories as placeholder words and can write none. Sign it out any time.</span>}
+                {s.operator && <span className={styles.note}>Operator view is read-only. Sign it out any time.</span>}
                 <span className={styles.note}>Last seen {fmt.dateTime(s.lastSeenAt, timeZone)}{s.ipAddress ? ` from ${s.ipAddress}` : ''}. Signed in {fmt.dateTime(s.createdAt, timeZone)}.</span>
               </div>
               {s.current ? (

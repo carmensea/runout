@@ -4,7 +4,7 @@ import styles from './Settings.module.css';
 
 export function SpotifySetupHelp({ redirectUri }: { redirectUri?: string }) {
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const panelId = useId();
   const titleId = `${panelId}-title`;
   const trigger = useRef<HTMLButtonElement>(null);
@@ -16,7 +16,7 @@ export function SpotifySetupHelp({ redirectUri }: { redirectUri?: string }) {
 
   function close() {
     setOpen(false);
-    setCopied(false);
+    setCopyState('idle');
     requestAnimationFrame(() => trigger.current?.focus());
   }
 
@@ -43,12 +43,12 @@ export function SpotifySetupHelp({ redirectUri }: { redirectUri?: string }) {
           }}
         >
           <h3 ref={title} id={titleId} tabIndex={-1} className={styles.panelTitle}>Set up Spotify</h3>
-          <p>Spotify needs your own free developer account and app. The account needs active Spotify Premium.</p>
-          <ol className={styles.list}>
+          <p>You need your own Spotify developer account and app. Spotify Premium is required.</p>
+          <ol className={styles.setupSteps}>
             <li>
               Sign up as a Spotify developer: log in at{' '}
               <a href="https://developer.spotify.com" target="_blank" rel="noreferrer">developer.spotify.com</a>{' '}
-              with your Spotify account and accept the terms. The account needs active Spotify Premium.
+              with your Spotify account and accept the terms.
             </li>
             <li>
               Create an app in the{' '}
@@ -58,31 +58,37 @@ export function SpotifySetupHelp({ redirectUri }: { redirectUri?: string }) {
             <li>
               Add this redirect URI to the app:
               {redirectUri ? (
-                <div className={styles.tokenValue}>
+                <div className={styles.redirectValue}>
                   <code>{redirectUri}</code>
                   <button
                     type="button"
                     className={stateStyles.secondary}
                     aria-label="Copy Spotify redirect URI"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(redirectUri);
-                      setCopied(true);
+                    onClick={async () => {
+                      try {
+                        if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+                        await navigator.clipboard.writeText(redirectUri);
+                        setCopyState('copied');
+                      } catch {
+                        setCopyState('failed');
+                      }
                     }}
                   >
-                    {copied ? 'Copied' : 'Copy'}
+                    {copyState === 'copied' ? 'Copied' : 'Copy'}
                   </button>
+                  {copyState === 'failed' && <span className={styles.note} role="status">Select and copy</span>}
                 </div>
               ) : (
                 <span className={styles.note}> Find the exact value in <code>selfhost/README.md</code>.</span>
               )}
             </li>
             <li>
-              Put the app&apos;s client ID and secret in <code>.env.settings</code> as{' '}
+              In the Runout install folder, put the app&apos;s client ID and secret in <code>.env.settings</code> as{' '}
               <code>SPOTIFY_CLIENT_ID</code> and <code>SPOTIFY_CLIENT_SECRET</code>, and set{' '}
               <code>SPOTIFY_INGESTION_ENABLED=true</code>. Never put the secret in this browser.
             </li>
             <li>
-              Restart Runout with <code>&quot;$runout&quot; up -d --no-build --pull never --wait</code>, then connect here.
+              Restart Runout: in that folder, run <code>./runout up -d --no-build --pull never --wait</code>, then connect here.
             </li>
           </ol>
           <div className={styles.actions}>

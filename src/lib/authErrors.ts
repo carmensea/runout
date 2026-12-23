@@ -4,15 +4,15 @@ import { PasskeyCancelledError, PasskeyUnsupportedError } from './webauthn';
 const ERRORS: Record<string, string> = {
   passkey_rejected: 'The browser’s passkey wasn’t accepted. Try again.',
   challenge_expired: 'That took too long. Try again.',
-  last_passkey: 'This is your only passkey and you have no recovery codes, so it has to stay. Generate recovery codes first.',
+  last_passkey: 'This is your only passkey. Generate recovery codes first.',
   rate_limited: 'Rate limited. Try later.',
 };
 
 /** Plain words for a passkey or recovery-code failure in Settings and onboarding. */
 export function describeAuthError(e: unknown): string {
-  if (e instanceof PasskeyCancelledError) return 'The passkey prompt was closed before it finished.';
+  if (e instanceof PasskeyCancelledError) return 'Passkey prompt closed. Try again.';
   if (e instanceof PasskeyUnsupportedError) return e.message;
   const known = e instanceof ApiError && e.code ? ERRORS[e.code] : undefined;
   if (known) return known;
-  return 'That didn’t work. Check your connection and try again.';
+  return 'Couldn’t finish. Check your connection and try again.';
 }

@@ -124,7 +124,7 @@ export function SettingsScreen() {
       {(!signedIn || tab === 'appearance') && (
       <section className={settings.section} id="appearance" aria-labelledby="appearance-title">
         <h2 id="appearance-title" className={settings.h2}>Appearance</h2>
-        <p className={settings.lede}>Five looks for the same Runout. The choice is kept in this browser.</p>
+        <p className={settings.lede}>Choose a theme for this browser.</p>
         <AppearancePanel />
       </section>
       )}
@@ -137,7 +137,7 @@ export function SettingsScreen() {
       {signedIn && admin && tab === 'administration' && (
         <section className={settings.section} id="administration" aria-labelledby="administration-title">
           <h2 id="administration-title" className={settings.h2}>Administration</h2>
-          <p className={settings.lede}>Manage account access and invitations. Listening data is not shown here.</p>
+          <p className={settings.lede}>Manage access and invitations.</p>
           <AdministrationSection />
         </section>
       )}
@@ -149,13 +149,13 @@ export function SettingsScreen() {
           <strong style={{ color: 'var(--fg)', fontWeight: 600 }}>Your Runout account and its data were deleted.</strong>
           {deleted.revokeAccessUrl && (
             <span>
-              Runout cannot remove its own access on Last.fm. To do that, open your{' '}
+              Remove Last.fm access in{' '}
               <a href={deleted.revokeAccessUrl} target="_blank" rel="noreferrer">Last.fm application settings</a> and remove Runout.
             </span>
           )}
           {deleted.spotifyAppsUrl && (
             <span>
-              Runout’s keys to your Spotify account went with your data. Spotify still lists Runout under{' '}
+              Remove Runout from Spotify under{' '}
               <a href={deleted.spotifyAppsUrl} target="_blank" rel="noreferrer">Manage apps</a> until you remove it there.
             </span>
           )}
@@ -178,7 +178,7 @@ export function SettingsScreen() {
             Signed in as <strong style={{ color: 'var(--fg)', fontWeight: 600 }}>{signedIn.displayName}</strong>.
             {signedIn.status === 'none' ? ' No Last.fm account is connected.' : ` Last.fm account: ${signedIn.username}.`}
           </span>
-          <span>Reporting timezone: {signedIn.timezone.replace(/_/g, ' ')}. Hour and weekday patterns assume this timezone for your whole history.</span>
+          <span>Reporting timezone: {signedIn.timezone.replace(/_/g, ' ')}.</span>
           <div className={stateStyles.actions}>
             <button type="button" className={stateStyles.secondary} onClick={signOut} disabled={state === 'busy'}>
               {state === 'busy' ? 'Signing out' : 'Sign out'}
@@ -231,7 +231,7 @@ function DisplayName({ name, onSaved }: { name: string; onSaved(): void }) {
         Your name
         <input id={inputId} className={styles.input} value={typed} maxLength={80} autoComplete="nickname" onChange={(e) => { setTyped(e.target.value); setState('idle'); }} />
       </label>
-      <span className={settings.note}>How Runout addresses you. It is not your Last.fm or Spotify name, and nobody else sees it.</span>
+      <span className={settings.note}>Private display name.</span>
       <div className={stateStyles.actions}>
         <button type="submit" className={stateStyles.secondary} disabled={!changed || state === 'busy'}>{state === 'busy' ? 'Saving' : 'Save name'}</button>
         {state === 'saved' && <span role="status">Saved.</span>}
@@ -261,7 +261,7 @@ function DeleteAccount({ name, onDeleted }: { name: string; onDeleted(result: { 
     <section className={settings.panel} id="data" aria-labelledby={`${inputId}-title`}>
       <strong id={`${inputId}-title`} style={{ color: 'var(--fg)', fontWeight: 600 }}>Delete account</strong>
       <span>
-        Deletes your Runout account and everything stored for it, including the keys of any connected account. This cannot be undone.
+        Deletes your account, stored plays, settings, and connection keys. This cannot be undone.
       </span>
       <label className={styles.field} htmlFor={inputId}>
         Type your name, {name}, to confirm
@@ -277,7 +277,7 @@ function DeleteAccount({ name, onDeleted }: { name: string; onDeleted(result: { 
       <button type="button" className={styles.danger} disabled={!matches || state === 'busy'} onClick={remove}>
         {state === 'busy' ? 'Deleting' : 'Delete account'}
       </button>
-      {state === 'error' && <p role="alert" style={{ color: 'var(--err)', margin: 0 }}>Deletion did not complete. Check your connection and try again.</p>}
+      {state === 'error' && <p role="alert" style={{ color: 'var(--err)', margin: 0 }}>Couldn’t delete. Check your connection and try again.</p>}
     </section>
   );
 }

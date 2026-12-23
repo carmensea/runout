@@ -12,11 +12,11 @@ const BUSY_INTERVAL = 15_000;
 const IDLE_INTERVAL = 60_000;
 
 const ACTION_ERRORS: Record<string, string> = {
-  storage_disabled: 'History storage is switched off on this server, so nothing can be imported or changed.',
-  busy: 'Something else is already running for your history. Try again when it has finished.',
-  not_eligible: 'Sync can’t run yet: the import hasn’t completed.',
-  not_active: 'There is nothing to pause or resume right now.',
-  not_stopped: 'That period isn’t stopped any more.',
+  storage_disabled: 'History storage is off.',
+  busy: 'History is busy. Try later.',
+  not_eligible: 'Finish the import first.',
+  not_active: 'Nothing to pause or resume.',
+  not_stopped: 'This period is no longer stopped.',
 };
 
 function actionError(e: unknown, fmt: (iso: string) => string): string {
@@ -26,7 +26,7 @@ function actionError(e: unknown, fmt: (iso: string) => string): string {
   }
   const known = e instanceof ApiError && e.code ? ACTION_ERRORS[e.code] : undefined;
   if (known) return known;
-  return 'That didn’t work. Check your connection and try again.';
+  return 'Couldn’t save. Check your connection and try again.';
 }
 
 /**
@@ -50,12 +50,12 @@ export function HistorySection({ onChanged, lastfm = true }: { onChanged(): void
   };
 
   if (imp.status === 'loading' || health.status === 'loading') {
-    return <p className={stateStyles.statusText} role="status">Loading your history’s status</p>;
+    return <p className={stateStyles.statusText} role="status">Loading history</p>;
   }
   if (imp.status === 'error' || health.status === 'error') {
     return (
       <div className={styles.panel} role="alert">
-        <span>The import and sync status couldn’t be loaded.</span>
+        <span>History couldn’t be loaded.</span>
         <div className={styles.actions}>
           <button type="button" className={stateStyles.secondary} onClick={refresh}>Try again</button>
         </div>
@@ -83,7 +83,7 @@ function StoredPanel({ stored }: { stored: ImportStatus['stored'] }) {
     <section className={styles.panel} aria-labelledby="stored-title">
       <span id="stored-title" className={styles.panelTitle}>Stored plays</span>
       {stored.plays === 0 ? (
-        <span>Nothing is stored yet. Plays appear here as a connected source reports them.</span>
+        <span>No stored plays.</span>
       ) : (
         <dl className={styles.facts}>
           <dt>Plays</dt>
@@ -158,12 +158,12 @@ function ImportPanel({ imp, onChanged }: { imp: ImportStatus; onChanged(): void 
       <span id="import-title" className={styles.panelTitle}>Import from Last.fm</span>
 
       {!imp.enabled && !imp.complete && (
-        <span>History storage is switched off on this server, so nothing can be imported yet. Nothing has been fetched or stored.</span>
+        <span>History storage is off. Nothing was fetched or stored.</span>
       )}
       {imp.state === 'not_started' && imp.enabled && (
-        <span>Runout copies your whole Last.fm history, period by period, and keeps it up to date afterwards. You can pause it at any time.</span>
+        <span>Import your Last.fm history, then keep it current.</span>
       )}
-      {imp.state === 'cancelled' && <span>The import was cancelled. Scrobbles imported so far are kept; starting again continues from there.</span>}
+      {imp.state === 'cancelled' && <span>Import cancelled. Stored scrobbles stay.</span>}
       {imp.state === 'failed' && <span>The import stopped: {imp.error ?? 'Last.fm refused access.'} Scrobbles imported so far are kept.</span>}
 
       {active && (
@@ -190,7 +190,7 @@ function ImportPanel({ imp, onChanged }: { imp: ImportStatus; onChanged(): void 
             <dt>Periods</dt>
             <dd>{fmt.count(imp.periods.committed)} done, {fmt.count(imp.periods.pending + imp.periods.processing)} to go{imp.periods.failed + imp.periods.review > 0 ? `, ${fmt.count(imp.periods.failed + imp.periods.review)} stopped` : ''}</dd>
           </dl>
-          {imp.stalled && <p className={styles.note}>No progress for a while. Runout restarts the import automatically.</p>}
+          {imp.stalled && <p className={styles.note}>No recent progress. Runout retries automatically.</p>}
           {imp.state === 'needs_review' && <span>Some periods stopped. They’re listed below; everything else is imported.</span>}
         </>
       )}
@@ -224,7 +224,7 @@ function ImportPanel({ imp, onChanged }: { imp: ImportStatus; onChanged(): void 
       </div>
       {confirmCancel && (
         <div className={styles.confirm} role="group" aria-label="Confirm cancelling the import">
-          <span>Cancel the import? Scrobbles imported so far are kept, and you can start again later.</span>
+          <span>Cancel the import? Stored scrobbles stay.</span>
           <div className={styles.actions}>
             <button type="button" className={styles.danger} disabled={!!pending}
                     onClick={() => run('cancel', async () => { await api.history.cancelImport(); setConfirmCancel(false); })}>
@@ -248,12 +248,15 @@ function SyncPanel({ health, onChanged }: { health: SyncHealth & { checkedAt: nu
 
   return (
     <section className={styles.panel} aria-labelledby="sync-title">
-      <span id="sync-title" className={styles.panelTitle}>Keeping up to date</span>
+      <span id="sync-title" className={styles.panelTitle}>Sync</span>
       {health.automatic ? (
-        <span>
-          Runout checks Last.fm for new scrobbles every 30 minutes, looks for late (offline) scrobbles from the last 14 days every day,
-          and compares monthly totals once a week.
-        </span>
+        <>
+          <span>Automatic Last.fm checks are on.</span>
+          <details className={styles.technical}>
+            <summary>Help</summary>
+            <span>New scrobbles are checked every 30 minutes, late scrobbles daily, and monthly totals weekly.</span>
+          </details>
+        </>
       ) : <span>Automatic checking is off on this server, and Check now runs a sync by hand.</span>}
       {accountProblem && (
         <div className={styles.confirm} role="alert">
@@ -261,9 +264,7 @@ function SyncPanel({ health, onChanged }: { health: SyncHealth & { checkedAt: nu
           <span className={styles.note}>Once the account is fixed, resume sync. The account is checked again before anything is fetched.</span>
         </div>
       )}
-      {health.syncPaused && <span>
-        {health.automatic ? 'Automatic sync is paused.' : 'Sync is paused.'} Nothing is checked until you resume it; nothing was cancelled or deleted.
-      </span>}
+      {health.syncPaused && <span>{health.automatic ? 'Automatic sync is paused.' : 'Sync is paused.'} Nothing was cancelled or deleted.</span>}
       <dl className={styles.facts}>
         <dt>Last successful sync</dt>
         <dd>{when(health.lastSuccessfulSyncAt)}</dd>
@@ -309,12 +310,9 @@ function PeriodsPanel({ problems, missing, onChanged }: { problems: ProblemPerio
 
   return (
     <section className={styles.panel} aria-labelledby="periods-title">
-      <span id="periods-title" className={styles.panelTitle}>Periods that are missing or stopped</span>
+      <span id="periods-title" className={styles.panelTitle}>Missing or stopped periods</span>
       {missing.length > 0 && (
-        <span>
-          {missing.length === 1 ? 'One period has no imported scrobbles. Charts treat it' : `${missing.length} periods have no imported scrobbles. Charts treat them`}{' '}
-          as incomplete; everything else carries on.
-        </span>
+        <span>{missing.length === 1 ? 'Plays in this gap may be missing.' : `Plays in these ${missing.length} gaps may be missing.`}</span>
       )}
       <ul className={styles.list}>
         {missing.filter((m) => m.state !== 'needs_review' && m.state !== 'retrying_later').map((m) => (

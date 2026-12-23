@@ -36,8 +36,8 @@ describe('Settings: sign-in', () => {
     renderApp(api(auth), '/settings#account');
     const list = await screen.findByRole('list', { name: 'Your passkeys' });
     expect(within(list).getByText('Device 1')).toBeInTheDocument();
-    expect(screen.getByText(/It works only on this address, localhost/)).toBeInTheDocument();
-    await user.type(screen.getByRole('textbox', { name: /A name for this passkey/ }), 'Phone');
+    expect(screen.getByText(/works only on this address, localhost/)).toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: 'Passkey name' }), 'Phone');
     await user.click(screen.getByRole('button', { name: 'Add a passkey' }));
     await waitFor(() => expect(auth.calls).toEqual(['addPasskey:Phone']));
     expect(await within(await screen.findByRole('list', { name: 'Your passkeys' })).findByText('Phone')).toBeInTheDocument();

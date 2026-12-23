@@ -52,11 +52,11 @@ export function JoinPage() {
     } catch (caught) {
       const errorCode = caught instanceof ApiError ? caught.code : null;
       const message = setupCode && errorCode === 'invite_invalid'
-        ? 'This setup link is no longer valid. Run selfhost:setup_link for a new link.'
+        ? 'Setup link expired. Run selfhost:setup_link for a new one.'
         : errorCode && ERRORS[errorCode];
       setError(caught instanceof PasskeyCancelledError
-        ? 'The passkey prompt was closed. Try again when you’re ready.'
-        : message ?? 'Your account could not be created. Check your connection and try again.');
+        ? 'Passkey prompt closed. Try again.'
+        : message ?? 'Couldn’t create account. Check your connection and try again.');
     } finally {
       setBusy(false);
     }
@@ -73,7 +73,7 @@ export function JoinPage() {
           <p>You’re already signed in. <Link to="/overview">Go to your Overview</Link>.</p>
         ) : (
           <>
-            {!setupCode && <p className={styles.note}>Registration is by invitation only.</p>}
+            {!setupCode && <p className={styles.note}>Invitation required.</p>}
             <form className={styles.form} onSubmit={(event) => void join(event)}>
               {!setupCode && <label className={styles.field} htmlFor={codeId}>Invitation code
                 <input id={codeId} className={styles.input} value={code} autoComplete="one-time-code" spellCheck={false} placeholder="XXXX-XXXX-XXXX-XXXX" onChange={(event) => setCode(event.target.value)} required />

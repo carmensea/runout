@@ -107,7 +107,7 @@ describe('Overview, authentication states', () => {
     renderApp(api, '/settings#account');
     await user.type(await screen.findByLabelText(/Type your name/), 'test-user');
     await user.click(screen.getByRole('button', { name: 'Delete account' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Deletion did not complete.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t delete.');
   });
 
   it.each([

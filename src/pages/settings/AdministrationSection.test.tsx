@@ -97,7 +97,7 @@ describe('Settings administration', () => {
     await user.type(screen.getByLabelText('Private note (optional)'), 'Beta friend');
     await user.click(screen.getByRole('button', { name: 'Create invitation' }));
     expect(await screen.findByText('ABCD-EFGH-IJKL-MNOP')).toBeInTheDocument();
-    expect(screen.getByText('This code is shown only now. Share it privately.')).toBeInTheDocument();
+    expect(screen.getByText('Shown once. Share privately.')).toBeInTheDocument();
     const revokeButtons = await screen.findAllByRole('button', { name: 'Revoke' });
     await user.click(revokeButtons[0]!);
     const confirm = screen.getByRole('group', { name: 'Confirm invitation revoke' });

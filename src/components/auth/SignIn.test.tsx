@@ -72,7 +72,7 @@ describe('Signed out', () => {
     await user.click(screen.getByRole('button', { name: 'Use code' }));
     await waitFor(() => expect(auth.calls).toEqual(['signInWithRecoveryCode:abcde-fghjk']));
     await waitFor(() => expect(location.current).toMatch(/^\/settings\?recovered=1.*#sign-in$/));
-    expect(await screen.findByText(/You signed in with a recovery code/)).toBeInTheDocument();
+    expect(await screen.findByText(/recovery code is used up/)).toBeInTheDocument();
   });
 
   it('shows what went wrong without changing anything', async () => {

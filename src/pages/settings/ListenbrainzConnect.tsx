@@ -36,11 +36,11 @@ export function ListenbrainzConnectForm({ state, onConnected }: { state: Listenb
   return (
     <>
       <span className={styles.note}>
-        ListenBrainz history is public. Anyone can read it, and MetaBrainz publishes it as open data.
+        ListenBrainz history is public and published as open data.
       </span>
       <details className={styles.technical}>
         <summary>Token help</summary>
-        <span>Sign in at listenbrainz.org, open Settings, and copy the whole user token. Runout checks it once and never stores it.</span>
+        <span>Open ListenBrainz Settings and copy the user token. Runout checks it once and never stores it.</span>
       </details>
       <label className={styles.fieldLabel} htmlFor={inputId}>
         ListenBrainz user token
@@ -73,33 +73,26 @@ export function ListenbrainzHelp({ connected = false }: { connected?: boolean })
         <div className={styles.helpItem}>
           <dt>Spotify</dt>
           <dd>
-            On listenbrainz.org, open Settings → Music services, connect Spotify and choose to record your listens. ListenBrainz then
-            keeps every play Spotify reports to it, and Runout imports them from there. Not yet checked: Runout hasn’t tried this
-            route with a real account, so connecting Spotify directly in Runout is the one to rely on for now. Both at once is fine:
-            the same play is counted once.
+            In ListenBrainz Settings → Music services, connect Spotify and enable recording. This route is not yet checked; direct Spotify is preferred.
           </dd>
         </div>
         <div className={styles.helpItem}>
           <dt>YouTube Music on Android</dt>
           <dd>
-            Install Pano Scrobbler from Google Play. In its settings, add ListenBrainz as a scrobbling service and paste the same user
-            token. Pano then reports what you play in the YouTube Music app. This is a route Runout has checked: plays reported this
-            way reach ListenBrainz with the track, the artist and the time.
+            Install Pano Scrobbler, add ListenBrainz, and paste the user token. This route is checked.
           </dd>
         </div>
         <div className={styles.helpItem}>
           <dt>YouTube Music in a browser</dt>
           <dd>
-            Install the Web Scrobbler extension for Chrome, Firefox or Edge. In its options, under Accounts, add ListenBrainz with the
-            same user token. It reports what you play on music.youtube.com. Checked by Runout the same way.
+            Install Web Scrobbler, add ListenBrainz under Accounts, and paste the user token. This route is checked.
           </dd>
         </div>
         {!connected && (
           <div className={styles.helpItem}>
             <dt>What Runout keeps</dt>
             <dd>
-              Runout reads your ListenBrainz history every few minutes and stores each play once, in your own archive. ListenBrainz’s
-              copy stays public there; Runout’s is private to your account.
+              Connecting publishes nothing new. ListenBrainz stays public; Runout’s copy is private to your account.
             </dd>
           </div>
         )}
