@@ -31,7 +31,14 @@ case "$*" in
         exit
         ;;
     'compose up --help') printf '%s\n' "${COMPOSE_HELP:---wait-timeout}"; exit ;;
+    'compose config --help') printf '%s\n' "${COMPOSE_CONFIG_HELP:---environment}"; exit ;;
     info) exit "${DAEMON_STATUS:-0}" ;;
+    version*) printf '%s|%s|%s\n' "${ENGINE_VERSION:-28.3.3}" "${ENGINE_OS:-linux}" "${ENGINE_PLATFORM:-Docker Engine}"; exit ;;
+    inspect*)
+        [ -n "${APP_STATE:-}" ] || exit 1
+        printf '%s\n' "$APP_STATE"
+        exit
+        ;;
 esac
 [ "$#" -ge 7 ] && [ "$1" = compose ] && [ "$2" = -f ] &&
     [ "$3" = "$RUNOUT_INSTALL_DIR/source/selfhost/compose.yaml" ] && [ -f "$3" ] &&
@@ -60,7 +67,8 @@ case "$*" in
     'build app') exit "${BUILD_STATUS:-0}" ;;
     'pull app') exit "${PULL_STATUS:-0}" ;;
     'pull db') exit "${DB_PULL_STATUS:-0}" ;;
-    'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240') exit "${UP_STATUS:-0}" ;;
+    'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240'|\
+    'up -d --no-build --pull never --force-recreate --wait --wait-timeout 240') exit "${UP_STATUS:-0}" ;;
     'exec -T app bin/rails selfhost:setup_link')
         if IFS= read -r line; then exit 92; fi
         case "${SETUP_RESULT:-link}" in
@@ -138,6 +146,10 @@ install="$scratch/with spaces"
 run --dir "$install" --port 4123 --no-start || fail 'checkout preparation'
 expect_no_start
 [ ! -s "$CURL_LOG" ] || fail 'checkout preparation used curl'
+[ -n "$(find "$install" -maxdepth 0 -type d -perm 0700)" ] || fail 'install directory mode'
+for file in .env.settings .env.secrets; do
+    [ -n "$(find "$install/$file" -type f -perm 0600)" ] || fail "$file mode"
+done
 grep -qx 'RUNOUT_PORT=4123' "$install/.env.settings" || fail 'port was not saved'
 cp "$install/.env.settings" "$scratch/settings"
 cp "$install/.env.secrets" "$scratch/secrets"
@@ -156,11 +168,29 @@ expect_docker 'pull db'
 if grep -q '^exec ' "$DOCKER_LOG"; then fail 'setup link attempted before health'; fi
 
 run --dir "$install" || fail 'health failure could not be retried'
-expect_docker 'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240'
+expect_docker 'up -d --no-build --pull never --force-recreate --wait --wait-timeout 240'
 expect_docker 'exec -T app bin/rails selfhost:setup_link'
 grep -qx 'Runout is available at http://localhost:4123' "$scratch/output" || fail 'missing address'
 grep -q 'join#setup=' "$scratch/output" || fail 'missing setup link'
-if grep -Eq '^(build|pull) ' "$DOCKER_LOG"; then fail 'retry fetched images'; fi
+expect_docker 'build app'
+
+# Current-installer installs have no healthy marker. Preserve one with a healthy container, but
+# recover one whose app container is positively unhealthy.
+rm "$install/.install-healthy"
+APP_CONTAINER=legacy-app APP_STATE=healthy run --dir "$install" || fail 'healthy legacy install was not preserved'
+if grep -Eq '^(build|pull) ' "$DOCKER_LOG"; then fail 'healthy legacy install fetched images'; fi
+expect_docker 'up -d --no-build --pull never --no-recreate --wait --wait-timeout 240'
+
+legacy_failed="$scratch/legacy-failed"
+cp -R "$install" "$legacy_failed"
+rm "$legacy_failed/.install-healthy"
+cp "$legacy_failed/.env.settings" "$scratch/legacy-settings"
+cp "$legacy_failed/.env.secrets" "$scratch/legacy-secrets"
+APP_CONTAINER=legacy-app APP_STATE=unhealthy run --dir "$legacy_failed" || fail 'unhealthy legacy install did not recover'
+expect_docker 'build app'
+expect_docker 'up -d --no-build --pull never --force-recreate --wait --wait-timeout 240'
+cmp -s "$scratch/legacy-settings" "$legacy_failed/.env.settings" || fail 'recovery changed settings'
+cmp -s "$scratch/legacy-secrets" "$legacy_failed/.env.secrets" || fail 'recovery changed secrets'
 
 COMPOSE_VERSION=v5.6.0 BOUND_PORT=4123 PROBE_STATUS=28 SETUP_RESULT=existing \
     RUNOUT_PORT=4000 RUNOUT_IMAGE=ignored RUNOUT_PROJECT=ignored COMPOSE_PROJECT_NAME=ignored \
@@ -182,13 +212,28 @@ standalone="$scratch/standalone.sh"
 cp "$selfhost/install.sh" "$standalone"
 installer=$standalone
 downloaded="$scratch/downloaded"
+
+never_healthy="$scratch/never-healthy"
+APP_CONTAINER= UP_STATUS=1 expect_failure 'Check the service status and logs' --dir "$never_healthy" --port 4125
+printf 'refreshed source fixture\n' > "$scratch/old-checkout/src/fixture"
+tar -czf "$SOURCE_ARCHIVE" -C "$scratch" old-checkout
+APP_CONTAINER= run --dir "$never_healthy" || fail 'never-healthy install did not recover'
+grep -qx 'refreshed source fixture' "$never_healthy/source/src/fixture" || fail 'retry did not refresh source'
+expect_docker 'build app'
+expect_docker 'up -d --no-build --pull never --force-recreate --wait --wait-timeout 240'
+
 expect_failure 'Choose a port from 1 to 65535' --dir "$downloaded" --port 99999999999
 COMPOSE_VERSION=1.29.2 expect_failure 'Install or enable the Docker Compose plugin' --dir "$downloaded"
 COMPOSE_HELP=old DAEMON_STATUS=1 expect_failure 'supports up --wait-timeout' --dir "$downloaded"
+COMPOSE_CONFIG_HELP=old expect_failure 'supports config --environment' --dir "$downloaded"
 DAEMON_STATUS=1 expect_failure 'Start Docker' --dir "$downloaded"
+ENGINE_VERSION=27.5.1 expect_failure 'Docker Engine server version 27.5.1 was found; version 28 or later is required' --dir "$downloaded"
+ENGINE_VERSION=unusual expect_failure "Could not read Docker Engine server version 'unusual'; version 28 or later is required" --dir "$downloaded"
+ENGINE_VERSION=27.5.1 ENGINE_PLATFORM='Docker Desktop' run --dir "$scratch/desktop" --no-start || fail 'Docker Desktop was blocked'
 [ ! -e "$downloaded" ] || fail 'preflight modified the install directory'
 
-DOWNLOAD_STATUS=22 expect_failure 'Could not download the Runout source' --dir "$downloaded" --ref release/test
+ENGINE_VERSION=28.3.3 ENGINE_PLATFORM='Docker Engine' DOWNLOAD_STATUS=22 \
+    expect_failure 'Could not download the Runout source' --dir "$downloaded" --ref release/test
 [ ! -e "$downloaded/source" ] || fail 'failed download published source'
 RUNOUT_IMAGE=example/runout:test PULL_STATUS=1 \
     expect_failure 'Could not pull the Runout image' --dir "$downloaded" --ref release/test --port 4124
@@ -198,7 +243,8 @@ expect_docker 'pull app'
 grep -qx 'RUNOUT_IMAGE=example/runout:test' "$downloaded/.env.settings" || fail 'image was not saved'
 run --dir "$downloaded" --ref other || fail 'standalone retry'
 expect_docker 'pull app'
-[ "$(cat "$CURL_LOG")" = 'http://127.0.0.1:4124/' ] || fail 'retry fetched a new source or probed the wrong port'
+grep -Fqx 'https://codeload.github.com/carmensea/runout/tar.gz/other' "$CURL_LOG" || fail 'retry did not refresh source'
+grep -Fqx 'http://127.0.0.1:4124/' "$CURL_LOG" || fail 'retry probed the wrong port'
 
 # A streamed script works without a checkout path, even with no tty.
 : > "$CURL_LOG"

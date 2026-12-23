@@ -65,7 +65,8 @@ module Listening
     end
 
     def spotify(source)
-      base = { configured: Spotify::Config.configured?, ingestionEnabled: ListeningStorage.enabled?("spotify"),
+      base = { configured: Spotify::Config.configured?, redirectUri: Spotify::Config.redirect_uri,
+               ingestionEnabled: ListeningStorage.enabled?("spotify"),
                pollSchedule: ENV.fetch("SPOTIFY_POLL_SCHEDULE", "every 5 minutes") }
       return base.merge(state: "not_connected", account: nil) unless source
 

@@ -29,6 +29,7 @@ COPY server/ ./
 COPY --from=frontend /app/dist/ public/
 COPY --from=frontend /app/index.html frontend/index.html
 RUN bundle exec bootsnap precompile --gemfile app/ lib/ \
+  && chmod -R a+rX . \
   && useradd --create-home --uid 1000 rails && mkdir -p tmp log storage/imports \
   && chown -R rails:rails tmp log storage
 USER rails

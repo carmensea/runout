@@ -73,6 +73,14 @@ jobs:
       - name: Sign-in, OAuth, polling, restarts, deduplication
         run: server/test/smoke/production/run.sh
 
+  selfhost-image:
+    name: Self-host image (installer, permissions, boot)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh selfhost/test-image.sh
+
   schema-restore:
     name: Schema survives a restore (PostgreSQL 18, the backup job's comparison)
     runs-on: ubuntu-24.04

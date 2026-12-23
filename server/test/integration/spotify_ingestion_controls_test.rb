@@ -66,6 +66,7 @@ class SpotifyIngestionControlsTest < ActionDispatch::IntegrationTest
 
     get "/api/listening-sources"
     s = response.parsed_body["spotify"]
+    assert_equal Spotify::Config.redirect_uri, s["redirectUri"]
     assert_equal [ true, false, 2, now.iso8601, now.iso8601, now.iso8601 ],
                  s.values_at("ingestionEnabled", "paused", "playsAdded", "lastPollAt", "lastSuccessAt", "lastNewPlayAt")
     assert_equal [ { "from" => (now - 3.days).iso8601, "to" => (now - 2.days).iso8601, "detectedAt" => now.iso8601 } ], s["gaps"]

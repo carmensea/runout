@@ -1,6 +1,6 @@
 # Self-host Runout
 
-Use Docker Desktop on macOS or Docker Engine 28 or later on Linux on amd64 or arm64. Have the Docker Compose plugin (v2 or v5), `openssl`, and `curl` on your PATH. Start Docker and make sure `docker info` works as your user.
+Use Docker Desktop on macOS or Linux, or Docker Engine 28 or later on Linux, on amd64 or arm64. Have a Docker Compose plugin that supports `up --wait-timeout` and `config --environment`, plus `openssl` and `curl`, on your PATH. Start Docker and make sure `docker info` works as your user.
 
 ### Install from a checkout
 
@@ -34,7 +34,7 @@ The standalone installer downloads a source archive from GitHub. Both methods sa
 
 The installer builds the app image from source by default. To use a published image, set `RUNOUT_IMAGE` in the environment on the first run, or use `--no-start` and set it in `.env.settings` before starting. Use the full image reference.
 
-Run the installer again with the same directory to retry a failure. It keeps the saved settings, secrets, source and prepared images. The upcoming `runout upgrade` command will handle upgrades.
+Run the installer again with the same directory to retry a failure. Until Runout has been healthy, a retry refreshes the source, prepares the app image again and recreates the app container. It always keeps the saved settings, secrets and volumes. After the first healthy start, rerunning keeps the source, prepared images and containers. The upcoming `runout upgrade` command will handle upgrades.
 
 Use the installed wrapper to run Compose commands. Set `runout` to the wrapper path for your chosen directory.
 

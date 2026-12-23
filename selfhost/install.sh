@@ -69,8 +69,33 @@ install_runout() {
         *--wait-timeout*) ;;
         *) fail 'Update Docker Compose to a version that supports up --wait-timeout.' ;;
     esac
+    compose_config_help=$(docker compose config --help 2>/dev/null) || compose_config_help=
+    case "$compose_config_help" in
+        *--environment*) ;;
+        *) fail 'Update Docker Compose to a version that supports config --environment.' ;;
+    esac
     docker info >/dev/null 2>&1 ||
         fail 'Start Docker and check that your user can run docker info, then retry.'
+    docker_server=$(docker version --format '{{.Server.Version}}|{{.Server.Os}}|{{.Server.Platform.Name}}' 2>/dev/null) || docker_server=
+    server_version=${docker_server%%|*}
+    server_details=${docker_server#*|}
+    server_os=${server_details%%|*}
+    server_platform=${server_details#*|}
+    if [ "$server_os" = linux ]; then
+        case "$server_platform" in
+            *'Docker Desktop'*) ;;
+            *)
+                server_major=${server_version%%.*}
+                case "$server_version:$server_major" in
+                    *'|'*|:*|*:*[!0123456789]*)
+                        fail "Could not read Docker Engine server version '$server_version'; version 28 or later is required."
+                        ;;
+                esac
+                [ "$server_major" -ge 28 ] ||
+                    fail "Docker Engine server version $server_version was found; version 28 or later is required."
+                ;;
+        esac
+    fi
 
     checkout=
     case "$0" in
@@ -108,7 +133,23 @@ install_runout() {
     if [ -L "$source" ] || { [ -e "$source" ] && [ ! -d "$source" ]; }; then
         fail "Expected a source directory at $source."
     fi
-    if [ ! -d "$source" ]; then
+    wrapper="$install_dir/runout"
+    refresh_source=false
+    if [ -d "$source" ] && [ ! -f "$install_dir/.install-healthy" ] &&
+        [ ! -L "$wrapper" ] && [ -f "$wrapper" ] && [ -x "$wrapper" ]; then
+        app_container=$("$wrapper" ps --all --quiet app) ||
+            fail 'Could not check for an existing Runout container.'
+        if [ -z "$app_container" ]; then
+            refresh_source=true
+        else
+            container_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
+                "$app_container" 2>/dev/null) || container_state=
+            case "$container_state" in
+                created|restarting|removing|exited|dead|unhealthy) refresh_source=true ;;
+            esac
+        fi
+    fi
+    if [ ! -d "$source" ] || [ "$refresh_source" = true ]; then
         mkdir "$lock/source"
         if [ -n "$checkout" ]; then
             (
@@ -131,13 +172,15 @@ install_runout() {
         [ -f "$lock/source/Dockerfile" ] && [ -f "$lock/source/selfhost/compose.yaml" ] &&
             [ -f "$lock/source/selfhost/configure.sh" ] ||
             fail 'This source ref needs a Dockerfile and the self-host Compose and configuration files.'
+        if [ "$refresh_source" = true ]; then
+            mv "$source" "$lock/previous-source"
+        fi
         mv "$lock/source" "$source"
     fi
 
     RUNOUT_PORT="$requested_port" sh "$source/selfhost/configure.sh" "$install_dir" ||
         fail 'Could not configure Runout. Check the settings files, openssl and directory permissions, then retry.'
 
-    wrapper="$install_dir/runout"
     if [ ! -e "$wrapper" ] && [ ! -L "$wrapper" ]; then
         cat > "$lock/runout" <<'WRAPPER'
 #!/bin/sh
@@ -168,7 +211,7 @@ WRAPPER
     fi
 
     printf 'Runout files are in %s\n' "$install_dir"
-    if [ -f "$install_dir/.images-prepared" ]; then
+    if [ -f "$install_dir/.images-prepared" ] && [ "$refresh_source" = false ]; then
         printf '%s\n' 'This install keeps its existing images. The upcoming runout upgrade command will handle upgrades.'
     fi
     if [ "$start" = false ]; then
@@ -188,22 +231,23 @@ WRAPPER
         fail "Runout currently publishes $endpoint. Apply your saved port change with \"$wrapper\" up -d --no-build --pull never --wait."
     fi
 
-    if [ ! -f "$install_dir/.images-prepared" ]; then
-        app_container=$("$wrapper" ps --all --quiet app) || fail 'Could not check for an existing Runout container.'
-        if [ -z "$app_container" ]; then
-            if [ -n "$image" ]; then
-                "$wrapper" pull app || fail 'Could not pull the Runout image. Check RUNOUT_IMAGE and retry.'
-            else
-                "$wrapper" build app || fail 'Could not build the Runout image. Check the build output and retry.'
-            fi
-            "$wrapper" pull db || fail 'Could not pull the database image. Check Docker registry access and retry.'
+    if [ ! -f "$install_dir/.images-prepared" ] || [ "$refresh_source" = true ]; then
+        if [ -n "$image" ]; then
+            "$wrapper" pull app || fail 'Could not pull the Runout image. Check RUNOUT_IMAGE and retry.'
         else
-            printf '%s\n' 'This install keeps its existing images. The upcoming runout upgrade command will handle upgrades.'
+            "$wrapper" build app || fail 'Could not build the Runout image. Check the build output and retry.'
         fi
-        : > "$install_dir/.images-prepared"
+        if [ ! -f "$install_dir/.images-prepared" ]; then
+            "$wrapper" pull db || fail 'Could not pull the database image. Check Docker registry access and retry.'
+        fi
     fi
 
-    if ! "$wrapper" up -d --no-build --pull never --no-recreate --wait --wait-timeout 240; then
+    if [ "$refresh_source" = true ]; then
+        up_options='--force-recreate'
+    else
+        up_options='--no-recreate'
+    fi
+    if ! "$wrapper" up -d --no-build --pull never "$up_options" --wait --wait-timeout 240; then
         printf 'Check the service status and logs with "%s" ps and "%s" logs. Then retry the install.\n' \
             "$wrapper" "$wrapper" >&2
         exit 1
@@ -211,6 +255,8 @@ WRAPPER
     endpoint=$("$wrapper" port app 3000) || fail 'Could not read the published Runout port. Check the service status.'
     [ "$endpoint" = "127.0.0.1:$port" ] ||
         fail "Runout currently publishes $endpoint. Apply your saved port change with \"$wrapper\" up -d --no-build --pull never --wait."
+    : > "$install_dir/.images-prepared"
+    : > "$install_dir/.install-healthy"
     printf 'Runout is available at http://localhost:%s\n' "$port"
 
     if setup_output=$("$wrapper" exec -T app bin/rails selfhost:setup_link 2>&1); then
